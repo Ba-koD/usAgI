@@ -30,6 +30,22 @@ use std::time::{Duration, Instant};
 
 /// 기본 갱신 주기(분). 설정: 1 / 3 / 5 / 10 / 15
 pub const DEFAULT_REFRESH_MIN: f64 = 5.0;
+/// Claude 사용량 서버는 요청 제한(429)이 엄격하고 언제 풀리는지 알려 주지 않음 (Retry-After 없음·0).
+/// 갱신 주기를 더 짧게 골라도 Claude 정기 확인은 이 간격(분) 이상. Claude Code를 쓰는 중에는 상태 표시줄로 값이 바로 들어옴
+pub const CLAUDE_MIN_REFRESH_MIN: f64 = 5.0;
+/// Claude: 바로 확인(새로고침 등)·리셋 직후 확인도 직전 확인에서 이만큼(초) 지난 뒤에만.
+/// Claude Code도 1분 안에 받은 사용량은 다시 묻지 않음
+const CLAUDE_MIN_GAP_SECS: f64 = 60.0;
+
+/// 계정의 정기 확인 간격(분)
+fn usage_interval(provider: &str, interval_min: f64) -> f64 {
+    if provider == "claude" { interval_min.max(CLAUDE_MIN_REFRESH_MIN) } else { interval_min }
+}
+
+/// Claude 확인을 지금 해도 되는지 (직전 확인에서 1분이 지났는지)
+fn claude_gap_passed(provider: &str, tried: Option<f64>, now: f64) -> bool {
+    provider != "claude" || tried.is_none_or(|at| now - at >= CLAUDE_MIN_GAP_SECS || now < at)
+}
 /// 리필권 만료 알림 기본 시점 (만료 몇 분 전)
 pub const DEFAULT_REFILL_LEAD_MIN: f64 = 24.0 * 60.0;
 /// 리필권 만료 알림 시점 범위 (1분 ~ 7일 전)
@@ -104,7 +120,7 @@ impl Trouble {
     fn of(error: &UsageError) -> Option<Self> {
         match error {
             UsageError::Failed(_) => Some(Trouble::Connection),
-            UsageError::RateLimited(_) | UsageError::Deferred => Some(Trouble::RateLimited),
+            UsageError::RateLimited(_) | UsageError::Limited(_) | UsageError::Deferred => Some(Trouble::RateLimited),
             UsageError::IdentityChanged => Some(Trouble::Reconnect),
             // 잠깐 기다리는 상태 (확인 중·대체 프로필 다시 확인·API 로그인 없음은 CLI로 이어서 확인)
             UsageError::Busy | UsageError::ProfileChanged | UsageError::NoApiSession => None,
@@ -208,6 +224,8 @@ pub struct ProbeState {
     pub trouble: Option<Trouble>,
     /// 연달아 실패한 횟수 (다시 확인 간격을 정함)
     pub failures: u32,
+    /// 조회 경로 (설정 창 카드의 상태 점 말풍선)
+    pub route: crate::routes::RouteReport,
 }
 
 impl ProbeState {
@@ -1011,6 +1029,22 @@ impl Sources {
         }
     }
 
+    /// 계정별 (계정, 지금 값을 받은 경로와 그 값의 시각, 사용량 기록으로 마지막에 받은 시각)
+    fn used_routes(&self) -> Vec<UsedRoute<'_>> {
+        let claude = self.claude.iter().map(|src| {
+            let file = src.usage.as_ref();
+            (&src.acc, file.and_then(|f| Some((f.source?, f.updated_at))), file.and_then(|f| f.records_at))
+        });
+        let codex = self.codex.iter().map(|src| {
+            let latest = src.latest();
+            (&src.acc, latest.and_then(|s| Some((s.source?, s.ts))), src.reader.snapshot.as_ref().map(|s| s.ts))
+        });
+        let agy = self.antigravity.iter().map(|src| {
+            (&src.acc, src.usage.as_ref().and_then(|s| Some((s.source?, s.ts))), None)
+        });
+        claude.chain(codex).chain(agy).collect()
+    }
+
     fn reset_times(&self) -> HashMap<String, Vec<f64>> {
         let claude = self.claude.iter().filter_map(|src| {
             let file = src.usage.as_ref()?;
@@ -1165,6 +1199,11 @@ pub struct Engine {
 
 /// 바뀐 게 없어도 이 간격으로는 화면에 알림 (남은 시간 글자 갱신용)
 const QUIET_SECS: f64 = 30.0;
+/// 조회 경로 상태를 다시 보는 간격 (설치 여부·로그인 파일·상태 표시줄 연결)
+const ROUTE_CHECK_SECS: f64 = 60.0;
+
+/// (계정, 지금 값을 받은 경로와 그 값의 시각, 사용량 기록으로 마지막에 받은 시각)
+type UsedRoute<'a> = (&'a Account, Option<(crate::routes::Route, f64)>, Option<f64>);
 
 /// 화면에 보이는 내용이 달라졌는지 비교할 요약. 매번 달라지는 시각(now, 쉰 시간)은 빼요.
 #[derive(PartialEq)]
@@ -1347,7 +1386,7 @@ impl Engine {
                         }
                         let mut next_retry = f64::INFINITY;
                         let state = State::load();
-                        let interval = refresh_minutes(&state);
+                        let refresh = refresh_minutes(&state);
                         let mut list = accounts::load(&state);
                         if std::mem::take(&mut force_all) {
                             for account in &list {
@@ -1373,6 +1412,10 @@ impl Engine {
                                 .filter(|dir| accounts::fallback_profile_available(dir))
                                 .map(|dir| fallback::at(&primary, &dir));
                             let acc = fallback.as_ref().unwrap_or(&primary);
+                            let interval = usage_interval(&acc.provider, refresh);
+                            let tried = probes.lock().ok().and_then(|g| g.get(&key).and_then(|p| p.tried_at));
+                            // 직전 확인 1분 안의 바로 확인은 정기 확인으로 (Claude)
+                            let force = force && claude_gap_passed(&acc.provider, tried, time::now());
                             let login = logins.lock().ok().and_then(|g| g.get(&key).cloned());
                             let logged_out = login.as_ref().and_then(|status| status.logged_in) == Some(false);
                             let retry_at = usage_retry::deadline(&key).or_else(|| {
@@ -1407,7 +1450,6 @@ impl Engine {
                                 }
                                 continue;
                             }
-                            let tried = probes.lock().ok().and_then(|g| g.get(&key).and_then(|p| p.tried_at));
                             let live_at = match acc.provider.as_str() {
                                 // 파일 로그인이나 /usage로 읽음. 상태 표시줄에서 새 값이 오면 덜 자주 확인.
                                 "claude" if usage_cmd::available(acc) => {
@@ -1435,6 +1477,11 @@ impl Engine {
                                     checked_through.get(&key).copied().unwrap_or(started),
                                     now,
                                 );
+                                // 리셋 직후 확인도 직전 확인 1분 뒤로 (Claude)
+                                let at = match tried {
+                                    Some(tried) if !claude_gap_passed(&acc.provider, Some(tried), at) => tried + CLAUDE_MIN_GAP_SECS,
+                                    _ => at,
+                                };
                                 if at > now {
                                     next_retry = next_retry.min(at);
                                     let changed = probes.lock().ok().is_some_and(|mut g| {
@@ -1510,6 +1557,9 @@ impl Engine {
                 let mut last: Option<Shown> = None;
                 let mut last_sent = 0.0;
                 let mut force = true;
+                // 계정별 경로 상태 (파일만 보는 가벼운 확인): 1분마다, 확인이 끝나는 등 화면을 바로 갱신할 때는 2초 간격까지
+                // 계정별 (확인한 시각, 그때 지금 값의 경로, 경로별 상태)
+                let mut route_rows: HashMap<String, (f64, Option<crate::routes::Route>, Vec<crate::routes::RouteRow>)> = HashMap::new();
                 loop {
                     if Instant::now() >= reconcile_at {
                         // A backend may silently drop a watch after an I/O error.
@@ -1548,6 +1598,20 @@ impl Engine {
                                 snap.probes.insert(acc.id.clone(), probe.clone());
                             }
                         }
+                    }
+                    route_rows.retain(|key, _| sources.accounts.iter().any(|a| a.usage_key() == *key));
+                    for (acc, used, records_at) in sources.used_routes() {
+                        let key = acc.usage_key();
+                        // 값을 받은 경로가 바뀌면 (예: API 요청 제한으로 다른 경로) 바로 다시 확인
+                        let stale = route_rows.get(&key).is_none_or(|(at, route, _)| {
+                            let age = snap.now - *at;
+                            age >= ROUTE_CHECK_SECS || (force && age >= 2.0) || age < 0.0 || *route != used.map(|(r, _)| r)
+                        });
+                        if stale {
+                            route_rows.insert(key.clone(), (snap.now, used.map(|(r, _)| r), crate::routes::check(acc, used, records_at)));
+                        }
+                        let rows = route_rows.get(&key).map(|(_, _, rows)| rows.clone()).unwrap_or_default();
+                        snap.probes.entry(acc.id.clone()).or_default().route = crate::routes::RouteReport { used, rows };
                     }
                     let shown_accounts: Vec<Account> = sources.accounts.iter()
                         .filter(|a| ProviderId::of(&a.provider).is_some_and(|_| c.shows(&a.provider))).cloned().collect();
@@ -1734,6 +1798,19 @@ mod tests {
         assert!(probe_due(Some(&open), Some(now - 400.0), 5.0, now)); // 5분 지남
         assert!(!probe_due(Some(&open), Some(now - 100.0), 5.0, now));
         assert!(!probe_due(Some(&open), Some(now - 400.0), 10.0, now));
+    }
+
+    #[test]
+    fn claude_checks_stay_at_least_five_minutes_and_one_minute_apart() {
+        assert_eq!(usage_interval("claude", 1.0), 5.0, "1분을 골라도 Claude는 5분");
+        assert_eq!(usage_interval("claude", 10.0), 10.0);
+        assert_eq!(usage_interval("codex", 1.0), 1.0, "다른 공급자는 고른 주기 그대로");
+        let now = 10_000.0;
+        assert!(claude_gap_passed("claude", None, now));
+        assert!(!claude_gap_passed("claude", Some(now - 30.0), now), "1분 안의 바로 확인은 미룸");
+        assert!(claude_gap_passed("claude", Some(now - 61.0), now));
+        assert!(claude_gap_passed("codex", Some(now - 1.0), now));
+        assert!(claude_gap_passed("claude", Some(now + 30.0), now), "시계가 뒤로 가면 막지 않음");
     }
 
     #[test]
@@ -2208,6 +2285,7 @@ mod tests {
             ],
             email: None,
             plan: Some("Google AI Pro".into()),
+            source: None,
         };
         let v = antigravity_view(&acc, &s, now);
         let labels: Vec<_> = v.meters.iter().map(|m| m.label.as_str()).collect();

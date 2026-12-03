@@ -54,6 +54,9 @@ pub struct CodexSnapshot {
     /// 리필권 = 사용 한도 초기화권 (app-server의 rateLimitResetCredits)
     #[serde(default)]
     pub refills: Option<Refills>,
+    /// 이 값을 받은 경로 (실행 기록 = 사용량 기록 기반 / 사용량 API / Codex CLI). 예전 파일은 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::routes::Route>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,6 +136,7 @@ pub fn parse_line(line: &[u8]) -> Option<CodexSnapshot> {
         workspace_id: None,
         credits: None,
         refills: None,
+        source: Some(crate::routes::Route::Records),
     })
 }
 
@@ -501,11 +505,25 @@ pub fn read_usage(acc: &crate::accounts::Account) -> Result<CodexSnapshot, Strin
 }
 
 pub(crate) fn refresh_usage(acc: &crate::accounts::Account, mode: UsageMode) -> Result<CodexSnapshot, UsageError> {
-    usage_retry::run(&acc.usage_key(), || match http::read(acc) {
-        Ok(Some(snapshot)) => Ok(snapshot),
-        Ok(None) if mode == UsageMode::ApiOnly => Err(UsageError::NoApiSession),
-        Ok(None) => http::recover_with_cli(&acc.path(), || app_server_usage(acc)),
-        Err(error) => Err(error),
+    let key = acc.usage_key();
+    usage_retry::run(&key, || {
+        // 사용량 API. 요청 제한(429)이면 API만 기다리고 공식 CLI(app-server)로 이어서 확인
+        let limited = match usage_retry::run(&usage_retry::api_key(&key), || http::read(acc)) {
+            Ok(Some(snapshot)) => return Ok(snapshot),
+            Ok(None) => false,
+            Err(UsageError::RateLimited(_) | UsageError::Deferred) => true,
+            Err(error) => return Err(error),
+        };
+        if mode == UsageMode::ApiOnly {
+            return Err(UsageError::NoApiSession);
+        }
+        http::recover_with_cli(&acc.path(), || app_server_usage(acc)).map_err(|error| match error {
+            UsageError::Failed(error) if limited => UsageError::Limited(crate::tr!(
+                format!("사용량 API 요청 제한 · CLI 확인 실패: {error}"),
+                format!("Usage API rate limited · CLI check failed: {error}")
+            )),
+            other => other,
+        })
     })
 }
 
@@ -582,6 +600,7 @@ pub fn parse_app_server(r: &serde_json::Value, now: f64) -> Result<CodexSnapshot
                 expires_at: usable.filter_map(|x| x.get("expiresAt").and_then(|v| v.as_f64()).and_then(time::timestamp)).min_by(|a, b| a.total_cmp(b)),
             }
         }),
+        source: Some(crate::routes::Route::Cli),
     })
 }
 

@@ -12,6 +12,7 @@
 //! 한도는 모델 그룹마다 5시간·주간 (그룹 안의 모델은 한도를 같이 씀). 쓸 수 없는 그룹은 응답에 없거나 disabled로 옴.
 
 use crate::accounts::Account;
+use crate::routes::{Route, RouteRow, RouteStatus};
 use crate::usage_http::read_bounded;
 use crate::usage_retry::{self, UsageError};
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,9 @@ pub struct AgySnapshot {
     /// 요금제 이름 ("Google AI Pro")
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    /// 이 값을 받은 경로 (Antigravity 앱 / agy CLI). 예전 파일은 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Route>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -431,7 +435,7 @@ fn app_usage(dir: &Path, now: f64) -> Result<Option<AgySnapshot>, AppError> {
         };
         if let Some(email) = &email {
             remember_signed_in(email, now);
-            remember_login(true);
+            remember_login(LastLogin::App);
         }
         match rpc(hub, "RetrieveUserQuotaSummary") {
             Ok(v) => {
@@ -440,7 +444,7 @@ fn app_usage(dir: &Path, now: f64) -> Result<Option<AgySnapshot>, AppError> {
                     last = Some(AppError::Failed);
                     continue;
                 }
-                return Ok(Some(AgySnapshot { ts: now, groups, email, plan }));
+                return Ok(Some(AgySnapshot { ts: now, groups, email, plan, source: Some(Route::App) }));
             }
             Err(error) => last = Some(error),
         }
@@ -494,31 +498,110 @@ static NOT_DIRECT: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::defa
 
 /// 앱이나 CLI가 마지막에 답한 로그인 상태 (로그인은 이 PC에 하나라 하나만).
 /// 앱이 꺼져 있을 때 CLI를 다시 실행하지 않고 로그인 상태를 알려 줌
-static LAST_LOGIN: Mutex<Option<bool>> = Mutex::new(None);
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LastLogin {
+    SignedOut,
+    /// 앱이 로그인됨이라고 답함. 앱에서 로그아웃하면 앱이 꺼지므로, 앱이 꺼진 뒤에는 로그인 여부를 모름
+    App,
+    /// agy CLI가 사용량을 읽음: 앱이 꺼져 있어도 로그인됨
+    Cli,
+}
 
-fn remember_login(signed_in: bool) {
+static LAST_LOGIN: Mutex<Option<LastLogin>> = Mutex::new(None);
+
+fn remember_login(answer: LastLogin) {
     if let Ok(mut known) = LAST_LOGIN.lock() {
-        *known = Some(signed_in);
+        *known = Some(answer);
     }
 }
 
 /// CLI 결과가 알려 주는 로그인 상태. CLI가 없거나 다른 이유로 실패하면 모름
-fn cli_login(result: &Result<Option<AgySnapshot>, CliError>) -> Option<bool> {
+fn cli_login(result: &Result<Option<AgySnapshot>, CliError>) -> Option<LastLogin> {
     match result {
-        Ok(Some(_)) => Some(true),
-        Err(CliError::LoggedOut) => Some(false),
+        Ok(Some(_)) => Some(LastLogin::Cli),
+        Err(CliError::LoggedOut) => Some(LastLogin::SignedOut),
         _ => None,
     }
 }
 
 fn remember_cli_login(result: &Result<Option<AgySnapshot>, CliError>) {
-    if let Some(signed_in) = cli_login(result) {
-        remember_login(signed_in);
+    if let Some(answer) = cli_login(result) {
+        remember_login(answer);
     }
 }
 
+fn last_login() -> Option<LastLogin> {
+    LAST_LOGIN.lock().ok().and_then(|known| *known)
+}
+
 pub(crate) fn last_signed_out() -> bool {
-    LAST_LOGIN.lock().is_ok_and(|known| *known == Some(false))
+    last_login() == Some(LastLogin::SignedOut)
+}
+
+/// 말풍선에 보일 앱·agy CLI의 마지막 답 (앱이 답하면 CLI는 쓰지 않았으므로 비움)
+static APP_SEEN: Mutex<Option<RouteStatus>> = Mutex::new(None);
+static CLI_SEEN: Mutex<Option<RouteStatus>> = Mutex::new(None);
+
+fn remember_seen(memo: &Mutex<Option<RouteStatus>>, status: Option<RouteStatus>) {
+    if let Ok(mut seen) = memo.lock() {
+        *seen = status;
+    }
+}
+
+fn seen(memo: &Mutex<Option<RouteStatus>>) -> Option<RouteStatus> {
+    memo.lock().ok().and_then(|seen| *seen)
+}
+
+fn app_seen(app: &Result<Option<AgySnapshot>, AppError>) -> RouteStatus {
+    match app {
+        Ok(Some(_)) => RouteStatus::SignedIn,
+        Ok(None) => RouteStatus::AppOff,
+        Err(AppError::LoggedOut) => RouteStatus::SignedOut,
+        Err(_) => RouteStatus::NoAnswer,
+    }
+}
+
+fn cli_seen(cli: &Result<Option<AgySnapshot>, CliError>) -> RouteStatus {
+    match cli {
+        Ok(Some(_)) => RouteStatus::SignedIn,
+        Ok(None) => RouteStatus::NotInstalled,
+        Err(CliError::LoggedOut) => RouteStatus::SignedOut,
+        Err(CliError::NotDirect) => RouteStatus::NeedsUpdate,
+        Err(CliError::Failed) => RouteStatus::Failed,
+    }
+}
+
+/// 말풍선의 경로 두 줄: 앱 → agy CLI (조회 순서). 앱이 꺼져 있으면 설치·버전 상태를 함께 봄
+pub(crate) fn route_rows() -> Vec<RouteRow> {
+    let app = match seen(&APP_SEEN) {
+        Some(RouteStatus::AppOff) | None if app_resources().iter().all(|r| app_build(r).is_none()) => RouteStatus::NotInstalled,
+        Some(RouteStatus::AppOff) | None if old_app() => RouteStatus::NeedsUpdate,
+        Some(status) => status,
+        None => RouteStatus::Unchecked,
+    };
+    let programs = crate::login::installed_programs(PROVIDER);
+    let cli = match (programs.is_empty(), seen(&CLI_SEEN)) {
+        (true, _) => RouteStatus::NotInstalled,
+        (false, Some(status)) => status,
+        (false, None) => RouteStatus::Installed,
+    };
+    // 버전은 이미 알아낸 것만 (말풍선 때문에 CLI를 실행하지 않음)
+    let version = programs.first().and_then(|program| known_cli_version(program));
+    let cli_name = version.map_or_else(|| "agy CLI".to_owned(), |(a, b, c)| format!("agy CLI {a}.{b}.{c}"));
+    vec![
+        RouteRow {
+            route: Route::App,
+            name: crate::tr!("Antigravity 앱", "Antigravity app").into(),
+            detail: crate::tr!("실행 중인 앱에 직접 조회", "Asked from the running app").into(),
+            status: app,
+        },
+        RouteRow {
+            route: Route::Cli,
+            name: cli_name,
+            detail: crate::tr!("앱이 꺼져 있을 때 CLI로 조회", "Checked with the CLI while the app is off").into(),
+            status: cli,
+        },
+    ]
 }
 
 fn version_of(text: &str) -> Option<(u32, u32, u32)> {
@@ -543,16 +626,21 @@ fn file_stamp(program: &Path) -> Option<FileStamp> {
     Some((meta.len(), meta.modified().ok()))
 }
 
-fn cli_version(program: &Path) -> Option<(u32, u32, u32)> {
+/// 이미 알아낸 버전 (실행 파일이 그대로일 때만)
+fn known_cli_version(program: &Path) -> Option<(u32, u32, u32)> {
     let stamp = file_stamp(program);
-    let known = VERSIONS.lock().ok().and_then(|cache| {
+    VERSIONS.lock().ok().and_then(|cache| {
         cache.iter().find(|(path, at, _)| path == program && Some(*at) == stamp).map(|(_, _, version)| *version)
-    });
+    })
+}
+
+fn cli_version(program: &Path) -> Option<(u32, u32, u32)> {
+    let known = known_cli_version(program);
     if known.is_some() {
         return known;
     }
     let version = run_cli(program, &["--version"], Duration::from_secs(5)).and_then(|(out, _)| version_of(&out))?;
-    if let (Some(stamp), Ok(mut cache)) = (stamp, VERSIONS.lock()) {
+    if let (Some(stamp), Ok(mut cache)) = (file_stamp(program), VERSIONS.lock()) {
         cache.retain(|(path, ..)| path != program);
         cache.push((program.to_path_buf(), stamp, version));
     }
@@ -610,7 +698,7 @@ fn cli_usage(now: f64) -> Result<Option<AgySnapshot>, CliError> {
             continue;
         };
         match cli_result(&out, &err) {
-            Ok(groups) => return Ok(Some(AgySnapshot { ts: now, groups, email: None, plan: None })),
+            Ok(groups) => return Ok(Some(AgySnapshot { ts: now, groups, email: None, plan: None, source: Some(Route::Cli) })),
             Err(CliError::NotDirect) => {
                 if let Ok(mut set) = NOT_DIRECT.lock() {
                     set.insert(program);
@@ -642,12 +730,18 @@ fn account_dir(acc: &Account) -> PathBuf {
 pub(crate) fn read_usage(acc: &Account) -> Result<AgySnapshot, UsageError> {
     usage_retry::run(&acc.usage_key(), || {
         let now = crate::time::now();
-        let app = match app_usage(&account_dir(acc), now) {
-            Ok(Some(snapshot)) => return Ok(snapshot),
+        let app = app_usage(&account_dir(acc), now);
+        remember_seen(&APP_SEEN, Some(app_seen(&app)));
+        let app = match app {
+            Ok(Some(snapshot)) => {
+                // 앱이 답하면 CLI는 쓰지 않음 (예전 CLI 답은 지금 상태가 아님)
+                remember_seen(&CLI_SEEN, None);
+                return Ok(snapshot);
+            }
             other => other,
         };
         if app == Err(AppError::LoggedOut) {
-            remember_login(false);
+            remember_login(LastLogin::SignedOut);
         }
         let app_text = match &app {
             Ok(_) if old_app() => crate::tr!("Antigravity 앱 업데이트 필요", "Update the Antigravity app"),
@@ -659,6 +753,7 @@ pub(crate) fn read_usage(acc: &Account) -> Result<AgySnapshot, UsageError> {
         let previous = load(&acc.usage_key());
         let cli = cli_usage(now);
         remember_cli_login(&cli);
+        remember_seen(&CLI_SEEN, Some(cli_seen(&cli)));
         let cli = cli.map(|found| found.map(|mut snapshot| {
             snapshot.email = last_signed_in();
             snapshot.plan = previous.filter(|p| match (&p.email, &snapshot.email) {
@@ -704,30 +799,34 @@ pub(crate) fn current(dir: &Path) -> Current {
             Ok(v) => match user_info(&v) {
                 (Some(email), plan) => {
                     remember_signed_in(&email, crate::time::now());
-                    remember_login(true);
+                    remember_login(LastLogin::App);
+                    remember_seen(&APP_SEEN, Some(RouteStatus::SignedIn));
                     return Current::User(email, plan);
                 }
                 (None, _) => {
-                    remember_login(false);
+                    remember_login(LastLogin::SignedOut);
+                    remember_seen(&APP_SEEN, Some(RouteStatus::SignedOut));
                     return Current::LoggedOut;
                 }
             },
             Err(AppError::LoggedOut) => {
-                remember_login(false);
+                remember_login(LastLogin::SignedOut);
+                remember_seen(&APP_SEEN, Some(RouteStatus::SignedOut));
                 return Current::LoggedOut;
             }
             Err(_) => answer = Current::NoAnswer,
         }
     }
+    remember_seen(&APP_SEEN, Some(if matches!(answer, Current::NoAnswer) { RouteStatus::NoAnswer } else { RouteStatus::AppOff }));
     answer
 }
 
 /// 로그인 상태: 실행 중인 앱에 물어봄. 앱에 물을 수 없으면 앱·CLI의 마지막 답, 그것도 없으면 모름 (이유를 error에)
 pub(crate) fn login_status(acc: &Account) -> crate::login::LoginStatus {
-    status_from(current(&account_dir(acc)), last_signed_out(), old_app)
+    status_from(current(&account_dir(acc)), last_login(), old_app)
 }
 
-fn status_from(current: Current, signed_out: bool, old_app: impl FnOnce() -> bool) -> crate::login::LoginStatus {
+fn status_from(current: Current, last: Option<LastLogin>, old_app: impl FnOnce() -> bool) -> crate::login::LoginStatus {
     let mut status = crate::login::LoginStatus { checked_at: crate::time::now(), ..Default::default() };
     match current {
         Current::User(email, plan) => {
@@ -737,7 +836,9 @@ fn status_from(current: Current, signed_out: bool, old_app: impl FnOnce() -> boo
         }
         Current::LoggedOut => status.logged_in = Some(false),
         // 로그인은 앱이나 CLI로만 바뀜: 앱이 꺼져 있으면 마지막 답이 그대로 (CLI로 다시 로그인하면 다음 확인에서 바뀜)
-        Current::Off | Current::NoAnswer if signed_out => status.logged_in = Some(false),
+        Current::Off | Current::NoAnswer if last == Some(LastLogin::SignedOut) => status.logged_in = Some(false),
+        // agy CLI가 사용량을 읽었으면 앱이 꺼져 있어도 로그인됨 (계정 이름은 CLI가 알려 주지 않음)
+        Current::Off | Current::NoAnswer if last == Some(LastLogin::Cli) => status.logged_in = Some(true),
         Current::NoAnswer => status.error = Some(crate::tr!("Antigravity 앱 응답 없음", "No response from the Antigravity app").into()),
         Current::Off if old_app() => {
             status.error = Some(crate::tr!("Antigravity 앱 업데이트 필요", "Update the Antigravity app").into());
@@ -877,27 +978,35 @@ mod tests {
 
     #[test]
     fn signed_out_answer_shows_sign_in_needed_while_the_app_is_off() {
-        let snapshot = AgySnapshot { ts: 0.0, groups: Vec::new(), email: None, plan: None };
-        assert_eq!(cli_login(&Ok(Some(snapshot))), Some(true));
-        assert_eq!(cli_login(&Err(CliError::LoggedOut)), Some(false));
+        let snapshot = AgySnapshot { ts: 0.0, groups: Vec::new(), email: None, plan: None, source: None };
+        assert_eq!(cli_login(&Ok(Some(snapshot))), Some(LastLogin::Cli));
+        assert_eq!(cli_login(&Err(CliError::LoggedOut)), Some(LastLogin::SignedOut));
         // CLI 없음·실패는 로그인 여부를 알려 주지 않음
         assert_eq!(cli_login(&Ok(None)), None);
         assert_eq!(cli_login(&Err(CliError::Failed)), None);
         assert_eq!(cli_login(&Err(CliError::NotDirect)), None);
 
         // 앱이 꺼져 있어도 마지막 답이 로그아웃이면 "로그인 필요"
-        let off = status_from(Current::Off, true, || false);
+        let out = Some(LastLogin::SignedOut);
+        let off = status_from(Current::Off, out, || false);
         assert_eq!((off.logged_in, off.error), (Some(false), None));
-        assert_eq!(status_from(Current::NoAnswer, true, || false).logged_in, Some(false));
-        // 마지막 답이 없거나 로그인이면 꺼짐 안내 (로그인 여부는 모름)
-        let unknown = status_from(Current::Off, false, || false);
-        assert_eq!(unknown.logged_in, None);
-        assert!(unknown.error.is_some_and(|e| e.contains("Antigravity")));
-        assert!(status_from(Current::Off, false, || true).error.is_some_and(|e| e.contains("업데이트") || e.contains("Update")));
+        assert_eq!(status_from(Current::NoAnswer, out, || false).logged_in, Some(false));
+        // 앱이 꺼져 있어도 agy CLI가 사용량을 읽었으면 로그인됨 (꺼짐 안내 없음)
+        for current in [Current::Off, Current::NoAnswer] {
+            let by_cli = status_from(current, Some(LastLogin::Cli), || false);
+            assert_eq!((by_cli.logged_in, by_cli.error), (Some(true), None));
+        }
+        // 마지막 답이 없거나 앱의 로그인 답뿐이면 꺼짐 안내 (앱에서 로그아웃하면 앱이 꺼지므로 로그인 여부는 모름)
+        for last in [None, Some(LastLogin::App)] {
+            let unknown = status_from(Current::Off, last, || false);
+            assert_eq!(unknown.logged_in, None);
+            assert!(unknown.error.is_some_and(|e| e.contains("Antigravity")));
+        }
+        assert!(status_from(Current::Off, None, || true).error.is_some_and(|e| e.contains("업데이트") || e.contains("Update")));
         // 실행 중인 앱의 답이 마지막 답보다 우선
-        let user = status_from(Current::User("me@example.com".into(), None), true, || false);
+        let user = status_from(Current::User("me@example.com".into(), None), out, || false);
         assert_eq!((user.logged_in, user.email.as_deref()), (Some(true), Some("me@example.com")));
-        assert_eq!(status_from(Current::LoggedOut, false, || false).logged_in, Some(false));
+        assert_eq!(status_from(Current::LoggedOut, Some(LastLogin::Cli), || false).logged_in, Some(false));
     }
 
     #[test]

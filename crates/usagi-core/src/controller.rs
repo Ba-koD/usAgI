@@ -1539,7 +1539,7 @@ mod tests {
         assert_eq!(cards.len(), 1);
         assert!(cards[0].identity.is_none(), "카드는 로그인된 계정을 따라감");
         // 카드를 지우면 받아 둔 사용량도 지움
-        let saved = crate::antigravity::AgySnapshot { ts: 1.0, groups: Vec::new(), email: None, plan: None };
+        let saved = crate::antigravity::AgySnapshot { ts: 1.0, groups: Vec::new(), email: None, plan: None, source: None };
         crate::antigravity::save(&cards[0].usage_key(), &saved).unwrap();
         assert!(crate::antigravity::saved_path(&cards[0].usage_key()).exists());
         c.remove_account(&cards[0].id, |_, _| Ok(()));

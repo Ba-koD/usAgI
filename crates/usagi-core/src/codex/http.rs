@@ -290,6 +290,7 @@ fn snapshot(value: &Value, session: &Session, now: f64) -> Option<CodexSnapshot>
         workspace_id: Some(session.account_id.clone()),
         credits,
         refills: refills(&value["rate_limit_reset_credits"]),
+        source: Some(crate::routes::Route::Api),
     })
 }
 

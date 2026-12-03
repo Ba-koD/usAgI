@@ -42,6 +42,7 @@ mod net;
 pub mod private_dir;
 pub mod probe;
 pub mod rabbit;
+pub mod routes;
 mod desktop;
 pub mod sha256;
 pub mod settings_window;

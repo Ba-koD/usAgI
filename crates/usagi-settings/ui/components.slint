@@ -212,6 +212,8 @@ export struct Meter {
     // 이미 있는 값 (켜짐·꺼짐 모두): 빠른 선택에서 막음
     taken-pct: [int], taken-reset: [int],
 }
+// 상태 점 말풍선의 조회 경로 한 줄 (tone: good | off | bad)
+export struct RouteLine { name: string, detail: string, status: string, tone: string, used: bool }
 export struct Account {
     id: string, provider: string, title: string, label: string, details: string,
     status: string, plan: string, credits: string, balance: string, refills: string, coupons: string, folder: string, footer: string,
@@ -219,6 +221,7 @@ export struct Account {
     trouble: string, trouble-detail: string,
     refill-mode: string, refill-lead: int,
     show-widget: bool, collapsed: bool, meters: [Meter],
+    route-head: string, routes: [RouteLine],
 }
 // 개발용 화면 캡처: 조건부로 열리는 팝업을 열 때 쓰는 신호 (개발 빌드에서만 바뀜)
 export global Debug {
@@ -1006,6 +1009,89 @@ component MeterCard inherits Rectangle {
     }
 }
 
+// 상태 점 말풍선: 마우스를 올리거나 누른 카드의 조회 경로. 설정 창 맨 위에 겹쳐 그려 카드 배치는 그대로
+export global RouteTip {
+    // 말풍선을 연 카드 (비면 닫힘)
+    in-out property <string> id;
+    // 점을 눌러 고정함 (바깥을 누르면 닫힘)
+    in-out property <bool> pinned;
+    in-out property <Account> entry;
+    // 점의 창 기준 위치
+    in-out property <length> x;
+    in-out property <length> y;
+}
+
+// 조회 경로 말풍선: 지금 값을 받은 경로, 그 아래 경로별 상태 (조회 순서대로)
+export component RouteCard inherits Rectangle {
+    in property <Account> entry;
+    width: 340px; height: body.preferred-height;
+    PopupSurface { }
+    body := VerticalLayout { padding: 14px; padding-bottom: 8px; spacing: 0px;
+        Text { text: root.entry.route-head; color: Theme.ink; font-size: Theme.size-body; font-weight: 600; wrap: word-wrap; }
+        Rectangle { height: 6px; }
+        for line[i] in root.entry.routes: VerticalLayout {
+            if i > 0: Rule { }
+            HorizontalLayout { padding-top: 8px; padding-bottom: 8px; spacing: 10px;
+                VerticalLayout { padding-top: 5px; alignment: start;
+                    Rectangle { width: 8px; height: 8px; border-radius: 4px;
+                        background: line.tone == "good" ? Theme.good : line.tone == "bad" ? Theme.danger : Theme.faint; }
+                }
+                VerticalLayout { horizontal-stretch: 1; spacing: 2px;
+                    HorizontalLayout { spacing: 6px; alignment: start;
+                        Text { text: line.name; color: Theme.ink; font-size: Theme.size-small; vertical-alignment: center; }
+                        if line.used: Rectangle { height: 18px; width: used.preferred-width + 12px; border-radius: 6px;
+                            background: Theme.good.with-alpha(Theme.dark ? 0.18 : 0.12);
+                            used := Text { text: @tr("사용 중"); color: Theme.good; font-size: Theme.size-tiny; vertical-alignment: center; }
+                        }
+                    }
+                    Text { text: line.detail; color: Theme.faint; font-size: Theme.size-tiny; wrap: word-wrap; }
+                }
+                Text { text: line.status; font-size: Theme.size-small; horizontal-alignment: right;
+                    color: line.tone == "good" ? Theme.good : line.tone == "bad" ? Theme.danger : Theme.sub; }
+            }
+        }
+    }
+}
+
+// 계정 상태 점. 뒤로 물결이 퍼져 마우스를 올려 보게 함. 마우스를 올리면 조회 경로 말풍선, 누르면 고정
+component StatusDot inherits Rectangle {
+    in property <Account> entry;
+    in property <color> tint;
+    width: 8px; height: 8px;
+    private property <bool> open: RouteTip.id == root.entry.id;
+    private property <string> dbg: Debug.open;
+    changed dbg => { if root.dbg == "route:" + root.entry.id { root.show(true); } }
+    // 열려 있는 동안 새 값이 오면 말풍선도 바뀜
+    changed entry => { if root.open { RouteTip.entry = root.entry; } }
+    function show(pin: bool) {
+        RouteTip.entry = root.entry;
+        RouteTip.x = root.absolute-position.x;
+        RouteTip.y = root.absolute-position.y;
+        RouteTip.id = root.entry.id;
+        RouteTip.pinned = pin;
+    }
+    // 1.8초마다 물결 하나: 천천히 퍼지고 빨리 흐려짐. 마우스를 올렸거나 말풍선이 열려 있으면 멈춤
+    if !hit.has-hover && !root.open: Rectangle {
+        property <float> t: mod(animation-tick() / 1800ms, 1);
+        property <float> grow: 1 - pow(1 - self.t / 2, 3);
+        width: 8px * (1 + 2 * self.grow); height: self.width; border-radius: self.width / 2;
+        x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
+        background: root.tint; opacity: 0.6 * pow(1 - self.t, 3);
+    }
+    Rectangle { border-radius: 4px; background: root.tint; }
+    // 점보다 넓게 받음 (카드 배치는 그대로)
+    hit := TouchArea {
+        x: -6px; y: -6px; width: 20px; height: 20px; mouse-cursor: pointer;
+        accessible-role: button; accessible-label: @tr("조회 경로 보기");
+        accessible-action-default => { root.show(true); }
+        changed has-hover => {
+            if self.has-hover { root.show(false); }
+            else if root.open && !RouteTip.pinned { RouteTip.id = ""; }
+        }
+        clicked => { root.show(true); }
+    }
+}
+
 export component AccountCard inherits Panel {
     // 카드 높이는 내용(접기 진행을 따르는 그래프 카드·아래쪽 줄)을 그대로 따라감. 줄 사이 간격은 각 줄이 위쪽에 가짐
     inset: Theme.pad; gap: 0px;
@@ -1073,8 +1159,8 @@ export component AccountCard inherits Panel {
             }
             HorizontalLayout { height: 24px; spacing: Theme.gap-s;
                 CenterItem {
-                    Rectangle { width: 8px; height: 8px; border-radius: 4px;
-                        background: root.entry.status == "in" ? Theme.good : root.entry.status == "out" ? Theme.danger : Theme.faint; }
+                    StatusDot { entry: root.entry;
+                        tint: root.entry.status == "in" ? Theme.good : root.entry.status == "out" ? Theme.danger : Theme.faint; }
                 }
                 if root.entry.plan != "": CenterItem { Chip { text: root.entry.plan; accent: true; } }
                 if root.extras-inline && root.entry.credits != "": CenterItem { Chip { text: root.entry.credits; tone: 1; } }

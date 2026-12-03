@@ -248,7 +248,7 @@ fn retry_recovery(acc: &Account, error: &UsageError) -> Option<f64> {
         UsageError::Busy => Some(soon),
         UsageError::Deferred => Some(usage_retry::deadline(&acc.usage_key()).unwrap_or(soon).max(soon)),
         UsageError::RateLimited(at) => Some(at.max(soon)),
-        UsageError::Failed(_) | UsageError::NoApiSession | UsageError::ProfileChanged | UsageError::IdentityChanged => None,
+        UsageError::Failed(_) | UsageError::Limited(_) | UsageError::NoApiSession | UsageError::ProfileChanged | UsageError::IdentityChanged => None,
     }
 }
 

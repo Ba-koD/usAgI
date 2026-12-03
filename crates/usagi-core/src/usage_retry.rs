@@ -21,6 +21,9 @@ pub(crate) enum UsageMode {
 pub(crate) enum UsageError {
     Failed(String),
     RateLimited(f64),
+    /// 사용량 API는 요청 제한(429)으로 기다리는 중이고 다른 경로로도 새 값을 받지 못함.
+    /// 계정 전체를 막지 않아 다음 확인에서 다른 경로를 다시 시도
+    Limited(String),
     Deferred,
     Busy,
     NoApiSession,
@@ -45,7 +48,7 @@ impl UsageError {
 impl fmt::Display for UsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Failed(message) => message,
+            Self::Failed(message) | Self::Limited(message) => message,
             Self::RateLimited(_) | Self::Deferred => crate::tr!(
                 "사용량 조회 제한",
                 "Usage checks are rate limited"
@@ -62,6 +65,8 @@ impl fmt::Display for UsageError {
 struct RetryState {
     deadlines: HashMap<String, f64>,
     in_flight: HashSet<String>,
+    /// 연달아 받은 요청 제한 횟수 (성공하면 지움)
+    streaks: HashMap<String, u32>,
 }
 
 impl RetryState {
@@ -80,6 +85,7 @@ impl RetryState {
         let state = Self {
             deadlines,
             in_flight: HashSet::new(),
+            streaks: HashMap::new(),
         };
         if adjusted {
             state.persist(dir);
@@ -102,6 +108,27 @@ impl RetryState {
 
 static STATE: LazyLock<Mutex<RetryState>> =
     LazyLock::new(|| Mutex::new(RetryState::load(&config::config_dir(), time::now())));
+
+/// 요청 제한이 이어지면 기다리는 시간을 늘림: 첫 번째는 서버가 준 시간(없으면 5분), 그다음 10분 → 20분 → 40분 → 60분.
+/// 대기 시간 안내 없이(Retry-After 없음·0) 같은 간격으로 계속 물으면 풀리지 않는다는 보고가 있음
+fn escalated(at: f64, streak: u32, now: f64) -> f64 {
+    let max_at = now + MAX_DELAY.as_secs_f64();
+    if streak <= 1 {
+        return at.min(max_at);
+    }
+    let wait = DEFAULT_DELAY.as_secs_f64() * 2f64.powi(streak.saturating_sub(1).min(4) as i32);
+    at.max(now + wait).min(max_at)
+}
+
+/// 사용량 API만 기다리는 키. 요청 제한(429)이면 이 키로 API만 기다리고 계정은 다른 경로로 계속 확인
+pub(crate) fn api_key(usage_key: &str) -> String {
+    format!("{usage_key}:api")
+}
+
+/// 사용량 API가 지금 요청 제한으로 기다리는 중인지
+pub(crate) fn api_waiting(usage_key: &str) -> bool {
+    deadline(&api_key(usage_key)).is_some_and(|at| at > time::now())
+}
 
 fn retry_at(delay: Option<Duration>) -> f64 {
     let delay = delay
@@ -127,11 +154,13 @@ pub(crate) fn is_running(account_id: &str) -> bool {
 
 pub(crate) fn forget(account_id: &str) {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    state.in_flight.remove(account_id);
-    let details = format!("{account_id}:refills");
-    state.in_flight.remove(&details);
-    let changed = state.deadlines.remove(account_id).is_some();
-    if state.deadlines.remove(&details).is_some() || changed {
+    let mut changed = false;
+    for key in [account_id.to_owned(), format!("{account_id}:refills"), api_key(account_id)] {
+        state.in_flight.remove(&key);
+        state.streaks.remove(&key);
+        changed |= state.deadlines.remove(&key).is_some();
+    }
+    if changed {
         state.persist(&config::config_dir());
     }
 }
@@ -153,14 +182,20 @@ pub(crate) fn run<T>(
             return Err(UsageError::Busy);
         }
     }
-    let result = attempt();
+    let mut result = attempt();
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if !state.in_flight.remove(account_id) {
         return result;
     }
     let now = time::now();
-    let changed = match &result {
+    if result.is_ok() {
+        state.streaks.remove(account_id);
+    }
+    let changed = match &mut result {
         Err(UsageError::RateLimited(at)) => {
+            let streak = state.streaks.entry(account_id.to_owned()).or_insert(0);
+            *streak = streak.saturating_add(1);
+            *at = escalated(*at, *streak, now);
             state.deadlines.insert(account_id.to_owned(), *at);
             true
         }
@@ -209,6 +244,50 @@ mod tests {
         assert_eq!(state.deadlines.get("codex-1"), Some(&4600.0));
         assert_eq!(state.deadlines.get("claude-1"), Some(&1300.0));
         assert_eq!(RetryState::load(dir.path(), 1001.0).deadlines, state.deadlines);
+    }
+
+    #[test]
+    fn repeated_rate_limits_wait_longer_up_to_an_hour() {
+        let now = 1000.0;
+        // 첫 번째는 서버가 준 시간 그대로
+        assert_eq!(escalated(now + 120.0, 1, now), now + 120.0);
+        assert_eq!(escalated(now + 300.0, 2, now), now + 600.0);
+        assert_eq!(escalated(now + 300.0, 3, now), now + 1200.0);
+        assert_eq!(escalated(now + 300.0, 4, now), now + 2400.0);
+        assert_eq!(escalated(now + 300.0, 5, now), now + 3600.0);
+        assert_eq!(escalated(now + 300.0, 40, now), now + 3600.0);
+        // 서버가 더 길게 기다리라고 하면 그대로 (1시간까지)
+        assert_eq!(escalated(now + 3000.0, 2, now), now + 3000.0);
+    }
+
+    #[test]
+    fn rate_limit_streak_resets_after_a_success() {
+        let id = "retry-streak-test";
+        let first = run::<()>(id, || Err(UsageError::rate_limited(None)));
+        let Err(UsageError::RateLimited(first)) = first else { panic!("{first:?}") };
+        STATE.lock().unwrap().deadlines.insert(id.into(), time::now() - 1.0);
+        let second = run::<()>(id, || Err(UsageError::rate_limited(None)));
+        let Err(UsageError::RateLimited(second)) = second else { panic!("{second:?}") };
+        assert!(second - first > 250.0, "두 번째는 10분 대기");
+        STATE.lock().unwrap().deadlines.insert(id.into(), time::now() - 1.0);
+        assert_eq!(run(id, || Ok(1)), Ok(1));
+        let third = run::<()>(id, || Err(UsageError::rate_limited(None)));
+        let Err(UsageError::RateLimited(third)) = third else { panic!("{third:?}") };
+        assert!(third - time::now() < 310.0, "성공한 뒤에는 다시 5분부터");
+        forget(id);
+        assert_eq!(deadline(id), None);
+    }
+
+    #[test]
+    fn api_wait_is_separate_from_the_account() {
+        let key = "api-wait-test";
+        let api = api_key(key);
+        assert!(run::<()>(&api, || Err(UsageError::rate_limited(None))).is_err());
+        assert!(api_waiting(key));
+        assert_eq!(deadline(key), None, "계정 확인은 막지 않음");
+        assert_eq!(run(key, || Ok(5)), Ok(5));
+        forget(key);
+        assert!(!api_waiting(key));
     }
 
     #[test]

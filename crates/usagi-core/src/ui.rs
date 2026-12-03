@@ -170,6 +170,7 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
                 "trouble": view.and_then(|v| v.trouble).map(|t| t.text()),
                 "forecast": view.and_then(|v| v.forecast.clone()),
                 "login": login,
+                "route": route_json(&probe.route, view, logged_out, now),
                 "probe": {
                     "running": probe.running, "error": probe.error,
                     "triedAt": probe.tried_at.map(|t| texts::fmt_clock(t, now)),
@@ -180,6 +181,29 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
             })
         })
         .collect()
+}
+
+/// 카드 상태 점의 말풍선: 지금 값을 받은 경로와 경로별 상태 (조회 순서대로).
+/// 그래프가 정확한 값을 보일 때만 "사용 중" 표시
+fn route_json(report: &crate::routes::RouteReport, view: Option<&crate::engine::ProviderView>, logged_out: bool, now: f64) -> Value {
+    let trouble = view.and_then(|v| v.trouble).map(|t| t.text());
+    let reason = if logged_out { Some(crate::tr!("로그인 필요", "Sign-in needed")) } else { trouble };
+    let shows_values = reason.is_none() && view.is_some_and(|v| v.meters.iter().any(|m| m.exact));
+    let used = report.used.filter(|_| shows_values).map(|(route, _)| route);
+    json!({
+        "head": crate::routes::headline(report, shows_values, reason, now),
+        "rows": report.rows.iter().map(|row| json!({
+            "name": row.name,
+            "detail": row.detail,
+            "status": row.status.text(now),
+            "tone": match row.status.tone() {
+                crate::routes::Tone::Good => "good",
+                crate::routes::Tone::Off => "off",
+                crate::routes::Tone::Bad => "bad",
+            },
+            "used": used == Some(row.route),
+        })).collect::<Vec<_>>(),
+    })
 }
 
 /// 진행 중인 공식 로그인
