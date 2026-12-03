@@ -341,9 +341,9 @@ export component SettingsView inherits Window {
                                         selected(i) => { Actions.pref("refresh", i); }
                                     }
                                 }
-                                // 1분·3분: 공식 CLI를 자주 띄우고 사용량 서버에도 자주 물어봄. Claude는 엔진이 5분 간격을 지킴
+                                // 1분·3분: 공식 CLI를 자주 띄우고 사용량 서버에도 자주 물어봄
                                 Fold { k: root.warn-k; gap: 10px;
-                                    Hint { text: @tr("1분·3분은 요청이 잦아 요청 제한에 걸릴 수 있음. Claude는 요청 제한 때문에 최소 5분 간격"); color: Theme.warn; }
+                                    Hint { text: @tr("1분·3분은 요청이 잦아 요청 제한에 걸릴 수 있음"); color: Theme.warn; }
                                 }
                             }
                             Rule {}

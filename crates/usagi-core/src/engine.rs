@@ -30,17 +30,9 @@ use std::time::{Duration, Instant};
 
 /// 기본 갱신 주기(분). 설정: 1 / 3 / 5 / 10 / 15
 pub const DEFAULT_REFRESH_MIN: f64 = 5.0;
-/// Claude 사용량 서버는 요청 제한(429)이 엄격하고 언제 풀리는지 알려 주지 않음 (Retry-After 없음·0).
-/// 갱신 주기를 더 짧게 골라도 Claude 정기 확인은 이 간격(분) 이상. Claude Code를 쓰는 중에는 상태 표시줄로 값이 바로 들어옴
-pub const CLAUDE_MIN_REFRESH_MIN: f64 = 5.0;
 /// Claude: 바로 확인(새로고침 등)·리셋 직후 확인도 직전 확인에서 이만큼(초) 지난 뒤에만.
 /// Claude Code도 1분 안에 받은 사용량은 다시 묻지 않음
 const CLAUDE_MIN_GAP_SECS: f64 = 60.0;
-
-/// 계정의 정기 확인 간격(분)
-fn usage_interval(provider: &str, interval_min: f64) -> f64 {
-    if provider == "claude" { interval_min.max(CLAUDE_MIN_REFRESH_MIN) } else { interval_min }
-}
 
 /// Claude 확인을 지금 해도 되는지 (직전 확인에서 1분이 지났는지)
 fn claude_gap_passed(provider: &str, tried: Option<f64>, now: f64) -> bool {
@@ -1386,7 +1378,7 @@ impl Engine {
                         }
                         let mut next_retry = f64::INFINITY;
                         let state = State::load();
-                        let refresh = refresh_minutes(&state);
+                        let interval = refresh_minutes(&state);
                         let mut list = accounts::load(&state);
                         if std::mem::take(&mut force_all) {
                             for account in &list {
@@ -1412,7 +1404,6 @@ impl Engine {
                                 .filter(|dir| accounts::fallback_profile_available(dir))
                                 .map(|dir| fallback::at(&primary, &dir));
                             let acc = fallback.as_ref().unwrap_or(&primary);
-                            let interval = usage_interval(&acc.provider, refresh);
                             let tried = probes.lock().ok().and_then(|g| g.get(&key).and_then(|p| p.tried_at));
                             // 직전 확인 1분 안의 바로 확인은 정기 확인으로 (Claude)
                             let force = force && claude_gap_passed(&acc.provider, tried, time::now());
@@ -1801,10 +1792,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_checks_stay_at_least_five_minutes_and_one_minute_apart() {
-        assert_eq!(usage_interval("claude", 1.0), 5.0, "1분을 골라도 Claude는 5분");
-        assert_eq!(usage_interval("claude", 10.0), 10.0);
-        assert_eq!(usage_interval("codex", 1.0), 1.0, "다른 공급자는 고른 주기 그대로");
+    fn claude_quick_checks_stay_one_minute_apart() {
         let now = 10_000.0;
         assert!(claude_gap_passed("claude", None, now));
         assert!(!claude_gap_passed("claude", Some(now - 30.0), now), "1분 안의 바로 확인은 미룸");
