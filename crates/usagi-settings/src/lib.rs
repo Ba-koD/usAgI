@@ -59,7 +59,7 @@ fn wire_actions(view: &SettingsView) {
         let (cmd, id, value) = (cmd.as_str(), id.as_str(), value.as_str());
         let message = match cmd {
             "addNew" => json!({"cmd":cmd,"provider":id,"preferExisting":value=="preferExisting"}),
-            "openUsage" => json!({"cmd":cmd,"provider":id}),
+            "openUsage" | "openGuide" => json!({"cmd":cmd,"provider":id}),
             "loginCode" => json!({"cmd":cmd,"code":value}),
             "label" => json!({"cmd":"account","id":id,"field":cmd,"value":value}),
             "show" => json!({"cmd":"account","id":id,"field":cmd,"value":value=="true"}),

@@ -4,12 +4,14 @@
 //! - Claude: 파일 세션으로 HTTPS 사용량 조회, 필요하면 공식 CLI의 `/usage`.
 //!           Claude Code 사용 중에는 상태 표시줄(rate_limits)에서도 값을 받습니다.
 //! - Codex:  HTTPS 사용량 또는 CLI app-server 조회 (토큰 소모 없음) + Codex 로그.
+//! - Antigravity: 실행 중인 앱의 내장 서버, 없으면 agy CLI `/usage` (Google 토큰은 읽지 않음).
 //! - 로컬 Claude 기록: 쓰는 중인지(토끼 뛰기)와 한도 거절 메시지(낮잠)만.
 
 use crate::accounts::{self, Account};
 use crate::bridge::{self, BridgeFile, BridgeWindow};
 use crate::usage_cmd;
 use crate::usage_retry::{self, UsageError, UsageMode};
+use crate::antigravity::{self, AgySnapshot};
 use crate::codex::{self, CodexReader, CodexSnapshot};
 use crate::config::{self, Config, State};
 use crate::fallback;
@@ -55,6 +57,7 @@ const LOGIN_CHECK: Duration = Duration::from_secs(60 * 60);
 pub enum ProviderId {
     Claude,
     Codex,
+    Antigravity,
 }
 
 impl ProviderId {
@@ -62,6 +65,49 @@ impl ProviderId {
         match self {
             ProviderId::Claude => "Claude",
             ProviderId::Codex => "Codex",
+            ProviderId::Antigravity => "Antigravity",
+        }
+    }
+
+    /// 계정의 공급자 글자 ("claude" | "codex" | "antigravity")
+    pub fn of(provider: &str) -> Option<Self> {
+        match provider {
+            "claude" => Some(ProviderId::Claude),
+            "codex" => Some(ProviderId::Codex),
+            antigravity::PROVIDER => Some(ProviderId::Antigravity),
+            _ => None,
+        }
+    }
+}
+
+/// 정확한 값을 보여 줄 수 없는 이유. 마지막 확인이 실패했고 그 뒤로 새 값이 없을 때.
+/// 위젯·메뉴 막대·툴팁에는 값 대신 이 글자, 설정 창에는 실패 이유까지
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// 조회 실패 (네트워크·서버 응답 없음·앱 꺼짐·CLI 실패·응답 형식 오류)
+    Connection,
+    /// 서버가 조회를 잠시 막음 (다음 확인 시각까지)
+    RateLimited,
+    /// 프로필에 다른 계정이 로그인됨
+    Reconnect,
+}
+
+impl Trouble {
+    pub fn text(self) -> &'static str {
+        match self {
+            Trouble::Connection => crate::tr!("연결 오류", "Connection error"),
+            Trouble::RateLimited => crate::tr!("조회 제한", "Checks limited"),
+            Trouble::Reconnect => crate::tr!("다시 연결 필요", "Reconnect needed"),
+        }
+    }
+
+    fn of(error: &UsageError) -> Option<Self> {
+        match error {
+            UsageError::Failed(_) => Some(Trouble::Connection),
+            UsageError::RateLimited(_) | UsageError::Deferred => Some(Trouble::RateLimited),
+            UsageError::IdentityChanged => Some(Trouble::Reconnect),
+            // 잠깐 기다리는 상태 (확인 중·대체 프로필 다시 확인·API 로그인 없음은 CLI로 이어서 확인)
+            UsageError::Busy | UsageError::ProfileChanged | UsageError::NoApiSession => None,
         }
     }
 }
@@ -101,6 +147,8 @@ pub struct ProviderView {
     pub coupons: Vec<bridge::Coupon>,
     /// Claude 사용 크레딧 잔액·자동 충전
     pub balance: Option<bridge::Balance>,
+    /// 값을 확인하지 못한 이유 (있으면 그래프는 모두 "–")
+    pub trouble: Option<Trouble>,
 }
 
 #[derive(Clone, Debug)]
@@ -155,12 +203,31 @@ pub struct ProbeState {
     pub retry_at: Option<f64>,
     pub next_at: Option<f64>,
     pub error: Option<String>,
+    /// 마지막 실패 시각과 이유 (성공하면 비움). 이 뒤로 새 값이 없으면 값 대신 이유를 표시
+    pub failed_at: Option<f64>,
+    pub trouble: Option<Trouble>,
+    /// 연달아 실패한 횟수 (다시 확인 간격을 정함)
+    pub failures: u32,
 }
 
 impl ProbeState {
     fn finished(&mut self, result: Result<(), UsageError>, now: f64, retry_at: Option<f64>) {
         self.running = false;
         self.retry_at = retry_at;
+        match &result {
+            Ok(()) => {
+                self.failed_at = None;
+                self.trouble = None;
+                self.failures = 0;
+            }
+            Err(error) => {
+                if let Some(trouble) = Trouble::of(error) {
+                    self.failed_at = Some(now);
+                    self.trouble = Some(trouble);
+                    self.failures = self.failures.saturating_add(u32::from(error.attempted()));
+                }
+            }
+        }
         if result.as_ref().err().is_none_or(UsageError::attempted) {
             self.tried_at = Some(now);
             self.error = result.err().map(|error| error.to_string());
@@ -168,6 +235,62 @@ impl ProbeState {
             self.error = Some(UsageError::Deferred.to_string());
         }
     }
+}
+
+/// 확인이 실패한 뒤 다시 확인할 때까지 (1분 → 2분 → 4분 …, 갱신 주기를 넘지 않음)
+fn failure_backoff(failures: u32, interval_min: f64) -> f64 {
+    let minutes = 2f64.powi(failures.saturating_sub(1).min(6) as i32);
+    minutes.min(interval_min) * 60.0
+}
+
+/// 마지막 확인이 실패했고 그 뒤로 새 값이 없는 계정: 그래프를 모두 "–"로, 값이 하나도 없으면 빈 카드를 만들어 이유를 표시.
+/// 로그아웃된 계정은 "로그인 필요"가 먼저: 값이 하나도 없어도 빈 카드를 만들어 "로그인 필요"를 보이게 함
+pub fn mark_trouble(snap: &mut Snapshot, accounts: &[Account]) {
+    let empty = |acc: &Account, trouble: Option<Trouble>| {
+        let id = ProviderId::of(&acc.provider)?;
+        Some(ProviderView {
+            id,
+            account_id: acc.id.clone(),
+            name: display_name(id, acc),
+            meters: Vec::new(),
+            updated_at: None,
+            note: None,
+            forecast: None,
+            show: acc.show,
+            email: None,
+            workspace_id: None,
+            plan: None,
+            credits: None,
+            refills: None,
+            extra: None,
+            coupons: Vec::new(),
+            balance: None,
+            trouble,
+        })
+    };
+    for acc in accounts {
+        let has_view = snap.providers.iter().any(|p| p.account_id == acc.id);
+        if snap.logged_out(&acc.id) {
+            if !has_view {
+                snap.providers.extend(empty(acc, None));
+            }
+            continue;
+        }
+        let Some((failed_at, trouble)) = snap.probes.get(&acc.id).and_then(|p| Some((p.failed_at?, p.trouble?))) else { continue };
+        match snap.providers.iter_mut().find(|p| p.account_id == acc.id) {
+            Some(view) if view.updated_at.is_none_or(|at| at < failed_at) => {
+                view.trouble = Some(trouble);
+                for m in &mut view.meters {
+                    m.exact = false;
+                }
+                view.forecast = None;
+            }
+            Some(_) => {}
+            None => snap.providers.extend(empty(acc, Some(trouble))),
+        }
+    }
+    let order: Vec<String> = accounts.iter().map(|a| a.id.clone()).collect();
+    sort_by_order(&mut snap.providers, &order);
 }
 
 /// 갱신 주기(분)
@@ -229,6 +352,10 @@ fn claude_reset_times(file: &BridgeFile) -> impl Iterator<Item = f64> + '_ {
 
 fn codex_reset_times(snapshot: &CodexSnapshot) -> impl Iterator<Item = f64> + '_ {
     snapshot.windows.iter().filter_map(|window| window.resets_at)
+}
+
+fn agy_reset_times(snapshot: &AgySnapshot) -> impl Iterator<Item = f64> + '_ {
+    snapshot.groups.iter().flat_map(|g| &g.windows).filter_map(|window| window.resets_at)
 }
 
 /// Claude 확인 요청을 보낼지. 5시간 창은 첫 요청부터 시작하므로 창이 닫혀 있으면 자동으로 보내지 않음
@@ -295,6 +422,7 @@ pub fn claude_view(acc: &Account, st: &Status, file: Option<&BridgeFile>) -> Pro
         extra: None,
         coupons: Vec::new(),
         balance: None,
+        trouble: None,
     }
 }
 
@@ -329,6 +457,38 @@ pub fn codex_view(acc: &Account, s: &CodexSnapshot, now: f64) -> ProviderView {
         extra: None,
         coupons: Vec::new(),
         balance: None,
+        trouble: None,
+    }
+}
+
+pub fn antigravity_view(acc: &Account, s: &AgySnapshot, now: f64) -> ProviderView {
+    let meters = s.groups.iter().flat_map(|g| g.windows.iter().map(move |w| {
+        let used = w.used_at(now);
+        Meter {
+            label: g.label(w),
+            ratio: used.unwrap_or(0.0),
+            resets_at: w.resets_at.filter(|&r| r > now),
+            exact: used.is_some(),
+        }
+    })).collect();
+    ProviderView {
+        id: ProviderId::Antigravity,
+        account_id: acc.id.clone(),
+        name: display_name(ProviderId::Antigravity, acc),
+        meters,
+        updated_at: Some(s.ts),
+        note: Some(updated_note(now - s.ts)),
+        forecast: None,
+        show: acc.show,
+        email: s.email.clone(),
+        workspace_id: None,
+        plan: s.plan.clone(),
+        credits: None,
+        refills: None,
+        extra: None,
+        coupons: Vec::new(),
+        balance: None,
+        trouble: None,
     }
 }
 
@@ -345,6 +505,8 @@ pub const MAX_RESET_LEAD_MIN: u32 = 7 * 24 * 60;
 /// 저장 키의 라벨은 번역 전의 그래프 주기 (5시간, 주간, Fable 주간 등).
 pub fn reset_lead_max(key: &str) -> u32 {
     let label = key.split_once(':').map_or("", |(_, label)| label);
+    // 묶음별 한도 ("Claude·GPT 5시간")는 마지막 낱말이 창 길이
+    let label = label.rsplit_once(' ').map_or(label, |(_, window)| window);
     [("분", 1), ("시간", 60), ("일", 1440)]
         .into_iter()
         .find_map(|(unit, scale)| {
@@ -431,16 +593,16 @@ pub struct Notices {
 }
 
 /// 한도 도달 (종류, 다시 쓸 수 있는 시각).
-/// Claude는 토끼 상태(거절 메시지 또는 정확한 값 100%), Codex는 다 쓴 창 중 리셋이 가장 늦은 것
+/// Claude는 토끼 상태(거절 메시지 또는 정확한 값 100%), Codex·Antigravity는 다 쓴 창 중 리셋이 가장 늦은 것
 fn limit_hit(snap: &Snapshot, p: &ProviderView) -> Option<(crate::logs::LimitKind, f64)> {
     use crate::logs::LimitKind;
     match p.id {
         ProviderId::Claude => snap.claude_statuses.get(&p.account_id).and_then(|st| Some((st.nap_kind?, st.wake_at?))),
-        ProviderId::Codex => p.meters.iter()
+        ProviderId::Codex | ProviderId::Antigravity => p.meters.iter()
             .filter(|m| m.exact && texts::spent(m.ratio))
             .filter_map(|m| Some((m, m.resets_at.filter(|&reset| reset > snap.now)?)))
             .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(m, reset)| (if m.label == "주간" { LimitKind::Weekly } else { LimitKind::Session }, reset)),
+            .map(|(m, reset)| (if m.label.ends_with("주간") { LimitKind::Weekly } else { LimitKind::Session }, reset)),
     }
 }
 
@@ -503,9 +665,12 @@ impl Notices {
                 // on the same login does not cause a second warning.
                 l.sign_in_expiry.is_none_or(|expiry| expiry.expires_at <= at as f64 + 60.0)
             });
+            let provider = ProviderId::of(id.rsplit_once('-').map_or(id.as_str(), |(provider, _)| provider));
             let name = || snap.providers.iter().find(|p| &p.account_id == id)
                 .map(|p| p.name.as_str())
-                .unwrap_or_else(|| if id.starts_with("codex") { "Codex" } else { "Claude" });
+                .unwrap_or_else(|| provider.map_or("Claude", ProviderId::name));
+            // Antigravity 로그인은 Antigravity 앱에서 (카드의 로그인 버튼도 그 앱을 엶)
+            let in_app = provider == Some(ProviderId::Antigravity);
             match l.logged_in {
                 Some(false) if self.state.get_str(&key) != Some("expired") => {
                     self.state.set_str(&key, "expired");
@@ -514,10 +679,17 @@ impl Notices {
                         let name = name();
                         out.push((
                             crate::tr!("로그인 필요", "Sign-in required").into(),
-                            crate::tr!(
-                                format!("{name} 로그인 만료 · usAgI 설정에서 다시 연결"),
-                                format!("{name} sign-in expired. Reconnect in usAgI settings.")
-                            ),
+                            if in_app {
+                                crate::tr!(
+                                    format!("{name} 로그인 만료 · Antigravity 앱에서 다시 로그인"),
+                                    format!("{name} sign-in expired. Sign in again in the Antigravity app.")
+                                )
+                            } else {
+                                crate::tr!(
+                                    format!("{name} 로그인 만료 · usAgI 설정에서 다시 연결"),
+                                    format!("{name} sign-in expired. Reconnect in usAgI settings.")
+                                )
+                            },
                         ));
                     }
                 }
@@ -693,9 +865,16 @@ impl CodexSource {
     }
 }
 
+struct AgySource {
+    acc: Account,
+    usage_path: PathBuf,
+    usage: Option<AgySnapshot>,
+}
+
 struct Sources {
     claude: Vec<ClaudeSource>,
     codex: Vec<CodexSource>,
+    antigravity: Vec<AgySource>,
     /// 설정 화면에서 정한 계정 순서 (위젯·메뉴 막대도 이 순서)
     order: Vec<String>,
     accounts: Vec<Account>,
@@ -725,10 +904,11 @@ impl Sources {
     fn build(cfg: &Config, accounts: &[Account], active: &HashMap<String, PathBuf>) -> Self {
         let mut claude = Vec::new();
         let mut codex = Vec::new();
+        let mut antigravity = Vec::new();
         for acc in accounts {
             let extra = active.get(&acc.usage_key()).filter(|dir| accounts::fallback_profile_available(dir));
             match acc.provider.as_str() {
-                "claude" if cfg.providers.iter().any(|p| p == "claude") => {
+                "claude" if cfg.shows("claude") => {
                     // 대체 폴더는 조회 때만 사용합니다. 로컬 기록에는 계정 식별자가 없습니다.
                     let mut roots = vec![acc.path().join("projects")];
                     if crate::login::same_dir(&acc.path(), accounts::default_claude_dir()) {
@@ -745,7 +925,12 @@ impl Sources {
                         last_seen: 0.0,
                     });
                 }
-                "codex" if cfg.providers.iter().any(|p| p == "codex") => codex.push(CodexSource {
+                antigravity::PROVIDER if cfg.shows(antigravity::PROVIDER) => antigravity.push(AgySource {
+                    acc: acc.clone(),
+                    usage_path: log_watch::watch_path(antigravity::saved_path(&acc.usage_key())),
+                    usage: None,
+                }),
+                "codex" if cfg.shows("codex") => codex.push(CodexSource {
                     acc: acc.clone(),
                     reader: CodexReader::for_connection(
                         if extra.is_some() {
@@ -763,7 +948,7 @@ impl Sources {
                 _ => {}
             }
         }
-        Sources { claude, codex, order: accounts.iter().map(|a| a.id.clone()).collect(), accounts: accounts.to_vec() }
+        Sources { claude, codex, antigravity, order: accounts.iter().map(|a| a.id.clone()).collect(), accounts: accounts.to_vec() }
     }
 
     fn watch_interests(&self) -> Interests {
@@ -771,7 +956,8 @@ impl Sources {
             logs: self.claude.iter().flat_map(|s| &s.reader.roots)
                 .chain(self.codex.iter().flat_map(|s| &s.reader.roots)).cloned().collect(),
             usage: self.claude.iter().map(|s| &s.usage_path)
-                .chain(self.codex.iter().map(|s| &s.usage_path)).cloned().collect(),
+                .chain(self.codex.iter().map(|s| &s.usage_path))
+                .chain(self.antigravity.iter().map(|s| &s.usage_path)).cloned().collect(),
         }
     }
 
@@ -802,6 +988,11 @@ impl Sources {
                 src.usage = codex::load(&src.acc.usage_key());
             }
         }
+        for src in &mut self.antigravity {
+            if changes.rescan || changes.paths.contains_key(&src.usage_path) {
+                src.usage = antigravity::load(&src.acc.usage_key());
+            }
+        }
     }
 
     fn rescan(&mut self) {
@@ -815,6 +1006,9 @@ impl Sources {
         for src in self.codex.iter_mut().filter(|s| s.acc.usage_key() == key) {
             src.usage = codex::load(key);
         }
+        for src in self.antigravity.iter_mut().filter(|s| s.acc.usage_key() == key) {
+            src.usage = antigravity::load(key);
+        }
     }
 
     fn reset_times(&self) -> HashMap<String, Vec<f64>> {
@@ -826,7 +1020,11 @@ impl Sources {
             let latest = src.latest()?;
             Some((src.acc.usage_key(), codex_reset_times(latest).collect()))
         });
-        claude.chain(codex).collect()
+        let agy = self.antigravity.iter().filter_map(|src| {
+            let usage = src.usage.as_ref()?;
+            Some((src.acc.usage_key(), agy_reset_times(usage).collect()))
+        });
+        claude.chain(codex).chain(agy).collect()
     }
 
     fn snapshot(&mut self, cfg: &Config) -> Snapshot {
@@ -897,6 +1095,11 @@ impl Sources {
                     s.refills = s.refills.or_else(|| cache.refills.clone());
                 }
                 providers.push(codex_view(&src.acc, &s, now));
+            }
+        }
+        for src in &self.antigravity {
+            if let Some(s) = &src.usage {
+                providers.push(antigravity_view(&src.acc, s, now));
             }
         }
         sort_by_order(&mut providers, &self.order);
@@ -1175,7 +1378,9 @@ impl Engine {
                             let retry_at = usage_retry::deadline(&key).or_else(|| {
                                 probes.lock().ok().and_then(|g| g.get(&key)?.retry_at)
                             });
-                            if !force && logged_out && retry_at.is_none()
+                            // Antigravity는 로그인을 확인하는 길이 사용량 확인(앱·CLI)뿐이라 로그아웃이어도 주기마다 확인:
+                            // 다시 로그인하면 다음 확인에서 바로 반영
+                            if !force && logged_out && retry_at.is_none() && !acc.is_antigravity()
                                 && !crate::login::has_file_session(&acc.provider, &acc.path())
                             {
                                 continue;
@@ -1192,6 +1397,9 @@ impl Engine {
                                     if p.retry_at == Some(at) { return false; }
                                     p.retry_at = Some(at);
                                     p.error = Some(UsageError::Deferred.to_string());
+                                    // 다시 시작했을 때 이어진 조회 제한도 값 대신 "조회 제한"
+                                    p.trouble = Some(Trouble::RateLimited);
+                                    p.failed_at.get_or_insert(now);
                                     true
                                 });
                                 if changed {
@@ -1207,11 +1415,20 @@ impl Engine {
                                 }
                                 // Codex 읽기도 토큰 0. Codex를 쓰는 중이면 실행 기록에 값이 남으므로 덜 자주
                                 "codex" => live.lock().ok().and_then(|g| g.get(&key).copied()),
+                                // 실행 중인 앱에 물어보는 것도 토큰 0. 쓰는 중인지 따로 알 길이 없어 갱신 주기대로
+                                antigravity::PROVIDER => None,
                                 _ if force || retry_at.is_some() => None,
                                 _ => continue,
                             };
                             let mode = if !force && retry_at.is_none() {
-                                let regular_at = tried.map_or(now, |tried| next_usage_at(tried, live_at, interval));
+                                // 실패한 뒤에는 짧은 간격으로 다시 (1분 → 2분 → … → 갱신 주기)
+                                let failed = probes.lock().ok().and_then(|g| g.get(&key).and_then(|p| Some((p.failed_at?, p.failures))));
+                                let regular_at = match (tried, failed) {
+                                    (Some(tried), Some((failed_at, failures))) if failed_at >= tried && failures > 0 => {
+                                        (tried + failure_backoff(failures, interval)).min(next_usage_at(tried, live_at, interval))
+                                    }
+                                    _ => tried.map_or(now, |tried| next_usage_at(tried, live_at, interval)),
+                                };
                                 let (at, mode) = scheduled_usage_at(
                                     regular_at,
                                     reset_times.get(&key).map_or(&[], Vec::as_slice),
@@ -1251,6 +1468,11 @@ impl Engine {
                                             let through = checked_quota_through(started_at, time::now(), claude_reset_times(&file));
                                             primary.commit_usage(|| bridge::save(&worker_key, file)).map(|()| through)
                                         })
+                                } else if target.is_antigravity() {
+                                    antigravity::read_usage(target).and_then(|snapshot| {
+                                        let through = checked_quota_through(started_at, time::now(), agy_reset_times(&snapshot));
+                                        primary.commit_usage(|| antigravity::save(&worker_key, &snapshot)).map(|()| through)
+                                    })
                                 } else {
                                     fallback::codex_usage(&primary, target, mode)
                                         .and_then(|snapshot| {
@@ -1327,6 +1549,9 @@ impl Engine {
                             }
                         }
                     }
+                    let shown_accounts: Vec<Account> = sources.accounts.iter()
+                        .filter(|a| ProviderId::of(&a.provider).is_some_and(|_| c.shows(&a.provider))).cloned().collect();
+                    mark_trouble(&mut snap, &shown_accounts);
                     let shown = Shown::of(&snap);
                     if force || last.as_ref() != Some(&shown) || snap.now - last_sent >= QUIET_SECS {
                         last = Some(shown);
@@ -1438,6 +1663,12 @@ fn mock_snapshot(now: f64) -> Snapshot {
         let meter = |label: &str, ratio: f64, resets_in: f64| Meter { label: label.into(), ratio, resets_at: Some(now + resets_in), exact: true };
         let (id, name, meters) = if acc.is_claude() {
             (ProviderId::Claude, "Claude", vec![meter("5시간", wave(0.62, p), 2.2 * HOUR), meter("주간", wave(0.38, p + 1.0), 4.0 * DAY)])
+        } else if acc.is_antigravity() {
+            // 모델 그룹 두 개 (Gemini는 5시간·주간, Claude·GPT 그룹은 이름을 붙임)
+            (ProviderId::Antigravity, "Antigravity", vec![
+                meter("5시간", wave(0.33, p), 1.4 * HOUR), meter("주간", wave(0.21, p + 1.0), 6.0 * DAY),
+                meter("Claude·GPT 5시간", wave(0.71, p + 2.0), 3.6 * HOUR), meter("Claude·GPT 주간", wave(0.44, p + 3.0), 6.0 * DAY),
+            ])
         } else {
             (ProviderId::Codex, "Codex", vec![meter("5시간", wave(0.47, p), 3.1 * HOUR), meter("주간", wave(0.12, p + 2.0), 5.5 * DAY)])
         };
@@ -1583,6 +1814,7 @@ mod tests {
                 extra: None,
                 coupons: Vec::new(),
                 balance: None,
+                trouble: None,
             }],
             logins: HashMap::new(),
             probes: HashMap::new(),
@@ -1620,6 +1852,7 @@ mod tests {
                 extra: None,
                 coupons: vec![bridge::Coupon { amount: 50.0, currency: "USD".into(), expires_at, name: None }],
                 balance: None,
+                trouble: None,
             }],
             logins: HashMap::new(),
             probes: HashMap::new(),
@@ -1687,6 +1920,7 @@ mod tests {
                 extra: None,
                 coupons: Vec::new(),
                 balance: None,
+                trouble: None,
             }],
             logins: HashMap::new(),
             probes: HashMap::new(),
@@ -1879,6 +2113,112 @@ mod tests {
     }
 
     #[test]
+    fn failed_checks_replace_old_values_until_new_data_arrives() {
+        let now = time::now();
+        let acc = |id: &str, provider: &str| Account { id: id.into(), provider: provider.into(), dir: ".".into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None };
+        let accounts = [
+            acc("claude-1", "claude"), acc("claude-2", "claude"), acc("codex-1", "codex"), acc("antigravity-1", "antigravity"), acc("claude-3", "claude"),
+            acc("antigravity-2", "antigravity"),
+        ];
+        let view = |id: &str, updated: f64| ProviderView {
+            id: ProviderId::Claude,
+            account_id: id.into(),
+            name: "Claude".into(),
+            meters: vec![Meter { label: "5시간".into(), ratio: 0.55, resets_at: Some(now + 3600.0), exact: true }],
+            updated_at: Some(updated),
+            note: None,
+            forecast: Some("이 속도면 오후 4시에 한도 도달".into()),
+            show: true,
+            email: None,
+            workspace_id: None,
+            plan: None,
+            credits: None,
+            refills: None,
+            extra: None,
+            coupons: Vec::new(),
+            balance: None,
+            trouble: None,
+        };
+        let failed = |trouble| ProbeState { failed_at: Some(now - 60.0), trouble: Some(trouble), failures: 1, ..Default::default() };
+        let mut snap = Snapshot {
+            now,
+            claude: None,
+            // claude-1: 실패 전 값, claude-2: 실패 뒤 상태 줄로 들어온 새 값, claude-3: 로그아웃
+            providers: vec![view("claude-1", now - 600.0), view("claude-2", now - 10.0), view("claude-3", now - 600.0)],
+            logins: HashMap::new(),
+            probes: HashMap::new(),
+            claude_statuses: HashMap::new(),
+            revisions: HashMap::new(),
+        };
+        snap.probes.insert("claude-1".into(), failed(Trouble::Connection));
+        snap.probes.insert("claude-2".into(), failed(Trouble::Connection));
+        snap.probes.insert("codex-1".into(), failed(Trouble::RateLimited));
+        snap.probes.insert("antigravity-1".into(), failed(Trouble::Connection));
+        snap.probes.insert("claude-3".into(), failed(Trouble::Connection));
+        snap.logins.insert("claude-3".into(), LoginStatus { logged_in: Some(false), ..Default::default() });
+        // 값을 받기 전에 로그아웃된 계정
+        snap.logins.insert("antigravity-2".into(), LoginStatus { logged_in: Some(false), ..Default::default() });
+        mark_trouble(&mut snap, &accounts);
+        let get = |id: &str| snap.providers.iter().find(|p| p.account_id == id).unwrap();
+        let first = get("claude-1");
+        assert_eq!(first.trouble, Some(Trouble::Connection));
+        assert!(first.meters.iter().all(|m| !m.exact), "예전 값은 정확하지 않음으로");
+        assert!(first.forecast.is_none());
+        assert_eq!(get("claude-2").trouble, None, "실패 뒤 새 값: 그대로");
+        assert!(get("claude-2").meters[0].exact);
+        assert_eq!(get("claude-3").trouble, None, "로그아웃은 로그인 필요가 먼저");
+        // 값이 하나도 없던 계정도 이유를 보일 자리 (계정 순서대로)
+        assert_eq!(get("codex-1").trouble, Some(Trouble::RateLimited));
+        assert!(get("codex-1").meters.is_empty());
+        assert_eq!(get("antigravity-1").id, ProviderId::Antigravity);
+        let order: Vec<_> = snap.providers.iter().map(|p| p.account_id.as_str()).collect();
+        assert_eq!(order, ["claude-1", "claude-2", "codex-1", "antigravity-1", "claude-3", "antigravity-2"]);
+        // 값이 없어도 "로그인 필요"를 보일 빈 카드
+        assert!(get("antigravity-2").meters.is_empty() && get("antigravity-2").trouble.is_none());
+    }
+
+    #[test]
+    fn failed_checks_retry_sooner_and_back_off() {
+        assert_eq!(failure_backoff(1, 5.0), 60.0);
+        assert_eq!(failure_backoff(2, 5.0), 120.0);
+        assert_eq!(failure_backoff(3, 5.0), 240.0);
+        assert_eq!(failure_backoff(4, 5.0), 300.0, "갱신 주기를 넘지 않음");
+        assert_eq!(failure_backoff(40, 120.0), 3840.0, "64분에서 멈춤");
+        assert_eq!(Trouble::of(&UsageError::Failed("timeout".into())), Some(Trouble::Connection));
+        assert_eq!(Trouble::of(&UsageError::RateLimited(0.0)), Some(Trouble::RateLimited));
+        assert_eq!(Trouble::of(&UsageError::IdentityChanged), Some(Trouble::Reconnect));
+        assert_eq!(Trouble::of(&UsageError::Busy), None, "겹친 확인은 장애가 아님");
+    }
+
+    #[test]
+    fn antigravity_view_shows_unknown_and_passed_windows_as_dashes() {
+        use crate::antigravity::{AgyGroup, AgySnapshot, AgyWindow};
+        let now = time::now();
+        let acc = Account { id: "antigravity-1".into(), provider: "antigravity".into(), dir: ".".into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None };
+        let s = AgySnapshot {
+            ts: now - 30.0,
+            groups: vec![
+                AgyGroup { key: "gemini".into(), name: "Gemini".into(), windows: vec![
+                    AgyWindow { minutes: 300, remaining: Some(0.75), resets_at: Some(now + 3600.0) },
+                    AgyWindow { minutes: 10080, remaining: None, resets_at: Some(now + 86400.0) },
+                ] },
+                AgyGroup { key: "claude-gpt".into(), name: "Claude·GPT".into(), windows: vec![
+                    AgyWindow { minutes: 300, remaining: Some(0.0), resets_at: Some(now - 60.0) },
+                ] },
+            ],
+            email: None,
+            plan: Some("Google AI Pro".into()),
+        };
+        let v = antigravity_view(&acc, &s, now);
+        let labels: Vec<_> = v.meters.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels, ["5시간", "주간", "Claude·GPT 5시간"]);
+        assert!(v.meters[0].exact && (v.meters[0].ratio - 0.25).abs() < 1e-9);
+        assert!(!v.meters[1].exact, "서버가 값을 주지 않음: 0%가 아니라 모름");
+        assert!(!v.meters[2].exact, "리셋이 지남: 예전 소진 값 대신 모름");
+        assert_eq!(v.plan.as_deref(), Some("Google AI Pro"));
+    }
+
+    #[test]
     fn logged_out_accounts_show_no_old_values() {
         let now = time::now();
         let view = |id: &str| ProviderView {
@@ -1898,6 +2238,7 @@ mod tests {
             extra: Some("추가 사용 $12.30 / $50 · 월".into()),
             coupons: Vec::new(),
             balance: None,
+            trouble: None,
         };
         let st = Tracker::new().status(now);
         let mut snap = Snapshot { now, claude: Some(st.clone()), providers: vec![view("claude-1"), view("claude-2"), view("claude-3")], logins: HashMap::new(), probes: HashMap::new(), claude_statuses: HashMap::new(), revisions: HashMap::new() };

@@ -183,10 +183,12 @@ export component SettingsView inherits Window {
                             gap: Theme.gap-m;
                             HorizontalLayout { spacing: Theme.gap-m;
                                 CenterItem { Image { width: 32px; height: 32px;
-                                    source: root.login.provider == "codex" ? @image-url("icons/codex.svg") : @image-url("icons/claude.svg");
-                                    colorize: root.login.provider == "codex" ? Theme.ink : #d97757; } }
+                                    source: root.login.provider == "codex" ? @image-url("icons/codex.svg")
+                                        : root.login.provider == "antigravity" ? @image-url("icons/antigravity.svg") : @image-url("icons/claude.svg");
+                                    colorize: root.login.provider == "codex" ? Theme.ink : root.login.provider == "antigravity" ? #4285f4 : #d97757; } }
                                 VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 3px;
-                                    Caption { text: root.login.provider == "codex" ? @tr("ChatGPT · Codex 계정 연결") : @tr("Claude 계정 연결"); font-size: Theme.size-row; }
+                                    Caption { text: root.login.provider == "codex" ? @tr("ChatGPT · Codex 계정 연결")
+                                        : root.login.provider == "antigravity" ? @tr("Antigravity 계정 연결") : @tr("Claude 계정 연결"); font-size: Theme.size-row; }
                                     Hint { text: root.login.message == "" ? @tr("공식 로그인 진행 중") : root.login.message;
                                         color: root.login.failed ? Theme.danger : root.login.done ? Theme.good : Theme.faint; }
                                 }
@@ -216,6 +218,7 @@ export component SettingsView inherits Window {
                             HorizontalLayout { alignment: center; spacing: Theme.gap-s;
                                 UiButton { text: "Claude"; icon: @image-url("icons/claude.svg"); icon-colored: true; icon-color: #d97757; clicked => { Actions.account("addNew", "claude", "preferExisting"); } }
                                 UiButton { text: "ChatGPT · Codex"; icon: @image-url("icons/codex.svg"); icon-colored: true; icon-color: Theme.ink; clicked => { Actions.account("addNew", "codex", "preferExisting"); } }
+                                UiButton { text: "Antigravity"; icon: @image-url("icons/antigravity.svg"); icon-colored: true; icon-color: #4285f4; clicked => { Actions.account("addNew", "antigravity", "preferExisting"); } }
                             }
                         }
                         if root.page == 2: Group {

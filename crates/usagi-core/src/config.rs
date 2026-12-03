@@ -16,8 +16,8 @@ notify = true
 [data]
 # Claude Code 로그 폴더를 더 읽을 때 (사용 중인지 표시용). 보통 빈 값.
 claude_dirs = []
-# 표시할 공급자: "claude", "codex"
-providers = ["claude", "codex"]
+# 표시할 공급자: "claude", "codex", "antigravity"
+providers = ["claude", "codex", "antigravity"]
 "#;
 
 /// 영어 화면일 때 새로 만드는 설정 파일 (키는 같음)
@@ -32,8 +32,8 @@ notify = true
 [data]
 # Extra Claude Code log folders to read (for the in-use indicator). Usually empty.
 claude_dirs = []
-# Providers to show: "claude", "codex"
-providers = ["claude", "codex"]
+# Providers to show: "claude", "codex", "antigravity"
+providers = ["claude", "codex", "antigravity"]
 "#;
 
 #[derive(Clone, Debug)]
@@ -46,6 +46,14 @@ pub struct Config {
     pub error: Option<String>,
 }
 
+impl Config {
+    /// 이 공급자를 표시할지. Antigravity가 생기기 전의 기본값(claude·codex)을 그대로 둔 설정 파일은 전체로 봄
+    pub fn shows(&self, provider: &str) -> bool {
+        self.providers.iter().any(|p| p == provider)
+            || (provider == crate::antigravity::PROVIDER && self.providers == ["claude", "codex"])
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -53,7 +61,7 @@ impl Default for Config {
             notify: true,
             claude_dirs: Vec::new(),
             poll_seconds: 3.0,
-            providers: vec!["claude".into(), "codex".into()],
+            providers: vec!["claude".into(), "codex".into(), crate::antigravity::PROVIDER.into()],
             error: None,
         }
     }
@@ -578,7 +586,7 @@ mod tests {
             assert_eq!(f.alerts.tired_percent, Some(80.0));
             assert_eq!(f.alerts.notify, Some(true));
             assert_eq!(f.data.claude_dirs, Some(Vec::new()));
-            assert_eq!(f.data.providers, Some(vec!["claude".to_string(), "codex".to_string()]));
+            assert_eq!(f.data.providers, Some(vec!["claude".to_string(), "codex".to_string(), "antigravity".to_string()]));
         }
     }
 }

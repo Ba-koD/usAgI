@@ -129,6 +129,8 @@ pub struct Controller {
     /// 콘솔 없이 돌고 있는 공식 로그인 (한 번에 하나)
     login: Option<LoginSession>,
     connecting: Option<Connection>,
+    /// Antigravity 로그인이 바뀌어 바로 다시 확인한 계정 (카드 id → 바뀐 이메일). 같은 변경에 한 번만
+    followed_logins: std::collections::HashMap<String, String>,
     login_finished_at: Option<f64>,
     last_login_poll: f64,
     login_rechecks: u32,
@@ -161,6 +163,7 @@ impl Controller {
             install_help: None,
             login: None,
             connecting: None,
+            followed_logins: Default::default(),
             login_finished_at: None,
             last_login_poll: 0.0,
             login_rechecks: 0,
@@ -265,7 +268,8 @@ impl Controller {
         let mut accounts = accounts::load(&self.notices.state);
         snap.retain_current(&accounts);
         let mut changed = false;
-        for account in accounts.iter_mut().filter(|account| account.identity.is_none()) {
+        // Antigravity 카드는 이 PC에 로그인된 계정을 따라가므로 계정을 묶지 않음
+        for account in accounts.iter_mut().filter(|account| account.identity.is_none() && !account.is_antigravity()) {
             let from_status = || snap.logins.get(&account.id).filter(|status| status.logged_in == Some(true))
                 .and_then(login::Identity::from_status);
             account.identity = if account.is_claude() {
@@ -274,6 +278,21 @@ impl Controller {
                 crate::codex::load(&account.usage_key()).as_ref().and_then(login::Identity::from_codex).or_else(from_status)
             };
             changed |= account.identity.is_some();
+        }
+        // Antigravity 로그인이 다른 계정으로 바뀜 → 다음 확인을 기다리지 않고 새 계정 값을 받아 옴 (바뀔 때 한 번)
+        for account in accounts.iter().filter(|account| account.is_antigravity()) {
+            let signed_in = snap.logins.get(&account.id).filter(|s| s.logged_in == Some(true)).and_then(|s| s.email.clone());
+            let shown = snap.providers.iter().find(|p| p.account_id == account.id).and_then(|p| p.email.as_deref());
+            match (signed_in, shown) {
+                (Some(now), Some(old)) if !now.eq_ignore_ascii_case(old) => {
+                    if self.followed_logins.insert(account.id.clone(), now.clone()).as_deref() != Some(now.as_str()) {
+                        self.engine.probe_now(Some(account.id.clone()));
+                    }
+                }
+                _ => {
+                    self.followed_logins.remove(&account.id);
+                }
+            }
         }
         if changed {
             self.store_accounts(&accounts);
@@ -567,6 +586,7 @@ impl Controller {
                 match provider.as_str() {
                     "claude" => self.connect("claude", None, prefer_existing),
                     "codex" => self.connect("codex", None, prefer_existing),
+                    crate::antigravity::PROVIDER => self.connect(crate::antigravity::PROVIDER, None, prefer_existing),
                     _ => {}
                 }
             }
@@ -574,6 +594,7 @@ impl Controller {
                 match self.install_help.as_deref() {
                     Some("claude") => fx.push(Effect::Open("https://code.claude.com/docs/en/setup#install-claude-code".into())),
                     Some("codex") => fx.push(Effect::Open("https://developers.openai.com/codex/cli".into())),
+                    Some(crate::antigravity::PROVIDER) => fx.push(Effect::Open(crate::antigravity::DOWNLOAD_URL.into())),
                     _ => {}
                 }
             }
@@ -648,6 +669,10 @@ impl Controller {
                 )
                 .into(),
             )),
+            // Antigravity 계정 카드: 앱이 꺼져 있을 때 쓰는 agy CLI 설치 안내
+            "openGuide" => if provider == crate::antigravity::PROVIDER {
+                fx.push(Effect::Open(crate::antigravity::CLI_GUIDE_URL.into()));
+            },
             "openUsage" => match provider.as_str() {
                 "claude" => fx.push(Effect::Open(USAGE_URL_CLAUDE.into())),
                 "codex" => fx.push(Effect::Open(USAGE_URL_CODEX.into())),
@@ -897,6 +922,12 @@ impl Controller {
     }
 
     fn finish_connection(&mut self, provider: &str, target: Option<&str>, destination: Destination) {
+        // Antigravity 다시 로그인: 카드는 그대로 두고 로그인 상태와 사용량을 바로 다시 확인
+        if let (crate::antigravity::PROVIDER, Some(id), Destination::Existing { .. }) = (provider, target, &destination) {
+            self.engine.check_logins();
+            self.engine.probe_now(Some(id.to_owned()));
+            return;
+        }
         let mut list = accounts::load(&self.notices.state);
         let program = match destination {
             Destination::Existing { profile, program } => {
@@ -998,6 +1029,8 @@ impl Controller {
             match acc.provider.as_str() {
                 "claude" => self.connect("claude", Some(id.into()), false),
                 "codex" => self.connect("codex", Some(id.into()), false),
+                // 로그인 창(Antigravity 앱)을 열고 로그인하면 카드에 반영
+                crate::antigravity::PROVIDER => self.connect(crate::antigravity::PROVIDER, Some(id.into()), false),
                 _ => {}
             }
         }
@@ -1495,6 +1528,24 @@ mod tests {
         c
     }
 
+    #[test]
+    fn antigravity_keeps_one_card() {
+        let mut c = ctl("test", None);
+        let dir = tempfile::tempdir().unwrap();
+        for _ in 0..2 {
+            c.finish_connection(crate::antigravity::PROVIDER, None, Destination::Existing { profile: dir.path().to_owned(), program: None });
+        }
+        let cards: Vec<Account> = accounts::load(c.state()).into_iter().filter(Account::is_antigravity).collect();
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].identity.is_none(), "카드는 로그인된 계정을 따라감");
+        // 카드를 지우면 받아 둔 사용량도 지움
+        let saved = crate::antigravity::AgySnapshot { ts: 1.0, groups: Vec::new(), email: None, plan: None };
+        crate::antigravity::save(&cards[0].usage_key(), &saved).unwrap();
+        assert!(crate::antigravity::saved_path(&cards[0].usage_key()).exists());
+        c.remove_account(&cards[0].id, |_, _| Ok(()));
+        assert!(!crate::antigravity::saved_path(&cards[0].usage_key()).exists());
+    }
+
     /// 테스트용 계정 몇 개 (처음엔 계정이 없음)
     fn seed(c: &mut Controller, ids: &[&str]) {
         let list: Vec<Account> = ids
@@ -1614,6 +1665,7 @@ mod tests {
                 extra: None,
                 coupons: Vec::new(),
                 balance: None,
+                trouble: None,
             }],
             logins: Default::default(),
             probes: Default::default(),
@@ -1955,6 +2007,8 @@ mod tests {
         assert!(ipc(&mut c, json!({"cmd": "openUsage", "provider": "claude"})).contains(&Effect::Open(USAGE_URL_CLAUDE.into())));
         assert!(ipc(&mut c, json!({"cmd": "openUsage", "provider": "codex"})).contains(&Effect::Open(USAGE_URL_CODEX.into())));
         assert!(!ipc(&mut c, json!({"cmd": "openUsage", "provider": "file:///etc"})).iter().any(|e| matches!(e, Effect::Open(_))));
+        assert!(ipc(&mut c, json!({"cmd": "openGuide", "provider": "antigravity"})).contains(&Effect::Open(crate::antigravity::CLI_GUIDE_URL.into())));
+        assert!(!ipc(&mut c, json!({"cmd": "openGuide", "provider": "file:///etc"})).iter().any(|e| matches!(e, Effect::Open(_))));
     }
 
     #[test]

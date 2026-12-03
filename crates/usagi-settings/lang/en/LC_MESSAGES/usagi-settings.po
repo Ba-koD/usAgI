@@ -113,6 +113,10 @@ msgctxt "SettingsView"
 msgid "Claude 계정 연결"
 msgstr "Connect Claude account"
 
+msgctxt "SettingsView"
+msgid "Antigravity 계정 연결"
+msgstr "Connect Antigravity account"
+
 #: ui/settings.slint:170
 msgctxt "SettingsView"
 msgid "공식 로그인 진행 중"
@@ -1065,8 +1069,8 @@ msgstr "Prefer existing"
 
 #: ui/components.slint:991
 msgctxt "AddAccount"
-msgid "CLI가 없으면 설치 안내"
-msgstr "Setup instructions if the CLI is missing"
+msgid "CLI가 없으면 설치 안내\nAntigravity는 로그인된 계정 하나만"
+msgstr "Setup instructions if the CLI is missing\nAntigravity: signed-in account only"
 
 #: ui/settings.slint:158
 msgctxt "SettingsView"
@@ -1234,3 +1238,11 @@ msgstr "Add alert"
 msgctxt "RuleEditor"
 msgid "저장"
 msgstr "Save"
+
+msgctxt "AccountCard"
+msgid "Antigravity 앱에서 로그인"
+msgstr "Sign in from the Antigravity app"
+
+msgctxt "AccountCard"
+msgid "agy CLI 설치 안내"
+msgstr "agy CLI install guide"

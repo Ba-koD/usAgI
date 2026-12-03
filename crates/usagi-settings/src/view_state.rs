@@ -13,6 +13,11 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
+/// 로그인 안내의 공급자: 계정 id ("codex-2") 또는 새 계정이면 공급자 이름 ("antigravity")
+fn login_provider(id: &str) -> &'static str {
+    ["antigravity", "codex"].into_iter().find(|p| id.starts_with(p)).unwrap_or("claude")
+}
+
 fn flag(v: &Value, key: &str) -> bool {
     v[key].as_bool().unwrap_or(false)
 }
@@ -183,6 +188,8 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
         "in" if email.is_empty() || label.is_empty() => tr!("로그인됨", "Logged in"),
         "in" => "",
         "out" => tr!("로그인 필요", "Login required"),
+        // 확인이 실패했으면 그 이유만 (아래 error)
+        _ if !text(login, "error").is_empty() => "",
         _ => tr!("로그인 상태 확인 중", "Checking login status"),
     };
     let details = [
@@ -216,7 +223,9 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
     } else {
         String::new()
     };
-    let refresh_status = [text(probe, "error"), &retry].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    // 연결 오류 등은 카드의 따로 된 줄에 이유와 함께 보임
+    let probe_error = if text(v, "trouble").is_empty() { text(probe, "error") } else { "" };
+    let refresh_status = [probe_error, &retry].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
     // 크레딧·리필권은 카드 머리줄의 작은 표시로
     let credits = &v["credits"];
     let credits = if flag(credits, "unlimited") {
@@ -283,6 +292,8 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
         managed: flag(v, "managed"),
         reconnect_soon: flag(login, "reconnectSoon"),
         sign_in_ends: text(login, "ends").into(),
+        trouble: text(v, "trouble").into(),
+        trouble_detail: text(probe, "error").into(),
         collapsed: flag(v, "collapsed"),
         show_widget: flag(v, "show"),
         meters: rows(old_meters, meters),
@@ -416,7 +427,7 @@ pub fn apply(view: &SettingsView, state: &Value) {
     let login = &state["loginSession"];
     view.set_login(LoginInfo {
         id: text(login, "id").into(),
-        provider: if text(login, "id").starts_with("codex") { "codex" } else { "claude" }.into(),
+        provider: login_provider(text(login, "id")).into(),
         message: match (login["done"].as_bool(), text(login, "message")) {
             (Some(true), "") => tr!("로그인 완료 · 계정 정보 불러오는 중", "Logged in · Loading account info"),
             (Some(false), "") => tr!("로그인 실패", "Login failed"),
@@ -559,6 +570,14 @@ pub fn apply_widget_preview(view: &SettingsView, preview: &Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn login_panel_names_the_provider_from_the_account_id() {
+        assert_eq!(login_provider("antigravity"), "antigravity");
+        assert_eq!(login_provider("antigravity-2"), "antigravity");
+        assert_eq!(login_provider("codex"), "codex");
+        assert_eq!(login_provider("claude-1"), "claude");
+    }
 
     #[test]
     fn location_note_explains_and_offers_the_install_folder() {

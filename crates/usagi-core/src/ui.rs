@@ -129,7 +129,9 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
                 .unwrap_or_default();
             json!({
                 "id": a.id, "provider": a.provider, "dir": a.dir, "label": a.label, "show": a.show,
-                "email": email, "plan": view.and_then(|v| v.plan.as_deref()).map(codex::plan_label).filter(|p| !p.is_empty()), "dup": dup,
+                "email": email, "plan": view.and_then(|v| v.plan.as_deref())
+                    .map(|p| if a.is_antigravity() { p.trim().to_owned() } else { codex::plan_label(p) })
+                    .filter(|p| !p.is_empty()), "dup": dup,
                 "collapsed": state.0.get("prefs").and_then(|p| p.get("collapsed")).and_then(|c| c.as_array())
                     .is_some_and(|c| c.iter().any(|x| x.as_str() == Some(a.id.as_str()))),
                 "credits": view.and_then(|v| v.credits.as_ref()).map(|c| json!({ "has": c.has, "unlimited": c.unlimited, "balance": c.balance })),
@@ -160,9 +162,12 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
                     .filter(|b| b.amount > 0.0 || b.auto_reload == Some(true))
                     .map(|b| json!({ "amount": b.amount_label(), "autoReload": b.auto_reload })),
                 "managed": accounts::is_managed(a),
-                "name": view.map(|v| v.name.clone()).unwrap_or_else(|| if a.is_claude() { "Claude".into() } else { "Codex".into() }),
+                "name": view.map(|v| v.name.clone())
+                    .unwrap_or_else(|| crate::engine::ProviderId::of(&a.provider).map_or("Codex", crate::engine::ProviderId::name).into()),
                 "exact": view.is_some_and(|v| v.meters.iter().any(|m| m.exact)),
                 "note": view.and_then(|v| v.note.clone()),
+                // 마지막 확인이 실패해 값이 정확하지 않은 이유 (연결 오류·조회 제한·다시 연결 필요)
+                "trouble": view.and_then(|v| v.trouble).map(|t| t.text()),
                 "forecast": view.and_then(|v| v.forecast.clone()),
                 "login": login,
                 "probe": {
@@ -376,6 +381,7 @@ pub fn clear_usage(a: &Account) {
     let key = a.usage_key();
     let _ = std::fs::remove_file(crate::codex::saved_path(&key));
     let _ = std::fs::remove_file(crate::bridge::path(&key));
+    let _ = std::fs::remove_file(crate::antigravity::saved_path(&key));
     crate::usage_retry::forget(&key);
 }
 

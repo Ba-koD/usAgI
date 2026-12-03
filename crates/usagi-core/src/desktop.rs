@@ -25,6 +25,9 @@ pub(crate) fn previously_installed(provider: &str) -> Option<PathBuf> {
 /// Only look for the official CLI inside the apps' known binary directories.
 pub(crate) fn desktop_programs(provider: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
+    if provider != "claude" && provider != "codex" {
+        return paths;
+    }
     let home = crate::logs::home_dir();
     if cfg!(target_os = "macos") {
         let applications = PathBuf::from("/Applications");

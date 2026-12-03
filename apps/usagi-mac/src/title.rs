@@ -54,14 +54,7 @@ const SCALE: f64 = 2.0;
 
 /// 위젯 라벨 → 메뉴 막대용 짧은 라벨 (Windows 위젯의 아주 좁은 모양과 같음)
 pub fn short_label(label: &str) -> String {
-    match label {
-        "5시간" => "5h".into(),
-        "주간" => "7d".into(),
-        other => {
-            let name = other.strip_suffix(" 주간").unwrap_or(other);
-            format!("{}7d", name.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default())
-        }
-    }
+    usagi_core::texts::short_meter_label(label)
 }
 
 /// 글자 색. 메뉴 막대는 시스템 색 (막대 밝기에 맞춰 바뀜), 미리 보기 그림은 정해진 색

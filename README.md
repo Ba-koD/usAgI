@@ -7,7 +7,7 @@
 
 # usAgI
 
-**Claude Code와 Codex의 구독 한도를 Windows 작업 표시줄과 macOS 메뉴 막대에서 확인**
+**Claude Code, Codex, Antigravity의 구독 한도를 Windows 작업 표시줄과 macOS 메뉴 막대에서 확인**
 
 [**최신 릴리스**](https://github.com/Ba-koD/usAgI/releases/latest) · [Windows 다운로드](https://github.com/Ba-koD/usAgI/releases/latest/download/usagi.exe) · [macOS 다운로드](https://github.com/Ba-koD/usAgI/releases/latest/download/usAgI-mac.zip) · [변경 내역](CHANGELOG.md)
 
@@ -44,11 +44,57 @@ curl -fsSL https://raw.githubusercontent.com/Ba-koD/usAgI/main/scripts/install-m
 
 ## 주요 기능
 
-설정의 **사용량 → 추가**에서 공급자를 고른 뒤 브라우저에서 연결할 계정으로 로그인합니다. 이미 로그인한 CLI 계정을 가져오려면 **기존 로그인 우선**을 선택합니다. CLI가 필요하면 앱에서 설치를 안내합니다.
+설정의 **사용량 → 추가**에서 공급자를 고른 뒤 브라우저에서 연결할 계정으로 로그인합니다. 이미 로그인한 CLI 계정을 가져오려면 **기존 로그인 우선**을 선택합니다. CLI가 필요하면 앱에서 설치를 안내합니다([공급자별 설치](#공급자별-설치)).
 
 - **사용량 확인** — 5시간·주간·모델별 한도, 리셋 시각, 제공되는 크레딧, 리필권, Claude 쿠폰과 잔액·자동 충전 상태를 확인합니다.
 - **위젯·메뉴 막대 설정** — 표시할 계정과 그래프를 고릅니다. Windows 위젯이나 macOS 메뉴 막대 항목을 우클릭하면 퍼센트와 리셋까지 남은 시간을 전환합니다. **모양**에서 바뀐 표시를 미리 볼 수 있습니다.
 - **알림** — 사용량 기준, 리셋 전 시점, 한도 도달·리셋, 리필권·쿠폰 만료를 설정합니다. 만료일을 아는 로그인은 3일 전부터 계정당 한 번 알립니다.
+
+## 공급자별 설치
+
+usAgI는 각 회사의 공식 CLI나 앱으로 로그인 상태와 사용량을 확인합니다. 필요한 프로그램이 없으면 계정을 추가할 때 **공식 설치 안내** 단추가 나타납니다. 직접 설치하려면 아래 명령을 사용하세요. Windows에서는 WSL이 아닌 PowerShell에서 설치해야 usAgI가 찾을 수 있습니다. 설치한 뒤 **사용량 → 추가**에서 공급자를 다시 고르세요. 공급자마다 첫 번째 명령은 Windows PowerShell, 두 번째 명령은 macOS 터미널용입니다.
+
+### Claude
+
+Claude Code CLI가 필요합니다. [공식 설치 안내](https://code.claude.com/docs/en/setup#install-claude-code)
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
+```
+
+```sh
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+### ChatGPT · Codex
+
+Codex CLI가 필요합니다. [공식 설치 안내](https://developers.openai.com/codex/cli)
+
+```powershell
+irm https://chatgpt.com/codex/install.ps1 | iex
+```
+
+```sh
+curl -fsSL https://chatgpt.com/codex/install.sh | sh
+```
+
+### Antigravity
+
+[Antigravity 앱](https://antigravity.google/download)(2.0 이상)을 설치하고 로그인하세요. 사용량은 실행 중인 앱에서 읽습니다. 2.0 이전 앱은 읽을 수 없어 카드에 **Antigravity 앱 업데이트 필요**가 표시됩니다.
+
+Antigravity 로그인은 앱·CLI가 함께 쓰는 PC 하나당 하나뿐이라 계정은 **하나만** 추가됩니다. 카드는 지금 이 PC에 로그인된 계정을 따라가며, 앱에서 계정을 바꾸면 그 계정의 사용량으로 바뀝니다. 다른 계정의 사용량은 로그인 없이 확인할 수 없어 표시하지 않습니다. 계정을 추가할 때 **기존 로그인 우선**은 바로 추가합니다. **새 로그인**은 실행 중인 앱이 이미 로그인돼 있으면 바로 추가하고, 아니면 Antigravity 앱(로그인 창)을 열어 로그인하면 추가합니다. 카드에 **로그인 필요**가 표시되면 카드의 **로그인** 버튼으로 같은 로그인 창을 엽니다.
+
+앱이 꺼져 있을 때도 확인하려면 agy CLI(1.1.11 이상, 1.5.23 이상 권장)를 함께 설치하세요. agy CLI는 앱과 같은 로그인을 씁니다. CLI는 계정 이름을 알려 주지 않아, 카드에는 앱에서 마지막으로 확인한 계정 이름이 표시됩니다. [공식 설치 안내](https://antigravity.google/docs/getting-started?tab=cli)
+
+```powershell
+irm https://antigravity.google/cli/install.ps1 | iex
+```
+
+```sh
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+```
+
+agy 설치 프로그램이 PATH를 바꾸지 않아도 usAgI는 기본 설치 위치(Windows `%LOCALAPPDATA%\agy\bin`, macOS `~/.local/bin`)를 찾습니다.
 
 ## 리소스 사용량
 
@@ -71,7 +117,17 @@ curl -fsSL https://raw.githubusercontent.com/Ba-koD/usAgI/main/scripts/install-m
 
 ## 사용량 갱신과 업데이트
 
-사용 가능한 로컬 로그인이 있으면 공급자의 사용량을 HTTPS로 조회합니다. 기본 갱신 주기는 5분이고, 필요할 때 공식 CLI로 조회합니다. 로그인과 토큰 갱신은 공식 CLI가 관리합니다.
+사용 가능한 로컬 로그인이 있으면 공급자의 사용량을 HTTPS로 조회합니다. 기본 갱신 주기는 5분이고, 필요할 때 공식 CLI로 조회합니다. 로그인과 토큰 갱신은 공식 CLI가 관리합니다. Antigravity는 실행 중인 Antigravity 앱에서 읽고, 앱이 꺼져 있으면 agy CLI로 확인합니다. Antigravity의 Google 로그인 정보는 읽지 않습니다.
+
+확인에 실패하면 예전 값 대신 이유를 표시하고, 1분부터 간격을 두 배씩 늘려 다시 확인합니다(최대 갱신 주기).
+
+| 표시 | 상황 |
+| --- | --- |
+| **로그인 필요** | 공식 CLI나 앱에서 로그아웃됨 |
+| **연결 오류** | 네트워크·서버 오류, 시간 초과, 응답 형식 변경, CLI 실행 실패, Antigravity 앱과 agy CLI를 모두 쓸 수 없음 |
+| **조회 제한** | 공급자가 조회를 잠시 제한함. 설정 창에 다음 확인 시각 표시 |
+| **다시 연결 필요** | 연결한 폴더가 다른 계정으로 로그인됨 |
+| **–** | 리셋 시각이 지나 새 값을 기다리는 중이거나, 공급자가 값을 주지 않음 |
 
 앱 업데이트는 **설정 → 정보**에서 확인합니다. GitHub 릴리스의 SHA-256과 Minisign 서명을 검증한 뒤 설치하며, 설치 스크립트를 다시 실행하는 것보다 이 방법을 권장합니다. 검증에 실패한 버전은 바로 다시 받지 않고 간격을 늘려 다시 시도합니다. 최신 릴리스가 0.3.1 이상일 때 0.2.1 이하를 쓰고 있다면 앱 파일을 내려받아 한 번 업데이트하세요.
 

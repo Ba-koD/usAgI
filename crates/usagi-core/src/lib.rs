@@ -10,6 +10,7 @@
 //! - [`usage_cmd`]: Claude 사용량 직접 조회와 Claude Code `/usage` 연동
 //! - [`probe`]: `/usage`가 안 될 때 공식 CLI로 아주 작은 요청을 보내 사용률 받기
 //! - [`codex`]: Codex 로그의 정확한 사용률
+//! - [`antigravity`]: Antigravity 앱 내장 서버·agy CLI의 모델 그룹별 한도
 //! - [`login`]: 계정 로그인 상태 확인과 공식 로그인 실행
 //! - [`logos`]: 공급자 로고
 //! - [`config`], [`engine`]: 설정 파일, 백그라운드 폴링과 알림 판단
@@ -20,6 +21,7 @@
 pub mod accounts;
 pub mod alert_rules;
 pub mod animator;
+pub mod antigravity;
 pub mod b64;
 pub mod bridge;
 pub mod changelog;
