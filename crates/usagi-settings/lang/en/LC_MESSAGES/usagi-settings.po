@@ -479,8 +479,8 @@ msgstr "15 min"
 
 #: ui/settings.slint:318
 msgctxt "SettingsView"
-msgid "1분·3분은 요청이 잦아 요청 제한에 걸릴 수 있음. Claude는 요청 제한 때문에 최소 5분 간격"
-msgstr "Checking every 1 or 3 minutes may hit request limits. Claude is checked at most every 5 minutes because of its limits"
+msgid "1분·3분은 요청이 잦아 요청 제한에 걸릴 수 있음"
+msgstr "Checking every 1 or 3 minutes may hit request limits"
 
 #: ui/settings.slint:322
 msgctxt "SettingsView"
