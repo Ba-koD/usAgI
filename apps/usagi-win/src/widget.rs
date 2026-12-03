@@ -82,14 +82,9 @@ enum Fit {
     Short,
 }
 
-/// 아주 좁을 때의 짧은 라벨: 5시간 → 5h, 주간 → 7d, 모델별 주간(Fable 주간) → F7d.
-/// 화면 이름이 아니라 저장된 그래프 이름(`Row::key`)으로 고름
+/// 아주 좁을 때의 짧은 라벨 (저장된 그래프 이름 `Row::key`로 고름)
 fn short_label(label: &str) -> String {
-    match label {
-        "5시간" => "5h".into(),
-        "주간" => "7d".into(),
-        other => format!("{}7d", other.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default()),
-    }
+    usagi_core::texts::short_meter_label(label)
 }
 
 /// 한 칸의 너비 (논리 px). 넓은 모양은 열 너비(col_w), 좁은 모양은 글자 너비(라벨 칸 lab, 값 칸 val)에 맞춤

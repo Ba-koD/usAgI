@@ -23,6 +23,10 @@ pub fn candidates(acc: &Account, all: &[Account]) -> Vec<PathBuf> {
 }
 
 fn candidates_in(profiles_dir: &Path, acc: &Account, all: &[Account]) -> Vec<PathBuf> {
+    // Antigravity 로그인은 앱 한 곳에만 있어 대신 쓸 폴더가 없음
+    if acc.is_antigravity() {
+        return Vec::new();
+    }
     let prefix = format!("{}-", acc.provider);
     let mut profiles: Vec<_> = accounts::managed_profiles(profiles_dir).into_iter()
         .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&prefix)))
@@ -77,11 +81,16 @@ pub(crate) fn claude_usage(primary: &Account, target: &Account, approved: Option
         if primary.identity.is_none() {
             return crate::usage_cmd::read_usage_for_session(target, None, mode);
         }
-        let current = status().ok_or(UsageError::NoApiSession)?;
+        // 주 폴더는 계정만 맞는지 보면 됨: 파일로 알 수 있으면 CLI를 띄우지 않음 (로그인 여부는 사용량 조회가 확인)
+        let identity = || match mode {
+            UsageMode::WithCli => Some(login::claude_usage_status(target)),
+            UsageMode::ApiOnly => login::file_status(&target.provider, &target.path()),
+        };
+        let current = identity().ok_or(UsageError::NoApiSession)?;
         verify_primary(primary, login::Identity::from_status(&current))?;
         let fingerprint = current.credential_fingerprint;
         let usage = crate::usage_cmd::read_usage_for_session(target, fingerprint, mode)?;
-        verify_primary(primary, status().as_ref().and_then(login::Identity::from_status))?;
+        verify_primary(primary, identity().as_ref().and_then(login::Identity::from_status))?;
         return Ok(usage);
     }
     let approved = approved.filter(|status| status.logged_in == Some(true) && status.fallback.as_deref() == Some(target.dir.as_str()))
@@ -155,6 +164,9 @@ fn verify_primary(acc: &Account, actual: Option<login::Identity>) -> Result<(), 
 
 /// 로그인 상태, 대신 쓰는 폴더, 사용량 확인이 겹치거나 제한됐을 때 재확인 시각.
 pub fn resolve(acc: &Account, all: &[Account]) -> (LoginStatus, Option<PathBuf>, Option<f64>) {
+    if acc.is_antigravity() {
+        return (crate::antigravity::login_status(acc), None, None);
+    }
     let mut st = login::status(acc);
     if let Err(error) = verify_primary(acc, login::Identity::from_status(&st)) {
         st.logged_in = Some(false);
@@ -243,7 +255,8 @@ fn retry_recovery(acc: &Account, error: &UsageError) -> Option<f64> {
 /// 사용량 조회 오류가 로그인 문제로 보이는지 (그럼 로그인 상태를 바로 다시 확인)
 pub fn auth_error(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
-    ["authenticat", "not logged in", "log in again", "login expired", "session expired", "unauthorized", "401", "403", "인증 불일치"]
+    // "로그인 필요"·"sign in to": Antigravity 앱·CLI가 로그인 안 됨이라고 답한 경우
+    ["authenticat", "not logged in", "log in again", "login expired", "session expired", "unauthorized", "401", "403", "인증 불일치", "로그인 필요", "sign in to"]
         .iter()
         .any(|k| m.contains(k))
 }
@@ -341,6 +354,9 @@ mod tests {
     fn auth_errors_are_recognised() {
         assert!(auth_error("Failed to authenticate: OAuth session expired and could not be refreshed"));
         assert!(auth_error("Not logged in. Run claude auth login"));
+        assert!(auth_error("Antigravity 앱 꺼짐 · agy CLI 로그인 필요"));
+        assert!(auth_error("Antigravity app is not running · Sign in to the agy CLI"));
+        assert!(!auth_error("Antigravity 앱 꺼짐 · agy CLI 없음"));
         assert!(!auth_error("timeout after 15s"));
         assert!(!auth_error("Claude CLI did not respond"));
     }

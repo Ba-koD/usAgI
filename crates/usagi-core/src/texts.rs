@@ -17,10 +17,12 @@ pub fn meter_label(label: &str) -> String {
     match label {
         "5시간" => "5-hour".into(),
         "주간" => "Weekly".into(),
-        other => match other.strip_suffix(" 주간") {
-            Some(model) => format!("{model} weekly"),
+        other => match other.rsplit_once(' ') {
+            // 모델·묶음별 한도: "Fable 주간" → "Fable weekly", "Claude·GPT 5시간" → "Claude·GPT 5-hour"
+            Some((group, "주간")) => format!("{group} weekly"),
+            Some((group, window)) if meter_label(window) != window => format!("{group} {}", meter_label(window)),
             // Codex의 다른 길이 창: "3시간" → "3-hour", "2일" → "2-day", "90분" → "90-min"
-            None => [("시간", "hour"), ("일", "day"), ("분", "min")]
+            _ => [("시간", "hour"), ("일", "day"), ("분", "min")]
                 .iter()
                 .find_map(|(ko, en)| {
                     other
@@ -30,6 +32,28 @@ pub fn meter_label(label: &str) -> String {
                 })
                 .unwrap_or_else(|| other.to_string()),
         },
+    }
+}
+
+/// 아주 좁은 자리(위젯·메뉴 막대)의 짧은 라벨: 5시간 → 5h, 주간 → 7d, 3시간 → 3h, 2일 → 2d,
+/// 모델별 주간(Fable 주간) → F7d, 묶음별(Claude·GPT 5시간) → C5h. 저장된 그래프 이름으로 고름
+pub fn short_meter_label(label: &str) -> String {
+    let window = |w: &str| -> String {
+        if w == "주간" {
+            return "7d".into();
+        }
+        [("시간", "h"), ("일", "d"), ("분", "m")]
+            .iter()
+            .find_map(|(ko, en)| w.strip_suffix(ko).filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).map(|n| format!("{n}{en}")))
+            .unwrap_or_else(|| "7d".into())
+    };
+    match label.rsplit_once(' ') {
+        None => window(label),
+        Some((group, w)) => format!(
+            "{}{}",
+            group.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default(),
+            window(w)
+        ),
     }
 }
 
@@ -268,6 +292,9 @@ fn account_line(snap: &Snapshot, p: &ProviderView) -> String {
 }
 
 pub fn provider_line(p: &ProviderView) -> String {
+    if let Some(trouble) = p.trouble {
+        return format!("{} · {}", p.name, trouble.text());
+    }
     if !p.meters.iter().any(|m| m.exact) {
         return crate::tr!(format!("{} · 연결 필요", p.name), format!("{} · Not connected", p.name));
     }
@@ -321,6 +348,9 @@ pub fn menu_lines(snap: Option<&Snapshot>) -> Vec<String> {
                 line += &crate::tr!(format!(" · {} 리셋", fmt_clock(r, snap.now)), format!(" · resets {}", when_en(r, snap.now)));
             }
             out.push(line);
+        }
+        if let Some(trouble) = p.trouble {
+            out.push(format!("{} · {}", p.name, trouble.text()));
         }
         if let Some(err) = &p.note {
             out.push(format!("{} · {err}", p.name));
@@ -498,6 +528,11 @@ mod tests {
         assert_eq!(meter_label("5시간"), "5-hour");
         assert_eq!(meter_label("주간"), "Weekly");
         assert_eq!(meter_label("Fable 주간"), "Fable weekly");
+        assert_eq!(meter_label("Claude·GPT 5시간"), "Claude·GPT 5-hour");
+        for (label, short) in [("5시간", "5h"), ("주간", "7d"), ("Fable 주간", "F7d"), ("Claude·GPT 5시간", "C5h"), ("3시간", "3h"), ("2일", "2d")] {
+            assert_eq!(short_meter_label(label), short);
+        }
+        assert_eq!(meter_label("Claude·GPT 주간"), "Claude·GPT weekly");
         assert_eq!(meter_label("3시간"), "3-hour");
         assert_eq!(meter_label("2일"), "2-day");
         assert_eq!(meter_label("90분"), "90-min");

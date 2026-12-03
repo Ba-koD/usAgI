@@ -323,6 +323,13 @@ impl App {
                 parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(texts::login_needed().into()) });
                 continue;
             }
+            // 마지막 확인 실패: 예전 값 대신 "연결 오류" 등. 메뉴 막대 그래프를 모두 끈 계정은 그대로 빠짐
+            if let Some(trouble) = v.trouble {
+                if v.meters.is_empty() || v.meters.iter().any(|m| ui::meter_in_widget(state, &alert_key(&acc.id, &m.label))) {
+                    parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(trouble.text().into()) });
+                }
+                continue;
+            }
             let items: Vec<crate::title::Item> = v
                 .meters
                 .iter()
@@ -511,7 +518,7 @@ pub fn notify(title: &str, msg: &str) {
     }
 }
 
-/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time)
+/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, loggedout, antigravity)
 #[cfg(debug_assertions)]
 pub fn write_menubar_preview(args: &[String]) {
     use crate::title::{Bar, Item, Part};
@@ -530,7 +537,12 @@ pub fn write_menubar_preview(args: &[String]) {
     } else {
         Part { provider: ProviderId::Claude, items: vec![item("5h", first, 2.0 * 3600.0 + 14.0 * 60.0), item("7d", 0.38, 4.0 * 86400.0 + 17.0 * 3600.0)], note: None }
     };
-    let parts = vec![claude, Part { provider: ProviderId::Codex, items: vec![item("5h", 0.47, 3.0 * 3600.0), item("7d", 0.12, 5.0 * 86400.0)], note: None }];
+    let mut parts = vec![claude, Part { provider: ProviderId::Codex, items: vec![item("5h", 0.47, 3.0 * 3600.0), item("7d", 0.12, 5.0 * 86400.0)], note: None }];
+    if has("antigravity") {
+        // Antigravity 계정 하나는 값, 하나는 마지막 확인 실패
+        parts.push(Part { provider: ProviderId::Antigravity, items: vec![item("5h", 0.21, 3.0 * 3600.0), item("7d", 0.09, 6.0 * 86400.0)], note: None });
+        parts.push(Part { provider: ProviderId::Antigravity, items: vec![], note: Some(usagi_core::engine::Trouble::Connection.text().into()) });
+    }
     let Some(p) = crate::title::preview(&parts, !has("light")) else {
         eprintln!("미리 보기 실패");
         return;

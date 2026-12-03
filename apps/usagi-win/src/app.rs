@@ -218,11 +218,18 @@ impl App {
             .as_ref()
             .map(|s| {
                 s.visible()
-                    .filter(|p| !p.meters.is_empty() || s.logged_out(&p.account_id))
+                    .filter(|p| !p.meters.is_empty() || s.logged_out(&p.account_id) || p.trouble.is_some())
                     .map(|p| {
                         // 로그아웃: 예전 값 대신 "로그인 필요"
                         if s.logged_out(&p.account_id) {
                             return Section { id: p.id, key: p.account_id.clone(), rows: Vec::new(), note: Some(texts::login_needed().into()) };
+                        }
+                        // 마지막 확인 실패: 예전 값 대신 "연결 오류" 등. 위젯 그래프를 모두 끈 계정은 그대로 빠짐
+                        if let Some(trouble) = p.trouble {
+                            let shown = p.meters.is_empty()
+                                || p.meters.iter().any(|m| self.meter_in_widget(&usagi_core::engine::alert_key(&p.account_id, &m.label)));
+                            let note = shown.then(|| trouble.text().to_string());
+                            return Section { id: p.id, key: p.account_id.clone(), rows: Vec::new(), note };
                         }
                         let rows: Vec<Row> = p
                             .meters
@@ -237,9 +244,10 @@ impl App {
                                     texts::meter_value(m, self.mode(), now)
                                 };
                                 // "Fable 주간" → "Fable" (위젯 라벨 칸이 좁음). 나머지는 언어에 맞춘 화면 이름 (m.label은 저장 키 그대로 key로)
+                                // 묶음별 한도(Antigravity "Claude·GPT 주간")는 5시간과 구분해야 해서 그대로
                                 let label = match m.label.strip_suffix(" 주간") {
-                                    Some(model) => model.to_string(),
-                                    None => texts::meter_label(&m.label),
+                                    Some(model) if p.id == usagi_core::engine::ProviderId::Claude => model.to_string(),
+                                    _ => texts::meter_label(&m.label),
                                 };
                                 let short = (!percent && self.mode() == ValueMode::Remaining)
                                     .then(|| m.resets_at.filter(|&r| m.exact && r > now).map(|r| texts::fmt_hm_short(r - now)))

@@ -212,6 +212,9 @@ fn widget_preview(path: &str) {
                 sections: vec![
                     Section { id: ProviderId::Claude, key: "claude-1".into(), rows: vec![row("5시간", 0.15), row("주간", 0.58), row("Fable", 0.03)], note: None },
                     Section { id: ProviderId::Codex, key: "codex-1".into(), rows: vec![row("주간", 0.07)], note: None },
+                    Section { id: ProviderId::Antigravity, key: "antigravity-1".into(), rows: vec![row("5시간", 0.21), row("주간", 0.09)], note: None },
+                    // 마지막 확인이 실패한 계정: 그래프 대신 이유
+                    Section { id: ProviderId::Antigravity, key: "antigravity-2".into(), rows: vec![], note: Some(usagi_core::engine::Trouble::Connection.text().into()) },
                 ],
                 // 실제 위젯과 같게 (위젯에는 토끼를 그리지 않음. 토끼는 알림 영역 아이콘)
                 rabbit: None,

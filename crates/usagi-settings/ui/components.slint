@@ -216,6 +216,7 @@ export struct Account {
     id: string, provider: string, title: string, label: string, details: string,
     status: string, plan: string, credits: string, balance: string, refills: string, coupons: string, folder: string, footer: string,
     refresh-status: string, refreshing: bool, managed: bool, reconnect-soon: bool, sign-in-ends: string,
+    trouble: string, trouble-detail: string,
     refill-mode: string, refill-lead: int,
     show-widget: bool, collapsed: bool, meters: [Meter],
 }
@@ -1046,12 +1047,15 @@ export component AccountCard inherits Panel {
             }
         }
         CenterItem { ClickTarget {
-            label: root.entry.provider == "claude" ? @tr("Claude 사용량 페이지") : @tr("ChatGPT 사용량 페이지");
+            label: root.entry.provider == "claude" ? @tr("Claude 사용량 페이지") : root.entry.provider == "antigravity" ? "Antigravity" : @tr("ChatGPT 사용량 페이지");
+            // Antigravity는 웹 사용량 페이지가 없음
+            enabled: root.entry.provider != "antigravity";
             width: 44px; height: 44px; clicked => { Actions.account("openUsage", root.entry.provider, ""); }
             Image {
                 width: 40px; height: 40px;
-                source: root.entry.provider == "claude" ? @image-url("icons/claude.svg") : @image-url("icons/codex.svg");
-                colorize: root.entry.provider == "claude" ? #d97757 : Theme.ink;
+                source: root.entry.provider == "claude" ? @image-url("icons/claude.svg")
+                    : root.entry.provider == "antigravity" ? @image-url("icons/antigravity.svg") : @image-url("icons/codex.svg");
+                colorize: root.entry.provider == "claude" ? #d97757 : root.entry.provider == "antigravity" ? #4285f4 : Theme.ink;
             }
         } }
         titles := VerticalLayout {
@@ -1105,7 +1109,20 @@ export component AccountCard inherits Panel {
         Rule {}
         SettingRow {
             title: root.entry.status == "out" ? @tr("로그인 필요") : @tr("로그인 만료 임박");
-            subtitle: root.entry.status == "out" ? "" : root.entry.sign-in-ends;
+            subtitle: root.entry.status != "out" ? root.entry.sign-in-ends
+                : root.entry.provider == "antigravity" ? @tr("Antigravity 앱에서 로그인") : "";
+            // Antigravity: 로그인 창(Antigravity 앱)을 열고, 로그인하면 카드에 반영
+            if root.entry.provider == "antigravity" && root.entry.status == "out": UiButton { text: @tr("로그인"); small: true; primary: true;
+                clicked => { Actions.account("login", root.entry.id, ""); } }
+        }
+    }
+    // 마지막 확인이 실패해 값 대신 이유를 보임 (연결 오류·조회 제한·다시 연결 필요)
+    if root.entry.trouble != "" && root.entry.status != "out": VerticalLayout { padding-top: Theme.gap-m; spacing: Theme.gap-s;
+        Rule {}
+        SettingRow { title: root.entry.trouble; subtitle: root.entry.trouble-detail;
+            // Antigravity: 앱이 꺼져 있어도 agy CLI가 있으면 확인 가능
+            if root.entry.provider == "antigravity": UiButton { text: @tr("agy CLI 설치 안내"); small: true; ghost: true;
+                clicked => { Actions.account("openGuide", "antigravity", ""); } }
         }
     }
     // 로그아웃된 계정은 예전 값을 숨기므로 이유를 알림
@@ -1153,7 +1170,8 @@ export component AccountCard inherits Panel {
                 Hint { text: root.entry.refresh-status; } }
             CenterItem { UiButton { text: @tr("지금 확인"); small: true; ghost: true;
                 enabled: !root.entry.refreshing; clicked => { Actions.account("probeNow", root.entry.id, ""); } } }
-            CenterItem { UiButton { text: @tr("다시 연결"); small: true; ghost: true;
+            // Antigravity 로그인은 앱에서만
+            if root.entry.provider != "antigravity": CenterItem { UiButton { text: @tr("다시 연결"); small: true; ghost: true;
                 clicked => { Actions.account("login", root.entry.id, ""); } } }
             CenterItem { UiButton { text: @tr("삭제"); label: @tr("{} 계정 삭제", root.entry.title); small: true; danger: true; ghost: true;
                 clicked => {
@@ -1232,11 +1250,13 @@ export component AddAccount inherits ClickTarget {
                     clicked => { Actions.account("addNew", "claude", root.add-mode); providers.close(); } }
                 UiButton { text: "ChatGPT · Codex"; icon: @image-url("icons/codex.svg"); icon-colored: true; icon-color: Theme.ink; ghost: true; border-width: 0px; start: true;
                     clicked => { Actions.account("addNew", "codex", root.add-mode); providers.close(); } }
+                UiButton { text: "Antigravity"; icon: @image-url("icons/antigravity.svg"); icon-colored: true; icon-color: #4285f4; ghost: true; border-width: 0px; start: true;
+                    clicked => { Actions.account("addNew", "antigravity", root.add-mode); providers.close(); } }
                 Rectangle { height: 5px; }
                 Rule {}
                 Rectangle { height: provider-hint.preferred-height + 12px;
                     provider-hint := Hint { x: 14px; width: parent.width - 24px; height: self.preferred-height;
-                        text: @tr("CLI가 없으면 설치 안내"); }
+                        text: @tr("CLI가 없으면 설치 안내\nAntigravity는 로그인된 계정 하나만"); }
                 }
             }
         }

@@ -45,7 +45,7 @@ pub enum StatuslineBackup {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Account {
     pub id: String,
-    /// "claude" | "codex"
+    /// "claude" | "codex" | "antigravity"
     pub provider: String,
     pub dir: String,
     #[serde(default)]
@@ -76,6 +76,9 @@ impl Account {
     }
     pub fn is_claude(&self) -> bool {
         self.provider == "claude"
+    }
+    pub fn is_antigravity(&self) -> bool {
+        self.provider == crate::antigravity::PROVIDER
     }
 
     pub fn usage_key(&self) -> String {
@@ -121,7 +124,7 @@ fn entries(state: &State) -> impl Iterator<Item = &serde_json::Value> {
 
 fn parse_account(value: &serde_json::Value) -> Option<Account> {
     let mut acc: Account = serde_json::from_value(value.clone()).ok()?;
-    if acc.dir.is_empty() || !matches!(acc.provider.as_str(), "claude" | "codex") {
+    if acc.dir.is_empty() || !matches!(acc.provider.as_str(), "claude" | "codex" | crate::antigravity::PROVIDER) {
         return None;
     }
     let path = acc.path();

@@ -152,6 +152,25 @@ pub(crate) fn program_candidates(provider: &str) -> Vec<PathBuf> {
                 out.push(PathBuf::from("/usr/local/bin/claude"));
             }
         }
+        crate::antigravity::PROVIDER => {
+            out.push(PathBuf::from("agy"));
+            if cfg!(windows) {
+                out.push(PathBuf::from("agy.cmd"));
+                // 공식 설치 프로그램(install.ps1·install.cmd)의 기본 위치. 설치 전에 켜 둔 usAgI는 새 PATH를 모름
+                if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                    let bin = PathBuf::from(local).join("agy").join("bin");
+                    out.push(bin.join("agy.exe"));
+                    out.push(bin.join("agy.cmd"));
+                }
+            }
+            if let Some(h) = &home {
+                out.push(h.join(".local").join("bin").join(if cfg!(windows) { "agy.exe" } else { "agy" }));
+            }
+            if !cfg!(windows) {
+                out.push(PathBuf::from("/opt/homebrew/bin/agy"));
+                out.push(PathBuf::from("/usr/local/bin/agy"));
+            }
+        }
         _ => {
             out.push(PathBuf::from("codex"));
             if cfg!(windows) {
@@ -466,7 +485,11 @@ pub fn cli_installed(provider: &str) -> bool {
 }
 
 pub(crate) fn cli_name(provider: &str) -> &'static str {
-    if provider == "claude" { "Claude Code CLI" } else { "Codex CLI" }
+    match provider {
+        "claude" => "Claude Code CLI",
+        crate::antigravity::PROVIDER => "Antigravity",
+        _ => "Codex CLI",
+    }
 }
 
 /// CLI가 없을 때 보여 줄 직접 설치 방법 (각 회사의 공식 설치 프로그램)
@@ -474,6 +497,9 @@ pub fn install_hint(provider: &str) -> String {
     let (name, script) = match (provider, cfg!(windows)) {
         ("claude", true) => ("Claude Code CLI", "irm https://claude.ai/install.ps1 | iex"),
         ("claude", false) => ("Claude Code CLI", "curl -fsSL https://claude.ai/install.sh | bash"),
+        // Antigravity는 앱이 먼저, CLI는 앱이 꺼져 있을 때 쓰는 대안
+        (crate::antigravity::PROVIDER, true) => ("agy CLI", "irm https://antigravity.google/cli/install.ps1 | iex"),
+        (crate::antigravity::PROVIDER, false) => ("agy CLI", "curl -fsSL https://antigravity.google/cli/install.sh | bash"),
         (_, true) => ("Codex CLI", "irm https://chatgpt.com/codex/install.ps1 | iex"),
         (_, false) => ("Codex CLI", "curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
     };
@@ -587,6 +613,7 @@ pub fn status(acc: &Account) -> LoginStatus {
             Some(status) => Ok(status),
             None => run(acc, &["login", "status"]).map(|t| parse_codex(&t)),
         },
+        crate::antigravity::PROVIDER => return crate::antigravity::login_status(acc),
         _ => return LoginStatus::default(),
     };
     result.unwrap_or_else(|e| LoginStatus { logged_in: None, checked_at: time::now(), error: Some(e), ..Default::default() })
@@ -611,6 +638,32 @@ impl ClaudeProfile {
 
 pub fn claude_tier(acc: &Account) -> Option<String> {
     claude_profiles(&acc.path()).find_map(|profile| profile.tier())
+}
+
+/// 사용량을 읽기 전후의 계정 확인용 (가벼운 순서): 로그인 파일 → 프로필의 계정 정보(.claude.json의 oauthAccount).
+/// 둘 다 없을 때만 공식 CLI(`claude auth status`)를 실행. 키체인 로그인(macOS)은 로그인 파일이 없어
+/// 확인마다 CLI를 두 번 띄우던 것을 파일 읽기로 바꿈. 로그인이 실제로 되는지는 뒤의 사용량 조회가 확인
+pub(crate) fn claude_usage_status(acc: &Account) -> LoginStatus {
+    claude_file_status(&acc.path(), time::now())
+        .or_else(|| claude_profile_status(&acc.path()))
+        .unwrap_or_else(|| status(acc))
+}
+
+fn claude_profile_status(dir: &Path) -> Option<LoginStatus> {
+    let profile = claude_profiles(dir).next()?;
+    let clean = |value: Option<String>| value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    let plan = profile.tier();
+    let (email, org, organization_id) =
+        (clean(profile.email_address), clean(profile.organization_name), clean(profile.organization_uuid));
+    (email.is_some() || organization_id.is_some()).then(|| LoginStatus {
+        logged_in: Some(true),
+        email,
+        org,
+        organization_id,
+        plan,
+        checked_at: time::now(),
+        ..Default::default()
+    })
 }
 
 /// 이 Claude 프로필의 조직 ID (.claude.json의 oauthAccount.organizationUuid)
@@ -710,6 +763,28 @@ pub fn login_args(acc: &Account) -> (String, Vec<String>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn usage_identity_comes_from_profile_files_without_the_cli() {
+        // 가짜 프로필 폴더 (실제 Claude 폴더는 건드리지 않음). 로그인 파일 없음 = 키체인 로그인과 같은 모양
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("claude-9");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join(".claude.json"), serde_json::json!({"oauthAccount": {
+            "emailAddress": " me@example.com ", "organizationName": "Org", "organizationUuid": "org-1",
+            "userRateLimitTier": "default_claude_max_5x"
+        }}).to_string()).unwrap();
+        let acc: Account = serde_json::from_value(serde_json::json!({
+            "id": "claude-9", "provider": "claude", "dir": profile.to_string_lossy()
+        })).unwrap();
+        let st = claude_usage_status(&acc);
+        assert_eq!(st.email.as_deref(), Some("me@example.com"));
+        assert_eq!(st.organization_id.as_deref(), Some("org-1"));
+        assert_eq!(st.plan.as_deref(), Some("Max 5x"));
+        assert!(st.error.is_none(), "CLI를 실행하지 않음");
+        // 계정 정보가 없으면 파일로는 모름
+        assert!(claude_profile_status(dir.path()).is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_timed_out_helper_takes_its_grandchildren_with_it() {
@@ -769,6 +844,7 @@ mod tests {
         assert!(which(&std::env::temp_dir().join("usagi-no-such-cli-xyz")).is_none(), "없는 절대 경로");
         assert!(install_hint("codex").contains("Codex CLI"));
         assert!(install_hint("claude").contains("Claude Code CLI"));
+        assert!(install_hint("antigravity").contains("antigravity.google/cli/install"));
     }
 
     #[test]
