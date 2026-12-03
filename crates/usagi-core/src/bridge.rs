@@ -65,6 +65,12 @@ pub struct BridgeFile {
     /// 사용량 조회에서 온 기록인지 (저장하지 않음). 상태 표시줄에는 추가 사용량 안내가 없음
     #[serde(skip)]
     pub from_usage: bool,
+    /// 이 값을 받은 경로 (상태 표시줄 = 사용량 기록 기반 / 사용량 API / Claude CLI). 예전 파일은 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::routes::Route>,
+    /// 상태 표시줄로 마지막에 값을 받은 시각 (다른 경로로 받은 기록에도 이어 씀)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub records_at: Option<f64>,
 }
 
 /// 지출 한도 (금액은 Claude Code가 토큰 수로 추정한 값)
@@ -245,6 +251,7 @@ pub fn parse_statusline(input: &str, now: f64) -> (Option<BridgeFile>, String) {
         weekly_anchor: seven_day.and_then(|w| w.resets_at),
         seven_day,
         spend: rl.get("spend_limit").and_then(Spend::from_json),
+        source: Some(crate::routes::Route::Records),
         ..Default::default()
     };
     let mut parts = Vec::new();
@@ -292,6 +299,12 @@ pub fn save(account_id: &str, mut file: BridgeFile) -> std::io::Result<()> {
         let now = file.updated_at;
         file.refills = old.as_ref().and_then(|o| o.refills.clone()).filter(|r| r.expires_at.is_none_or(|at| at > now));
     }
+    // 상태 표시줄로 받은 시각은 다른 경로의 기록에도 이어 씀 (말풍선의 "n분 전 받음")
+    file.records_at = if file.source == Some(crate::routes::Route::Records) {
+        Some(file.updated_at)
+    } else {
+        old.as_ref().and_then(|o| o.records_at)
+    };
     // 상태 표시줄은 모델별 창을 모르므로, 마지막 `/usage` 값을 리셋 전까지 이어 씀
     if file.models.is_empty() {
         file.models = old

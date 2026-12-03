@@ -671,7 +671,45 @@ pub(crate) fn claude_org_uuid(dir: &Path) -> Option<String> {
     claude_profiles(dir).find_map(|profile| profile.organization_uuid.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty()))
 }
 
-/// 기본 프로필(~/.claude)은 ~/.claude.json에 계정 정보가 있을 수 있습니다.
+/// 프로필의 .claude.json 후보. 기본 프로필(~/.claude)은 ~/.claude.json에 계정 정보가 있을 수 있습니다.
+fn claude_settings_paths(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let parent = dir.file_name().filter(|n| *n == ".claude")
+        .and_then(|_| dir.parent()).map(|dir| dir.join(".claude.json"));
+    std::iter::once(dir.join(".claude.json")).chain(parent)
+}
+
+/// Claude Code가 마지막으로 받은 사용량 (.claude.json의 `cachedUsageUtilization`): (받은 시각(초), 사용량 응답).
+/// Claude Code가 사용량 서버에서 받을 때마다 받은 시각과 함께 저장함. 지금 이 프로필에 로그인된 계정의 값일 때만.
+/// 로그인 정보는 읽지 않음 (계정 ID만 비교)
+pub(crate) fn claude_saved_usage(dir: &Path) -> Option<(f64, serde_json::Value)> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct OauthAccount {
+        account_uuid: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Saved {
+        fetched_at_ms: f64,
+        account_uuid: Option<String>,
+        utilization: serde_json::Value,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Settings {
+        oauth_account: Option<OauthAccount>,
+        cached_usage_utilization: Option<Saved>,
+    }
+    claude_settings_paths(dir).find_map(|path| {
+        let file = std::fs::File::open(path).ok()?;
+        let settings: Settings = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
+        let account = settings.oauth_account?.account_uuid.filter(|id| !id.trim().is_empty())?;
+        let saved = settings.cached_usage_utilization?;
+        (saved.account_uuid.as_deref() == Some(account.as_str()) && saved.fetched_at_ms.is_finite() && saved.fetched_at_ms > 0.0)
+            .then(|| (saved.fetched_at_ms / 1000.0, saved.utilization))
+    })
+}
+
 fn claude_profiles(dir: &Path) -> impl Iterator<Item = ClaudeProfile> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -679,9 +717,7 @@ fn claude_profiles(dir: &Path) -> impl Iterator<Item = ClaudeProfile> {
         oauth_account: Option<ClaudeProfile>,
     }
 
-    let parent = dir.file_name().filter(|n| *n == ".claude")
-        .and_then(|_| dir.parent()).map(|dir| dir.join(".claude.json"));
-    std::iter::once(dir.join(".claude.json")).chain(parent).filter_map(|path| {
+    claude_settings_paths(dir).filter_map(|path| {
         let file = std::fs::File::open(path).ok()?;
         let settings: Settings = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
         settings.oauth_account

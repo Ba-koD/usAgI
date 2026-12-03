@@ -1,4 +1,4 @@
-use super::{Account, AlertItem, CompoundRule, LoginInfo, Meter, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, UpdateInfo};
+use super::{Account, AlertItem, RouteLine, CompoundRule, LoginInfo, Meter, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, UpdateInfo};
 use serde_json::Value;
 use slint::{Model, ModelRc, SharedString, VecModel};
 use usagi_core::tr;
@@ -249,6 +249,18 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
         (Some(n), None) => tr!(format!("리필권 {n}장"), format!("{n} {}", refill_noun(n))),
         _ => String::new(),
     };
+    let route = &v["route"];
+    let route_lines: Vec<RouteLine> = list(&route["rows"])
+        .iter()
+        .map(|r| RouteLine {
+            name: text(r, "name").into(),
+            detail: text(r, "detail").into(),
+            status: text(r, "status").into(),
+            tone: text(r, "tone").into(),
+            used: flag(r, "used"),
+        })
+        .collect();
+    let old_routes = previous.as_ref().map(|a| a.routes.clone()).unwrap_or_default();
     let old_meters = previous.map(|a| a.meters).unwrap_or_default();
     let meters = list(&v["meters"])
         .iter()
@@ -297,6 +309,8 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
         collapsed: flag(v, "collapsed"),
         show_widget: flag(v, "show"),
         meters: rows(old_meters, meters),
+        route_head: text(route, "head").into(),
+        routes: rows(old_routes, route_lines),
     }
 }
 

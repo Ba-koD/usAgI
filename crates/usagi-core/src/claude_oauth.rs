@@ -208,7 +208,7 @@ fn extra_usage(value: &Value) -> Option<String> {
     ))
 }
 
-fn parse(value: &Value, now: f64) -> Option<BridgeFile> {
+pub(crate) fn parse(value: &Value, now: f64) -> Option<BridgeFile> {
     let five_hour = window(&value["five_hour"], "utilization");
     let limits = value["limits"].as_array().into_iter().flatten();
     let seven_day = window(&value["seven_day"], "utilization").or_else(|| {
@@ -275,6 +275,7 @@ fn parse(value: &Value, now: f64) -> Option<BridgeFile> {
         extra,
         refills,
         from_usage: true,
+        source: Some(crate::routes::Route::Api),
         ..Default::default()
     })
 }
