@@ -44,6 +44,7 @@ pub mod probe;
 pub mod rabbit;
 pub mod routes;
 mod desktop;
+mod event_log;
 pub mod sha256;
 pub mod settings_window;
 pub mod texts;

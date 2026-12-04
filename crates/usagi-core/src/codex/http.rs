@@ -189,10 +189,13 @@ pub(super) fn recover_with_cli<T>(dir: &Path, recover: impl FnOnce() -> Result<T
     })
 }
 
-fn usable_session(dir: &Path, now: f64) -> Option<Session> {
-    let session = load_session(dir, now)?;
-    let rejected = REJECTED.lock().unwrap_or_else(|e| e.into_inner()).contains(dir, &session, now);
-    (!rejected).then_some(session)
+/// 사용량 API에 쓸 로그인. 없거나 거부된 로그인이면 그 답 (경로 말풍선에 기록)
+fn usable_session(dir: &Path, now: f64) -> Result<Session, crate::routes::ApiAnswer> {
+    let session = load_session(dir, now).ok_or(crate::routes::ApiAnswer::NoSession)?;
+    if REJECTED.lock().unwrap_or_else(|e| e.into_inner()).contains(dir, &session, now) {
+        return Err(crate::routes::ApiAnswer::Rejected);
+    }
+    Ok(session)
 }
 
 pub(super) fn login_status(dir: &Path) -> Option<crate::login::LoginStatus> {
@@ -297,9 +300,16 @@ fn snapshot(value: &Value, session: &Session, now: f64) -> Option<CodexSnapshot>
 pub(super) fn read(
     account: &crate::accounts::Account,
 ) -> Result<Option<CodexSnapshot>, UsageError> {
+    use crate::routes::{note_api, ApiAnswer};
     let dir = account.path();
-    let Some(session) = usable_session(&dir, crate::time::now()) else {
-        return Ok(None);
+    let key = account.usage_key();
+    // 경로 말풍선의 사용량 API 상태는 실제 조회의 답으로 기록
+    let session = match usable_session(&dir, crate::time::now()) {
+        Ok(session) => session,
+        Err(answer) => {
+            note_api(&key, answer);
+            return Ok(None);
+        }
     };
     let response = get_json(
         &CLIENT,
@@ -308,10 +318,12 @@ pub(super) fn read(
     );
     if matches!(&response, Err(RequestError::AuthRejected)) {
         REJECTED.lock().unwrap_or_else(|e| e.into_inner()).reject(dir, &session);
+        note_api(&key, ApiAnswer::Rejected);
     }
     let Some(mut usage) = usage_snapshot(response, &session, crate::time::now())? else {
         return Ok(None);
     };
+    note_api(&key, ApiAnswer::Received(usage.ts));
     // The usage response reports the count. Fetch expiry details only if credits exist.
     if usage
         .refills
@@ -458,12 +470,12 @@ mod tests {
         write("old");
         let session = usable_session(dir.path(), now).unwrap();
         REJECTED.lock().unwrap().reject(dir.path().to_path_buf(), &session);
-        assert!(usable_session(dir.path(), now).is_none());
+        assert_eq!(usable_session(dir.path(), now).err(), Some(crate::routes::ApiAnswer::Rejected));
         assert_eq!(login_status(dir.path()).unwrap().logged_in, Some(false));
         assert!(recover_with_cli::<()>(dir.path(), || Err("fixture failure".into())).is_err());
         assert!(recover_with_cli::<()>(dir.path(), || panic!("recovery must wait")).is_err());
         write("new");
-        assert!(usable_session(dir.path(), now).is_some());
+        assert!(usable_session(dir.path(), now).is_ok());
         assert_eq!(login_status(dir.path()).unwrap().logged_in, Some(true));
         assert_eq!(recover_with_cli(dir.path(), || Ok(17)), Ok(17));
     }

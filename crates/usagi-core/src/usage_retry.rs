@@ -127,7 +127,22 @@ pub(crate) fn api_key(usage_key: &str) -> String {
 
 /// 사용량 API가 지금 요청 제한으로 기다리는 중인지
 pub(crate) fn api_waiting(usage_key: &str) -> bool {
-    deadline(&api_key(usage_key)).is_some_and(|at| at > time::now())
+    waiting(&api_key(usage_key))
+}
+
+/// 공식 CLI만 기다리는 키. CLI도 요청 제한으로 새 값을 받지 못하면 이 키로 CLI 실행을 쉼
+/// (CLI가 같은 로그인으로 같은 사용량 서버에 다시 묻지 않게)
+pub(crate) fn cli_key(usage_key: &str) -> String {
+    format!("{usage_key}:cli")
+}
+
+/// 공식 CLI가 지금 요청 제한으로 기다리는 중인지
+pub(crate) fn cli_waiting(usage_key: &str) -> bool {
+    waiting(&cli_key(usage_key))
+}
+
+fn waiting(key: &str) -> bool {
+    deadline(key).is_some_and(|at| at > time::now())
 }
 
 fn retry_at(delay: Option<Duration>) -> f64 {
@@ -155,7 +170,7 @@ pub(crate) fn is_running(account_id: &str) -> bool {
 pub(crate) fn forget(account_id: &str) {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let mut changed = false;
-    for key in [account_id.to_owned(), format!("{account_id}:refills"), api_key(account_id)] {
+    for key in [account_id.to_owned(), format!("{account_id}:refills"), api_key(account_id), cli_key(account_id)] {
         state.in_flight.remove(&key);
         state.streaks.remove(&key);
         changed |= state.deadlines.remove(&key).is_some();
@@ -182,7 +197,11 @@ pub(crate) fn run<T>(
             return Err(UsageError::Busy);
         }
     }
+    // 조회 기록 줄에 계정 번호를 붙임 (이 함수가 끝날 때까지)
+    let _scope = crate::event_log::AccountScope::enter(account_id);
+    let started = std::time::Instant::now();
     let mut result = attempt();
+    let ms = started.elapsed().as_millis();
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if !state.in_flight.remove(account_id) {
         return result;
@@ -191,10 +210,12 @@ pub(crate) fn run<T>(
     if result.is_ok() {
         state.streaks.remove(account_id);
     }
+    let mut streak_now = 0;
     let changed = match &mut result {
         Err(UsageError::RateLimited(at)) => {
             let streak = state.streaks.entry(account_id.to_owned()).or_insert(0);
             *streak = streak.saturating_add(1);
+            streak_now = *streak;
             *at = escalated(*at, *streak, now);
             state.deadlines.insert(account_id.to_owned(), *at);
             true
@@ -208,7 +229,27 @@ pub(crate) fn run<T>(
     if changed {
         state.persist(&config::config_dir());
     }
+    drop(state);
+    if let Some(outcome) = outcome(&result, streak_now, now) {
+        let route = account_id.split_once(':').map_or("all", |(_, route)| route);
+        crate::event_log::record(format_args!("check {route} {outcome} {ms}ms"));
+    }
     result
+}
+
+/// 조회 기록에 남길 결과 (오류 문구는 남기지 않음). 묻지 않은 경우(대기·진행 중)는 None
+fn outcome<T>(result: &Result<T, UsageError>, streak: u32, now: f64) -> Option<String> {
+    Some(match result {
+        Ok(_) => "ok".into(),
+        Err(UsageError::RateLimited(at)) => format!("rate-limited wait={:.0}s streak={streak}", (at - now).max(0.0)),
+        Err(UsageError::Limited(_)) => "limited".into(),
+        Err(error @ UsageError::Failed(_)) if error.auth_recheck() => "failed-auth".into(),
+        Err(UsageError::Failed(_)) => "failed".into(),
+        Err(UsageError::NoApiSession) => "no-api-session".into(),
+        Err(UsageError::ProfileChanged) => "profile-changed".into(),
+        Err(UsageError::IdentityChanged) => "identity-changed".into(),
+        Err(UsageError::Deferred | UsageError::Busy) => return None,
+    })
 }
 
 #[cfg(test)]

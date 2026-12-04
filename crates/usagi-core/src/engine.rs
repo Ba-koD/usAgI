@@ -38,6 +38,15 @@ const CLAUDE_MIN_GAP_SECS: f64 = 60.0;
 fn claude_gap_passed(provider: &str, tried: Option<f64>, now: f64) -> bool {
     provider != "claude" || tried.is_none_or(|at| now - at >= CLAUDE_MIN_GAP_SECS || now < at)
 }
+
+/// 리셋 직후 확인 시각: Claude는 직전 확인에서 1분 뒤보다 이르지 않게.
+/// 예정 시각이 직전 확인보다 앞이어도 1분 뒤로 (시계가 뒤로 가 직전 확인이 지금보다 뒤면 막지 않음)
+fn reset_check_at(claude: bool, at: f64, tried: Option<f64>, now: f64) -> f64 {
+    match tried {
+        Some(tried) if claude && tried <= now => at.max(tried + CLAUDE_MIN_GAP_SECS),
+        _ => at,
+    }
+}
 /// 리필권 만료 알림 기본 시점 (만료 몇 분 전)
 pub const DEFAULT_REFILL_LEAD_MIN: f64 = 24.0 * 60.0;
 /// 리필권 만료 알림 시점 범위 (1분 ~ 7일 전)
@@ -316,11 +325,12 @@ pub fn usage_due(tried: Option<f64>, live_at: Option<f64>, interval_min: f64, no
     tried.is_none_or(|tried| now >= next_usage_at(tried, live_at, interval_min))
 }
 
+/// 정기 확인 시각: 직전 확인이 끝난 뒤 갱신 주기만큼 (1분이면 정확히 60초)
 fn next_usage_at(tried: f64, live_at: Option<f64>, interval_min: f64) -> f64 {
     let gap = interval_min * 60.0;
-    let regular = tried + gap - 5.0;
+    let regular = tried + gap;
     live_at.filter(|at| *at > tried + 5.0).map_or(regular, |at| {
-        regular.max((tried + gap * LIVE_STRETCH - 5.0).min(at + gap))
+        regular.max((tried + gap * LIVE_STRETCH).min(at + gap))
     })
 }
 
@@ -1328,6 +1338,8 @@ impl Engine {
                     let mut wait = Duration::from_secs(5); // 처음엔 로그인 상태 확인만 기다렸다가 바로
                     let started = time::now();
                     let initial_at = started + wait.as_secs_f64();
+                    crate::event_log::record(format_args!("start usAgI {} {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS));
+                    let mut logged_interval = None;
                     let mut reset_times = HashMap::new();
                     let mut checked_through = HashMap::new();
                     let mut auth_rechecks = HashMap::new();
@@ -1379,6 +1391,10 @@ impl Engine {
                         let mut next_retry = f64::INFINITY;
                         let state = State::load();
                         let interval = refresh_minutes(&state);
+                        if logged_interval != Some(interval) {
+                            logged_interval = Some(interval);
+                            crate::event_log::record(format_args!("interval {interval}m"));
+                        }
                         let mut list = accounts::load(&state);
                         if std::mem::take(&mut force_all) {
                             for account in &list {
@@ -1405,8 +1421,22 @@ impl Engine {
                                 .map(|dir| fallback::at(&primary, &dir));
                             let acc = fallback.as_ref().unwrap_or(&primary);
                             let tried = probes.lock().ok().and_then(|g| g.get(&key).and_then(|p| p.tried_at));
-                            // 직전 확인 1분 안의 바로 확인은 정기 확인으로 (Claude)
-                            let force = force && claude_gap_passed(&acc.provider, tried, time::now());
+                            // 직전 확인 1분 안의 바로 확인은 버리지 않고 1분이 지난 뒤로 미룸 (Claude)
+                            if force && !claude_gap_passed(&acc.provider, tried, time::now()) {
+                                let at = tried.map_or_else(time::now, |tried| tried + CLAUDE_MIN_GAP_SECS);
+                                forced.push(primary.id.clone());
+                                next_retry = next_retry.min(at);
+                                let changed = probes.lock().ok().is_some_and(|mut g| {
+                                    let p = g.entry(key.clone()).or_default();
+                                    if p.next_at == Some(at) { return false; }
+                                    p.next_at = Some(at);
+                                    true
+                                });
+                                if changed {
+                                    let _ = poke.send(Cmd::Poke);
+                                }
+                                continue;
+                            }
                             let login = logins.lock().ok().and_then(|g| g.get(&key).cloned());
                             let logged_out = login.as_ref().and_then(|status| status.logged_in) == Some(false);
                             let retry_at = usage_retry::deadline(&key).or_else(|| {
@@ -1468,11 +1498,8 @@ impl Engine {
                                     checked_through.get(&key).copied().unwrap_or(started),
                                     now,
                                 );
-                                // 리셋 직후 확인도 직전 확인 1분 뒤로 (Claude)
-                                let at = match tried {
-                                    Some(tried) if !claude_gap_passed(&acc.provider, Some(tried), at) => tried + CLAUDE_MIN_GAP_SECS,
-                                    _ => at,
-                                };
+                                // 리셋 직후 확인도 직전 확인 1분 뒤로 (Claude. 시계가 뒤로 갔으면 막지 않음)
+                                let at = reset_check_at(acc.is_claude(), at, tried, now);
                                 if at > now {
                                     next_retry = next_retry.min(at);
                                     let changed = probes.lock().ok().is_some_and(|mut g| {
@@ -1799,6 +1826,12 @@ mod tests {
         assert!(claude_gap_passed("claude", Some(now - 61.0), now));
         assert!(claude_gap_passed("codex", Some(now - 1.0), now));
         assert!(claude_gap_passed("claude", Some(now + 30.0), now), "시계가 뒤로 가면 막지 않음");
+        // 리셋 직후 확인
+        assert_eq!(reset_check_at(true, now, Some(now - 10.0), now), now + 50.0, "직전 확인 1분 뒤로");
+        assert_eq!(reset_check_at(true, now - 100.0, Some(now - 10.0), now), now + 50.0, "예정 시각이 직전 확인보다 앞이어도");
+        assert_eq!(reset_check_at(true, now, Some(now - 90.0), now), now);
+        assert_eq!(reset_check_at(false, now, Some(now - 10.0), now), now, "Claude만");
+        assert_eq!(reset_check_at(true, now, Some(now + 30.0), now), now, "시계가 뒤로 가면 막지 않음");
     }
 
     #[test]
@@ -1816,6 +1849,14 @@ mod tests {
         assert!(usage_due(Some(tried), Some(now - 11.0 * min), 10.0, now));
         // 우리 확인이 남긴 값은 쓰는 중 값이 아님
         assert!(usage_due(Some(tried), Some(tried + 2.0), 10.0, now));
+    }
+
+    #[test]
+    fn one_minute_means_exactly_sixty_seconds() {
+        let now = 1_000_000.0;
+        assert!(!usage_due(Some(now - 59.0), None, 1.0, now), "55초 등 1분보다 일찍 확인하지 않음");
+        assert!(usage_due(Some(now - 60.0), None, 1.0, now));
+        assert_eq!(next_usage_at(now, None, 5.0), now + 300.0);
     }
 
     #[test]

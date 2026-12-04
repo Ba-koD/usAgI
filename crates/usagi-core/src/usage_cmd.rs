@@ -14,9 +14,11 @@
 //!
 //! 사용량 API가 요청 제한(429)이면 API만 기다리고 다른 경로로 이어서 확인합니다:
 //! Claude Code가 저장해 둔 최근 값(요청 없음) → 공식 CLI `/usage`. 둘 다 받은 시각이 확인된 값만 씁니다.
+//! CLI도 요청 제한으로 새 값을 받지 못하면 CLI도 기다립니다 (기다리는 동안은 실행하지 않음).
 
 use crate::accounts::Account;
 use crate::bridge::{BridgeFile, BridgeWindow, ModelWindow};
+use crate::login::SavedUsage;
 use crate::logs::parse_reset;
 use crate::probe::run_cli;
 use crate::usage_retry::{self, UsageError, UsageMode};
@@ -57,15 +59,16 @@ pub(crate) fn read_usage_for_session(acc: &Account, fingerprint: Option<u64>, mo
     let key = acc.usage_key();
     usage_retry::run(&key, || {
         // 사용량 API. 요청 제한(429)이면 API만 기다리고 (기다리는 동안은 묻지 않음) 아래 경로로 이어서 확인
-        let limited = match usage_retry::run(&usage_retry::api_key(&key), || crate::claude_oauth::read(acc, fingerprint)) {
+        let api_limited = match usage_retry::run(&usage_retry::api_key(&key), || crate::claude_oauth::read(acc, fingerprint)) {
             Ok(Some(usage)) => return Ok(usage),
             Ok(None) => false,
             Err(UsageError::RateLimited(_) | UsageError::Deferred) => true,
             Err(error) => return Err(error),
         };
-        if limited {
+        if api_limited || usage_retry::cli_waiting(&key) {
             let shown = crate::bridge::read(&key).map_or(0.0, |file| file.updated_at);
             if let Some(file) = saved(acc, shown, crate::time::now()) {
+                crate::event_log::record(format_args!("saved age={:.0}s", (crate::time::now() - file.updated_at).max(0.0)));
                 return Ok(file);
             }
         }
@@ -74,7 +77,8 @@ pub(crate) fn read_usage_for_session(acc: &Account, fingerprint: Option<u64>, mo
         }
         let rejected = crate::claude_oauth::file_session_rejected(&acc.path());
         let result = if supported(&key) {
-            run(acc)
+            // CLI도 요청 제한으로 새 값을 받지 못하면 CLI만 기다림 (기다리는 동안은 실행하지 않음)
+            usage_retry::run(&usage_retry::cli_key(&key), || run(acc))
         } else {
             Err(UsageError::Failed(crate::tr!(
                 "설치된 Claude Code 버전은 사용량 조회 미지원. Claude Code 업데이트 필요",
@@ -82,7 +86,15 @@ pub(crate) fn read_usage_for_session(acc: &Account, fingerprint: Option<u64>, mo
             ).into()))
         };
         result.map_err(|error| match error {
-            UsageError::Failed(error) if limited => UsageError::Limited(crate::tr!(
+            UsageError::RateLimited(_) | UsageError::Deferred if api_limited => UsageError::Limited(crate::tr!(
+                "사용량 API와 Claude Code 모두 요청 제한",
+                "Usage API and Claude Code are both rate limited"
+            ).into()),
+            UsageError::RateLimited(_) | UsageError::Deferred => UsageError::Limited(crate::tr!(
+                "Claude Code 요청 제한으로 새 값 없음",
+                "Claude Code got no new values (rate limited)"
+            ).into()),
+            UsageError::Failed(error) if api_limited => UsageError::Limited(crate::tr!(
                 format!("사용량 API 요청 제한 · CLI 확인 실패: {error}"),
                 format!("Usage API rate limited · CLI check failed: {error}")
             )),
@@ -96,9 +108,12 @@ pub(crate) fn read_usage_for_session(acc: &Account, fingerprint: Option<u64>, mo
 }
 
 /// Claude Code가 저장해 둔 최근 사용량 (요청 없음). 지금 보이는 값(`shown`)보다 새롭고 10분 안의 값만
+/// (받은 시각이 지금보다 뒤면 시각을 믿을 수 없어 쓰지 않음)
 fn saved(acc: &Account, shown: f64, now: f64) -> Option<BridgeFile> {
-    let (at, value) = crate::login::claude_saved_usage(&acc.path())?;
-    if at <= shown || at > now + 60.0 || now - at > SAVED_MAX_AGE_SECS {
+    let SavedUsage::Found(at, value) = crate::login::claude_saved_usage(&acc.path()) else {
+        return None;
+    };
+    if at <= shown || at > now || now - at > SAVED_MAX_AGE_SECS {
         return None;
     }
     let mut file = crate::claude_oauth::parse(&value, at)?;
@@ -152,40 +167,49 @@ pub fn parse(text: &str, now: f64) -> Option<BridgeFile> {
 }
 
 /// 공식 CLI로 `/usage`를 실행해 사용량을 받습니다.
+/// 요청 제한으로 새 값을 받지 못했으면 `RateLimited` (CLI만 기다림)
 fn run(acc: &Account) -> Result<BridgeFile, UsageError> {
     let started = crate::time::now();
-    let mut file = run_text(acc)?;
+    let text = run_text(acc)?;
     // Claude Code는 사용량 서버가 요청 제한(429)이면 최대 1시간 전에 받아 둔 값을 그대로 보여 줌 (글자로는 구분 안 됨).
-    // 받은 시각이 .claude.json에 남으므로 이번 실행에서 받은 값인지 확인 (1분 안에 받은 값은 Claude Code도 다시 묻지 않음)
-    match cli_value_time(crate::login::claude_saved_usage(&acc.path()).map(|(at, _)| at), started) {
-        CliValue::At(at) => file.updated_at = at.min(file.updated_at),
-        CliValue::Stale => {
-            return Err(UsageError::Limited(crate::tr!(
-                "Claude Code도 요청 제한으로 새 값 없음",
-                "Claude Code got no new values either (rate limited)"
-            ).into()))
+    // 받은 값과 받은 시각이 설정 파일에 함께 남으므로 이번 실행에서 받은 값인지 확인하고, 값과 시각을 같은 저장본에서 씀
+    // (1분 안에 받은 값은 Claude Code도 다시 묻지 않음)
+    match cli_value(crate::login::claude_saved_usage(&acc.path()), started, crate::time::now()) {
+        CliValue::At(at, value) => {
+            let mut file = crate::claude_oauth::parse(&value, at).ok_or_else(|| {
+                UsageError::Failed(crate::tr!("Claude Code 저장 값 형식 확인 실패", "Could not read the values Claude Code saved").into())
+            })?;
+            file.source = Some(crate::routes::Route::Cli);
+            Ok(file)
         }
-        CliValue::Unknown => {}
+        CliValue::Stale => Err(UsageError::rate_limited(None)),
+        CliValue::Unchecked => Err(UsageError::Failed(crate::tr!(
+            "Claude Code가 받은 시각 확인 실패",
+            "Could not confirm when Claude Code received the values"
+        ).into())),
+        CliValue::OldVersion => Ok(text),
     }
-    Ok(file)
 }
 
 #[derive(Debug, PartialEq)]
 enum CliValue {
-    /// 이번 실행에서 받은 값 (받은 시각)
-    At(f64),
-    /// 예전에 받아 둔 값을 다시 보여 준 것
+    /// 이번 실행에서 받은 값 (받은 시각, 사용량 응답)
+    At(f64, serde_json::Value),
+    /// 예전에 받아 둔 값을 다시 보여 준 것 (요청 제한)
     Stale,
+    /// 설정 파일을 읽지 못했거나 형식이 달라 받은 시각을 알 수 없음
+    Unchecked,
     /// 받은 값을 저장하지 않는 이전 버전 (오래된 값을 대신 보여 주지도 않음)
-    Unknown,
+    OldVersion,
 }
 
-/// CLI `/usage` 값이 언제 받은 것인지: `.claude.json`에 남은 받은 시각과 실행 시작 시각으로 판단
-fn cli_value_time(saved_at: Option<f64>, started: f64) -> CliValue {
-    match saved_at {
-        Some(at) if at >= started - 65.0 => CliValue::At(at),
-        Some(_) => CliValue::Stale,
-        None => CliValue::Unknown,
+/// CLI `/usage` 값이 언제 받은 것인지: 설정 파일에 남은 받은 시각과 실행 시작 시각으로 판단
+fn cli_value(saved: SavedUsage, started: f64, now: f64) -> CliValue {
+    match saved {
+        SavedUsage::Found(at, value) if at >= started - 65.0 => CliValue::At(at.min(now), value),
+        SavedUsage::Found(..) => CliValue::Stale,
+        SavedUsage::Missing => CliValue::OldVersion,
+        SavedUsage::Unknown => CliValue::Unchecked,
     }
 }
 
@@ -249,15 +273,42 @@ mod tests {
         assert!(saved(&old, 0.0, now).is_none(), "10분 지난 값");
         let (_dir, other) = profile_with_saved_usage(now - 30.0, "acct-a", "acct-b");
         assert!(saved(&other, 0.0, now).is_none(), "다른 계정의 값");
+        assert_eq!(crate::login::claude_saved_usage(&other.path()), SavedUsage::Unknown);
+        let (_dir, ahead) = profile_with_saved_usage(now + 30.0, "acct-a", "acct-a");
+        assert!(saved(&ahead, 0.0, now).is_none(), "받은 시각이 지금보다 뒤");
+    }
+
+    #[test]
+    fn saved_usage_tells_missing_from_unreadable() {
+        let (dir, acc) = profile_with_saved_usage(1000.0, "acct-a", "acct-a");
+        let file = dir.path().join(".claude.json");
+        std::fs::write(&file, r#"{"oauthAccount":{"accountUuid":"acct-a"}}"#).unwrap();
+        assert_eq!(crate::login::claude_saved_usage(&acc.path()), SavedUsage::Missing, "값을 저장하지 않는 이전 버전");
+        std::fs::write(&file, r#"{"oauthAccount":{"accountUuid":"acct-a"},"cachedUsageUtilization":{"fetchedAtMs":"x"}}"#).unwrap();
+        assert_eq!(crate::login::claude_saved_usage(&acc.path()), SavedUsage::Unknown, "형식이 다름");
+        std::fs::write(&file, "{").unwrap();
+        assert_eq!(crate::login::claude_saved_usage(&acc.path()), SavedUsage::Unknown, "읽지 못함");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(crate::login::claude_saved_usage(&acc.path()), SavedUsage::Unknown, "파일 없음");
+        // 예전 이름(.config.json)이 있으면 Claude Code처럼 그 파일을 씀
+        std::fs::write(dir.path().join(".config.json"), r#"{"oauthAccount":{"accountUuid":"acct-a"}}"#).unwrap();
+        assert_eq!(crate::login::claude_saved_usage(&acc.path()), SavedUsage::Missing);
     }
 
     #[test]
     fn cli_values_must_be_fetched_by_this_run() {
-        let started = 1000.0;
-        assert_eq!(cli_value_time(Some(1002.0), started), CliValue::At(1002.0));
-        assert_eq!(cli_value_time(Some(950.0), started), CliValue::At(950.0), "1분 안에 받은 값은 Claude Code도 다시 묻지 않음");
-        assert_eq!(cli_value_time(Some(started - 3000.0), started), CliValue::Stale, "요청 제한이라 예전 값을 보여 준 것");
-        assert_eq!(cli_value_time(None, started), CliValue::Unknown);
+        let (started, now) = (1000.0, 1010.0);
+        let value = || serde_json::json!({"five_hour": {"utilization": 5}});
+        assert_eq!(cli_value(SavedUsage::Found(1002.0, value()), started, now), CliValue::At(1002.0, value()));
+        assert_eq!(
+            cli_value(SavedUsage::Found(950.0, value()), started, now),
+            CliValue::At(950.0, value()),
+            "1분 안에 받은 값은 Claude Code도 다시 묻지 않음"
+        );
+        assert_eq!(cli_value(SavedUsage::Found(1100.0, value()), started, now), CliValue::At(now, value()), "지금보다 뒤인 시각은 지금으로");
+        assert_eq!(cli_value(SavedUsage::Found(started - 3000.0, value()), started, now), CliValue::Stale, "요청 제한이라 예전 값을 보여 준 것");
+        assert_eq!(cli_value(SavedUsage::Missing, started, now), CliValue::OldVersion);
+        assert_eq!(cli_value(SavedUsage::Unknown, started, now), CliValue::Unchecked, "확인 못 하면 쓰지 않음");
     }
 
     #[test]
