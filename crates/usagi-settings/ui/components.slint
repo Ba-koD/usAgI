@@ -1057,7 +1057,7 @@ export component RouteCard inherits Rectangle {
 component StatusDot inherits Rectangle {
     in property <Account> entry;
     in property <color> tint;
-    width: 8px; height: 8px;
+    width: 10px; height: 10px;
     private property <bool> open: RouteTip.id == root.entry.id;
     private property <string> dbg: Debug.open;
     changed dbg => { if root.dbg == "route:" + root.entry.id { root.show(true); } }
@@ -1070,18 +1070,23 @@ component StatusDot inherits Rectangle {
         RouteTip.id = root.entry.id;
         RouteTip.pinned = pin;
     }
-    // 1.8초마다 물결 하나: 천천히 퍼지고 빨리 흐려짐. 마우스를 올렸거나 말풍선이 열려 있으면 멈춤
+    // 1.2초마다 물결 고리 하나 (2.4초 주기 둘을 반씩 어긋나게): 처음엔 빨리, 끝으로 갈수록 천천히 퍼지며(최대 36px)
+    // 테두리와 옅은 안쪽이 함께 천천히 흐려짐. 마우스를 올렸거나 말풍선이 열려 있으면 멈춤
     if !hit.has-hover && !root.open: Rectangle {
-        property <float> t: mod(animation-tick() / 1800ms, 1);
-        property <float> grow: 1 - pow(1 - self.t / 2, 3);
-        width: 8px * (1 + 2 * self.grow); height: self.width; border-radius: self.width / 2;
-        x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
-        background: root.tint; opacity: 0.6 * pow(1 - self.t, 3);
+        x: 0; y: 0; width: root.width; height: root.height;
+        for offset in [0.0, 0.5]: Rectangle {
+            property <float> t: mod(animation-tick() / 2400ms + offset, 1);
+            property <float> spread: 1 - pow(1 - self.t, 2);
+            width: root.width + 26px * self.spread; height: self.width; border-radius: self.width / 2;
+            x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
+            background: root.tint.with-alpha(0.12 * pow(1 - self.t, 2));
+            border-width: 1.5px; border-color: root.tint.with-alpha(0.85 * pow(1 - self.t, 1.3));
+        }
     }
-    Rectangle { border-radius: 4px; background: root.tint; }
+    Rectangle { border-radius: root.width / 2; background: root.tint; }
     // 점보다 넓게 받음 (카드 배치는 그대로)
     hit := TouchArea {
-        x: -6px; y: -6px; width: 20px; height: 20px; mouse-cursor: pointer;
+        x: -6px; y: -6px; width: root.width + 12px; height: root.height + 12px; mouse-cursor: pointer;
         accessible-role: button; accessible-label: @tr("조회 경로 보기");
         accessible-action-default => { root.show(true); }
         changed has-hover => {

@@ -1,11 +1,51 @@
 //! 사용량 조회 경로: 설정 창 카드의 상태 점에 마우스를 올리면 보이는 말풍선.
 //!
 //! 지금 보이는 값을 받은 경로(저장된 사용량에 함께 적어 둠)와, 공급자별로 쓸 수 있는 경로의 상태.
-//! 확인한 것만 보임: 설치 여부·로그인 파일·상태 표시줄 연결은 파일만 보고 (토큰은 읽지 않음),
-//! Antigravity 앱·agy CLI 상태는 마지막 조회에서 받은 답. 모르는 것은 "확인 전".
+//! 확인한 것만 보임: 설치 여부·로그인 파일은 파일이 있는지만 보고 (로그인 파일 내용은 읽지 않음),
+//! 상태 표시줄 연결은 설정 파일로, 사용량 API·Antigravity 앱·agy CLI 상태는 이번 실행의 마지막 조회에서 받은 답.
+//! 모르는 것은 "확인 전".
 
 use crate::accounts::Account;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+/// 사용량 API의 마지막 답 (이번 실행 동안, 실제 조회에서 기록)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ApiAnswer {
+    /// 값을 받음 (받은 시각)
+    Received(f64),
+    /// 쓸 수 있는 로그인이 없어 묻지 않음
+    NoSession,
+    /// 인증 거부 (401/403)
+    Rejected,
+}
+
+static API_ANSWERS: Mutex<Option<HashMap<String, ApiAnswer>>> = Mutex::new(None);
+
+/// 사용량 API 조회의 답을 기록 (`usage_key`별)
+pub(crate) fn note_api(usage_key: &str, answer: ApiAnswer) {
+    API_ANSWERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(usage_key.to_owned(), answer);
+}
+
+fn api_answer(usage_key: &str) -> Option<ApiAnswer> {
+    API_ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(usage_key).copied()
+}
+
+/// 사용량 API 상태: 마지막 조회의 답과 로그인 파일이 있는지만으로
+fn api_from_answer(answer: Option<ApiAnswer>, has_login_file: bool) -> RouteStatus {
+    match answer {
+        Some(ApiAnswer::Received(at)) => RouteStatus::Received(at),
+        Some(ApiAnswer::Rejected) => RouteStatus::Rejected,
+        _ if !has_login_file => RouteStatus::NoLoginFile,
+        Some(ApiAnswer::NoSession) => RouteStatus::Expired,
+        None => RouteStatus::Unchecked,
+    }
+}
 
 /// 사용량을 받은 경로 (저장된 사용량 파일에 함께 기록)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +79,6 @@ pub enum RouteStatus {
     Received(f64),
     NotLinked,
     NoRecords,
-    Ready,
     /// 로그인 파일은 있지만 지금은 쓸 수 없음 (CLI를 쓰면 갱신됨)
     Expired,
     NoLoginFile,
@@ -69,12 +108,11 @@ impl RouteStatus {
             Self::Linked => crate::tr!("연결됨", "Connected").into(),
             Self::NotLinked => crate::tr!("연결 안 됨", "Not connected").into(),
             Self::NoRecords => crate::tr!("최근 기록 없음", "No recent records").into(),
-            Self::Ready => crate::tr!("사용 가능", "Available").into(),
             Self::Expired => crate::tr!("로그인 파일 만료", "Sign-in file expired").into(),
             Self::NoLoginFile => crate::tr!("로그인 파일 없음", "No sign-in file").into(),
             Self::Rejected => crate::tr!("인증 거부", "Authentication rejected").into(),
             Self::Limited => crate::tr!("조회 제한", "Rate limited").into(),
-            Self::Standby => crate::tr!("API 제한 때 사용", "Used when the API is limited").into(),
+            Self::Standby => crate::tr!("요청 제한 때 사용", "Used when requests are limited").into(),
             Self::Installed => crate::tr!("설치됨", "Installed").into(),
             Self::NotInstalled => crate::tr!("설치 안 됨", "Not installed").into(),
             Self::NeedsUpdate => crate::tr!("업데이트 필요", "Update needed").into(),
@@ -89,7 +127,7 @@ impl RouteStatus {
 
     pub fn tone(self) -> Tone {
         match self {
-            Self::Linked | Self::Received(_) | Self::Ready | Self::Installed | Self::SignedIn => Tone::Good,
+            Self::Linked | Self::Received(_) | Self::Installed | Self::SignedIn => Tone::Good,
             Self::NotLinked | Self::NoRecords | Self::Expired | Self::NoLoginFile | Self::NotInstalled | Self::AppOff
             | Self::Standby | Self::Unchecked => Tone::Off,
             Self::Rejected | Self::Limited | Self::NeedsUpdate | Self::SignedOut | Self::NoAnswer | Self::Failed => Tone::Bad,
@@ -136,15 +174,19 @@ fn installed(provider: &str) -> RouteStatus {
     if crate::login::cli_installed(provider) { RouteStatus::Installed } else { RouteStatus::NotInstalled }
 }
 
-/// 사용량 API 상태: 요청 제한으로 기다리는 중이면 그것이 먼저
-fn api_status(acc: &Account, status: RouteStatus) -> RouteStatus {
-    if crate::usage_retry::api_waiting(&acc.usage_key()) { RouteStatus::Limited } else { status }
+/// 사용량 API 상태: 요청 제한으로 기다리는 중이면 그것이 먼저.
+/// 그 밖에는 마지막 조회의 답 (로그인 파일은 있는지만 봄)
+fn api_status(acc: &Account, login_file: &str) -> RouteStatus {
+    let key = acc.usage_key();
+    if crate::usage_retry::api_waiting(&key) {
+        return RouteStatus::Limited;
+    }
+    api_from_answer(api_answer(&key), acc.path().join(login_file).is_file())
 }
 
 /// 공급자별 경로와 상태 (조회 순서대로).
 /// `used`: 지금 값을 받은 경로와 시각, `records_at`: 사용량 기록으로 마지막에 값을 받은 시각
 pub(crate) fn check(acc: &Account, used: Option<(Route, f64)>, records_at: Option<f64>) -> Vec<RouteRow> {
-    let dir = acc.path();
     match acc.provider.as_str() {
         "claude" => {
             let linked = matches!(crate::accounts::link_state(acc), crate::accounts::Link::Linked);
@@ -153,17 +195,14 @@ pub(crate) fn check(acc: &Account, used: Option<(Route, f64)>, records_at: Optio
                 (true, Some(at)) => RouteStatus::Received(at),
                 (true, None) => RouteStatus::Linked,
             };
-            let api = if crate::claude_oauth::file_session_rejected(&dir) {
+            let api = if crate::claude_oauth::file_session_rejected(&acc.path()) {
                 RouteStatus::Rejected
-            } else if crate::claude_oauth::available(&dir) {
-                RouteStatus::Ready
-            } else if dir.join(".credentials.json").is_file() {
-                RouteStatus::Expired
             } else {
-                RouteStatus::NoLoginFile
+                api_status(acc, ".credentials.json")
             };
             let cli = match installed("claude") {
                 RouteStatus::Installed if !crate::usage_cmd::supported(&acc.usage_key()) => RouteStatus::NeedsUpdate,
+                RouteStatus::Installed if crate::usage_retry::cli_waiting(&acc.usage_key()) => RouteStatus::Limited,
                 status => status,
             };
             let saved = match used {
@@ -172,21 +211,16 @@ pub(crate) fn check(acc: &Account, used: Option<(Route, f64)>, records_at: Optio
             };
             vec![
                 row(Route::Records, records_name(), crate::tr!("Claude Code를 쓸 때 받은 사용량", "Values Claude Code passes while in use"), records),
-                api_row(api_status(acc, api)),
+                api_row(api),
                 row(Route::Saved, crate::tr!("Claude Code 저장 값", "Saved by Claude Code"), crate::tr!("Claude Code가 최근에 받아 둔 사용량", "Usage Claude Code received recently"), saved),
                 row(Route::Cli, "Claude CLI", crate::tr!("/usage 명령으로 조회", "Checked with the /usage command"), cli),
             ]
         }
         "codex" => {
             let records = records_at.map_or(RouteStatus::NoRecords, RouteStatus::Received);
-            let api = match crate::codex::file_login_status(&dir).and_then(|status| status.logged_in) {
-                Some(true) => RouteStatus::Ready,
-                Some(false) => RouteStatus::Rejected,
-                None => RouteStatus::NoLoginFile,
-            };
             vec![
                 row(Route::Records, records_name(), crate::tr!("Codex 실행 기록의 사용량", "Values from Codex session logs"), records),
-                api_row(api_status(acc, api)),
+                api_row(api_status(acc, "auth.json")),
                 row(Route::Cli, "Codex CLI", crate::tr!("app-server 명령으로 조회", "Checked with the app-server command"), installed("codex")),
             ]
         }
@@ -240,6 +274,21 @@ mod tests {
         assert_eq!(serde_json::to_string(&Route::Saved).unwrap(), "\"saved\"");
         assert_eq!(RouteStatus::Standby.tone(), Tone::Off);
         assert_eq!(RouteStatus::Limited.tone(), Tone::Bad);
+    }
+
+    #[test]
+    fn api_row_shows_the_last_answer_without_reading_login_files() {
+        assert_eq!(api_from_answer(None, true), RouteStatus::Unchecked, "조회 전");
+        assert_eq!(api_from_answer(None, false), RouteStatus::NoLoginFile);
+        assert_eq!(api_from_answer(Some(ApiAnswer::NoSession), true), RouteStatus::Expired, "파일은 있지만 쓸 수 없음");
+        assert_eq!(api_from_answer(Some(ApiAnswer::NoSession), false), RouteStatus::NoLoginFile);
+        assert_eq!(api_from_answer(Some(ApiAnswer::Rejected), true), RouteStatus::Rejected);
+        assert_eq!(api_from_answer(Some(ApiAnswer::Received(50.0)), true), RouteStatus::Received(50.0));
+        let key = "route-answer-test";
+        assert_eq!(api_answer(key), None);
+        note_api(key, ApiAnswer::Received(10.0));
+        note_api(key, ApiAnswer::Rejected);
+        assert_eq!(api_answer(key), Some(ApiAnswer::Rejected), "마지막 답");
     }
 
     #[test]

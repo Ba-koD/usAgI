@@ -55,7 +55,9 @@ pub(crate) fn get_json(
     let mut authorization = ureq::http::HeaderValue::from_str(&format!("Bearer {access_token}"))
         .map_err(|_| RequestError::Unavailable)?;
     authorization.set_sensitive(true);
-    let mut response = crate::net::call(url, |proxy| {
+    let endpoint = crate::event_log::endpoint(url);
+    let started = std::time::Instant::now();
+    let response = crate::net::call(url, |proxy| {
         let mut request = client
             .get(url)
             .config()
@@ -68,9 +70,25 @@ pub(crate) fn get_json(
             request = request.header(name, value);
         }
         request.call()
-    })
-    .map_err(|_| RequestError::Unavailable)?;
-    match response.status().as_u16() {
+    });
+    // 조회 기록: 요청 이름·상태·대기 안내·걸린 시간만 (주소·응답 내용은 남기지 않음)
+    let ms = started.elapsed().as_millis();
+    let mut response = match response {
+        Ok(response) => response,
+        Err(_) => {
+            crate::event_log::record(format_args!("http {endpoint} no-response {ms}ms"));
+            return Err(RequestError::Unavailable);
+        }
+    };
+    let status = response.status().as_u16();
+    if status == 429 {
+        let retry_after = response.headers().get("retry-after").and_then(|value| value.to_str().ok());
+        let retry_after = crate::event_log::retry_after_text(retry_after);
+        crate::event_log::record(format_args!("http {endpoint} 429 retry-after={retry_after} {ms}ms"));
+    } else {
+        crate::event_log::record(format_args!("http {endpoint} {status} {ms}ms"));
+    }
+    match status {
         200 => {}
         401 | 403 => return Err(RequestError::AuthRejected),
         429 => {

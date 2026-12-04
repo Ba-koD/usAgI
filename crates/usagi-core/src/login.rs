@@ -678,10 +678,38 @@ fn claude_settings_paths(dir: &Path) -> impl Iterator<Item = PathBuf> {
     std::iter::once(dir.join(".claude.json")).chain(parent)
 }
 
-/// Claude Code가 마지막으로 받은 사용량 (.claude.json의 `cachedUsageUtilization`): (받은 시각(초), 사용량 응답).
-/// Claude Code가 사용량 서버에서 받을 때마다 받은 시각과 함께 저장함. 지금 이 프로필에 로그인된 계정의 값일 때만.
+/// Claude Code가 이 프로필에서 쓰는 설정 파일 (Claude Code와 같은 규칙).
+/// 프로필 폴더의 `.config.json`(예전 이름)이 있으면 그것, 없으면 `.claude.json`.
+/// 기본 프로필을 CLAUDE_CONFIG_DIR 없이 쓰면 홈 폴더의 `.claude.json`
+fn claude_config_file(dir: &Path) -> Option<PathBuf> {
+    let legacy = dir.join(".config.json");
+    if legacy.is_file() {
+        return Some(legacy);
+    }
+    if std::env::var_os("CLAUDE_CONFIG_DIR").is_none() && same_dir(dir, default_claude_dir()) {
+        return crate::logs::home_dir().map(|home| home.join(".claude.json"));
+    }
+    Some(dir.join(".claude.json"))
+}
+
+/// Claude Code가 설정 파일에 남긴 최근 사용량 (`cachedUsageUtilization`)
+#[derive(Debug, PartialEq)]
+pub(crate) enum SavedUsage {
+    /// 받은 시각(초)과 사용량 응답. 지금 이 프로필에 로그인된 계정의 값
+    Found(f64, serde_json::Value),
+    /// 설정 파일은 읽었지만 저장 값이 없음 (값을 저장하지 않는 이전 버전)
+    Missing,
+    /// 읽지 못했거나 형식이 다르거나 다른 계정의 값: 받은 시각을 알 수 없음
+    Unknown,
+}
+
+/// 설정 파일은 크기 제한 안에서만 읽음 (넘으면 읽지 못한 것으로)
+const CLAUDE_CONFIG_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Claude Code가 마지막으로 받은 사용량. Claude Code가 사용량 서버에서 받을 때마다 받은 시각과 함께 저장함.
 /// 로그인 정보는 읽지 않음 (계정 ID만 비교)
-pub(crate) fn claude_saved_usage(dir: &Path) -> Option<(f64, serde_json::Value)> {
+pub(crate) fn claude_saved_usage(dir: &Path) -> SavedUsage {
+    use std::io::Read as _;
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct OauthAccount {
@@ -698,16 +726,30 @@ pub(crate) fn claude_saved_usage(dir: &Path) -> Option<(f64, serde_json::Value)>
     #[serde(rename_all = "camelCase")]
     struct Settings {
         oauth_account: Option<OauthAccount>,
-        cached_usage_utilization: Option<Saved>,
+        cached_usage_utilization: Option<serde_json::Value>,
     }
-    claude_settings_paths(dir).find_map(|path| {
-        let file = std::fs::File::open(path).ok()?;
-        let settings: Settings = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
-        let account = settings.oauth_account?.account_uuid.filter(|id| !id.trim().is_empty())?;
-        let saved = settings.cached_usage_utilization?;
-        (saved.account_uuid.as_deref() == Some(account.as_str()) && saved.fetched_at_ms.is_finite() && saved.fetched_at_ms > 0.0)
-            .then(|| (saved.fetched_at_ms / 1000.0, saved.utilization))
-    })
+    let Some(file) = claude_config_file(dir).and_then(|path| std::fs::File::open(path).ok()) else {
+        return SavedUsage::Unknown;
+    };
+    let reader = std::io::BufReader::new(file.take(CLAUDE_CONFIG_MAX_BYTES));
+    let Ok(settings) = serde_json::from_reader::<_, Settings>(reader) else {
+        return SavedUsage::Unknown;
+    };
+    let Some(saved) = settings.cached_usage_utilization else {
+        return SavedUsage::Missing;
+    };
+    let Ok(saved) = serde_json::from_value::<Saved>(saved) else {
+        return SavedUsage::Unknown;
+    };
+    let account = settings.oauth_account.and_then(|account| account.account_uuid).filter(|id| !id.trim().is_empty());
+    match account {
+        Some(account) if saved.account_uuid.as_deref() == Some(account.as_str())
+            && saved.fetched_at_ms.is_finite() && saved.fetched_at_ms > 0.0 =>
+        {
+            SavedUsage::Found(saved.fetched_at_ms / 1000.0, saved.utilization)
+        }
+        _ => SavedUsage::Unknown,
+    }
 }
 
 fn claude_profiles(dir: &Path) -> impl Iterator<Item = ClaudeProfile> {

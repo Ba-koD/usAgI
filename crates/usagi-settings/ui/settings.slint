@@ -501,12 +501,14 @@ export component SettingsView inherits Window {
             clicked => { RouteTip.id = ""; RouteTip.pinned = false; }
             scroll-event(event) => { RouteTip.id = ""; RouteTip.pinned = false; reject }
         }
-        RouteCard {
+        card := RouteCard {
             entry: RouteTip.entry;
             x: max(8px, min(RouteTip.x - 14px, root.width - self.width - 8px));
             // 아래 자리가 모자라면 점 위로
-            y: RouteTip.y + 18px + self.height <= root.height - 8px ? RouteTip.y + 18px : max(8px, RouteTip.y - self.height - 10px);
+            y: RouteTip.y + 20px + self.height <= root.height - 8px ? RouteTip.y + 20px : max(8px, RouteTip.y - self.height - 10px);
         }
+        // 고정된 말풍선 안을 눌러도 닫히지 않음 (안쪽 클릭은 여기서 받음)
+        if RouteTip.pinned: TouchArea { x: card.x; y: card.y; width: card.width; height: card.height; }
     }
     if Actions.confirm-cmd != "": Backdrop {
         background: #0007;

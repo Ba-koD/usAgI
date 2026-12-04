@@ -311,7 +311,18 @@ pub(crate) fn read(acc: &Account, approved_fingerprint: Option<u64>) -> Result<O
     if approved_fingerprint.is_some() && session.as_ref().map(Session::fingerprint) != approved_fingerprint {
         return Err(UsageError::ProfileChanged);
     }
-    let mut usage = read_with(&CLIENT, USAGE_URL, &dir, session.as_ref())?;
+    let result = read_with(&CLIENT, USAGE_URL, &dir, session.as_ref());
+    // 경로 말풍선의 사용량 API 상태 (실제 조회의 답)
+    let answer = match &result {
+        Ok(Some(usage)) => Some(crate::routes::ApiAnswer::Received(usage.updated_at)),
+        Ok(None) if session.is_none() => Some(crate::routes::ApiAnswer::NoSession),
+        Ok(None) => Some(crate::routes::ApiAnswer::Rejected),
+        Err(_) => None,
+    };
+    if let Some(answer) = answer {
+        crate::routes::note_api(&acc.usage_key(), answer);
+    }
+    let mut usage = result?;
     // 사용량을 받은 로그인으로만 사용 크레딧 확인. 실패해도 사용량에는 영향 없음
     if let (Some(usage), Some(session)) = (usage.as_mut(), session.as_ref()) {
         // .claude.json은 클 수 있어 사용 크레딧을 조회할 때만 읽음
