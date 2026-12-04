@@ -1072,15 +1072,30 @@ component StatusDot inherits Rectangle {
     }
     // 1.2초마다 물결 고리 하나 (2.4초 주기 둘을 반씩 어긋나게): 처음엔 빨리, 끝으로 갈수록 천천히 퍼지며(최대 36px)
     // 테두리와 옅은 안쪽이 함께 천천히 흐려짐. 마우스를 올렸거나 말풍선이 열려 있으면 멈춤
+    // 소프트웨어 렌더러는 사각형 위치·크기·테두리를 정수 픽셀로 맞춰 고리가 1픽셀씩 끊겨 커지므로,
+    // 크기가 고정된 칸에 방사형 그라디언트로 그림 (그라디언트는 픽셀마다 실수 거리로 계산)
     if !hit.has-hover && !root.open: Rectangle {
         x: 0; y: 0; width: root.width; height: root.height;
         for offset in [0.0, 0.5]: Rectangle {
             property <float> t: mod(animation-tick() / 2400ms + offset, 1);
             property <float> spread: 1 - pow(1 - self.t, 2);
-            width: root.width + 26px * self.spread; height: self.width; border-radius: self.width / 2;
+            // 고리 바깥 반지름 (5px에서 18px까지)
+            property <length> r: root.width / 2 + 13px * self.spread;
+            property <color> line: root.tint.with-alpha(0.85 * pow(1 - self.t, 1.3));
+            property <color> fill: root.tint.with-alpha(0.12 * pow(1 - self.t, 2));
+            property <color> blank: root.tint.with-alpha(0);
+            // 그라디언트 중심 (렌더러가 픽셀 모서리에서 거리를 재므로 물리 픽셀 반 칸 당김)
+            property <length> c: 19px - 0.5phx;
+            // 그라디언트 위치(반지름 19px 기준 비율): 안쪽 끝, 테두리 시작, 테두리 끝, 바깥 끝
+            property <float> p1: (self.r - 2px) / 19px;
+            property <float> p2: (self.r - 1px) / 19px;
+            property <float> p3: (self.r - 0.5px) / 19px;
+            property <float> p4: (self.r + 0.5px) / 19px;
+            width: 38px; height: 38px;
             x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
-            background: root.tint.with-alpha(0.12 * pow(1 - self.t, 2));
-            border-width: 1.5px; border-color: root.tint.with-alpha(0.85 * pow(1 - self.t, 1.3));
+            // 테두리 1.5px, 안팎 경계는 1px에 걸쳐 흐림
+            background: @radial-gradient(circle 19px at self.c self.c,
+                self.fill 0, self.fill self.p1, self.line self.p2, self.line self.p3, self.blank self.p4, self.blank 1);
         }
     }
     Rectangle { border-radius: root.width / 2; background: root.tint; }
