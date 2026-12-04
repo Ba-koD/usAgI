@@ -739,10 +739,10 @@ impl Controller {
         let one_of = |v: &Value, allowed: &[&str]| v.as_str().filter(|s| allowed.contains(s)).map(|s| json!(s));
         match key {
             "autostart" => return vec![Effect::SetAutostart(value.as_bool().unwrap_or(false)), Effect::Push],
+            // 분 단위 정수 1~60 (설정 창: 1·3·5·10·15분 또는 직접 입력). 숫자가 아니면 무시
             "refresh" => {
-                let m = value.as_f64().unwrap_or(5.0);
-                let m = [1.0, 3.0, 5.0, 10.0, 15.0].into_iter().min_by(|a, b| (a - m).abs().total_cmp(&(b - m).abs())).unwrap_or(5.0);
-                st.set_pref("refresh_minutes", json!(m));
+                let Some(m) = value.as_f64().filter(|m| m.is_finite()) else { return vec![Effect::Push] };
+                st.set_pref("refresh_minutes", json!(m.round().clamp(1.0, 60.0)));
             }
             "poll" => {
                 st.set_pref("poll", json!(value.as_f64().unwrap_or(3.0).clamp(1.0, 60.0)));
@@ -1834,8 +1834,14 @@ mod tests {
         assert!(c.time_mode());
         ipc(&mut c, json!({"cmd": "pref", "key": "mode", "value": "bogus"}));
         assert!(c.time_mode(), "잘못된 값은 무시");
-        ipc(&mut c, json!({"cmd": "pref", "key": "refresh", "value": 6}));
-        assert_eq!(c.state().pref_f64("refresh_minutes"), Some(5.0));
+        ipc(&mut c, json!({"cmd": "pref", "key": "refresh", "value": 2}));
+        assert_eq!(c.state().pref_f64("refresh_minutes"), Some(2.0), "직접 입력한 분은 그대로");
+        ipc(&mut c, json!({"cmd": "pref", "key": "refresh", "value": 7.4}));
+        assert_eq!(c.state().pref_f64("refresh_minutes"), Some(7.0), "분 단위 정수");
+        ipc(&mut c, json!({"cmd": "pref", "key": "refresh", "value": 90}));
+        assert_eq!(c.state().pref_f64("refresh_minutes"), Some(60.0), "입력 칸 범위 1~60");
+        ipc(&mut c, json!({"cmd": "pref", "key": "refresh", "value": "x"}));
+        assert_eq!(c.state().pref_f64("refresh_minutes"), Some(60.0), "숫자가 아니면 무시");
         let fx = ipc(&mut c, json!({"cmd": "pref", "key": "side", "value": "left"}));
         assert!(fx.contains(&Effect::PlatformPref("side".into())));
         assert_eq!(c.state().pref_str("side", "right"), "left");

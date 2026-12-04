@@ -7,8 +7,6 @@ use usagi_core::alert_rules::{Comparison, Logic, Metric, Rule};
 pub const METRICS: [Metric; 3] = [Metric::Time, Metric::Left, Metric::Used];
 pub const COMPARISONS: [Comparison; 5] = [Comparison::Lt, Comparison::Le, Comparison::Eq, Comparison::Gt, Comparison::Ge];
 
-pub const INTERVALS: [u32; 5] = [1, 3, 5, 10, 15];
-
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
@@ -408,10 +406,7 @@ pub fn apply(view: &SettingsView, state: &Value) {
         }
         .into(),
         basis: text(prefs, "basis").into(),
-        refresh: INTERVALS
-            .iter()
-            .position(|&m| Some(m as f64) == prefs["refresh"].as_f64())
-            .unwrap_or(2) as i32,
+        refresh: prefs["refresh"].as_f64().filter(|m| m.is_finite()).map_or(5, |m| m.round() as i32),
         notify: flag(prefs, "notify"),
         nap: flag(prefs, "napNotify"),
         login: prefs["loginNotify"].as_bool().unwrap_or(true),
