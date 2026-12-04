@@ -2,6 +2,7 @@
 //!
 //! 개인정보는 남기지 않음: 이메일·이름·조직 ID·토큰·파일 경로·주소(URL)·서버 응답 내용·CLI 출력·오류 문구 없이
 //! 시각, 계정 번호(`claude-1` 등), 조회 경로 이름, HTTP 상태, 대기 시간, 걸린 시간만.
+//! 앱 패닉은 위치(크레이트 안 파일·줄)와 경로·주소·이메일·긴 낱말을 가린 문구 한 줄 ([`record_panic`]).
 //! 512KB를 넘으면 `usagi.log.1`로 옮기고 새로 씀 (두 파일까지만 보관)
 
 use std::cell::RefCell;
@@ -89,6 +90,64 @@ pub(crate) fn endpoint(url: &str) -> &'static str {
     }
 }
 
+/// 패닉 기록 (앱의 패닉 처리기에서 부름). 위치는 크레이트 안 파일·줄만, 문구는 경로·주소·이메일·긴 낱말을 가린 한 줄
+pub fn record_panic(info: &std::panic::PanicHookInfo<'_>) {
+    if cfg!(test) {
+        return;
+    }
+    let at = info.location().map_or_else(|| "?".to_owned(), |l| format!("{}:{}", short_location(l.file()), l.line()));
+    let payload = info.payload();
+    let message = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("");
+    let account = ACCOUNT.try_with(|current| current.try_borrow().ok().and_then(|a| a.clone())).ok().flatten();
+    let line = line(&jiff::Zoned::now(), account.as_deref(), format_args!("panic {at} {}", masked_message(message)));
+    // 기록하던 중의 패닉이어도 멈추지 않게 잠금을 기다리지 않음
+    let _guard = WRITE.try_lock().ok();
+    append(&crate::config::config_dir(), &line);
+}
+
+/// 패닉 위치를 짧게: 작업 공간 파일은 상대 경로 그대로, 절대 경로(의존 크레이트·표준 라이브러리)는
+/// 크레이트 폴더(`이름-버전`)부터, 없으면 파일 이름만. 빌드한 컴퓨터의 사용자 폴더 등은 남기지 않음
+fn short_location(file: &str) -> String {
+    let parts: Vec<&str> = file.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+    let absolute = file.starts_with(['/', '\\']) || file.as_bytes().get(1) == Some(&b':');
+    let start = if absolute { parts.iter().rposition(|part| crate_dir(part)).unwrap_or(parts.len().saturating_sub(1)) } else { 0 };
+    parts[start..].join("/")
+}
+
+/// `ureq-3.2.1` 같은 크레이트 폴더 이름
+fn crate_dir(part: &str) -> bool {
+    part.rsplit_once('-').is_some_and(|(name, version)| {
+        !name.is_empty()
+            && version.split('.').count() == 3
+            && version.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// 패닉 문구를 한 줄로: 주소·이메일·경로·긴 낱말(토큰일 수 있음)은 가리고 200자까지
+fn masked_message(message: &str) -> String {
+    let words: Vec<&str> = message
+        .split_whitespace()
+        .map(|word| {
+            if word.contains("://") {
+                "<url>"
+            } else if word.contains('@') {
+                "<email>"
+            } else if word.contains(['/', '\\']) {
+                "<path>"
+            } else if word.chars().count() > 40 {
+                "<long>"
+            } else {
+                word
+            }
+        })
+        .collect();
+    let text = words.join(" ");
+    match text.char_indices().nth(200) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text,
+    }
+}
+
 /// 서버가 준 Retry-After 값: 숫자(초)만 그대로, 그 밖은 "date" (임의 글자를 남기지 않음)
 pub(crate) fn retry_after_text(value: Option<&str>) -> String {
     match value.map(str::trim) {
@@ -141,6 +200,30 @@ mod tests {
         assert_eq!(current(), None);
         let _api = AccountScope::enter("codex-2:api");
         assert_eq!(current().as_deref(), Some("codex-2"));
+    }
+
+    #[test]
+    fn panic_locations_drop_build_machine_folders() {
+        assert_eq!(
+            short_location(r"C:\Users\someone\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\ureq-3.2.1\src\unversioned\transport\mod.rs"),
+            "ureq-3.2.1/src/unversioned/transport/mod.rs"
+        );
+        assert_eq!(short_location("/Users/someone/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/jiff-0.2.16/src/zoned.rs"), "jiff-0.2.16/src/zoned.rs");
+        assert_eq!(short_location(r"crates\usagi-core\src\engine.rs"), "crates/usagi-core/src/engine.rs", "작업 공간 파일은 상대 경로 그대로");
+        assert_eq!(short_location("/rustc/0ef1bc386/library/core/src/option.rs"), "option.rs", "크레이트 폴더가 없으면 파일 이름만");
+        assert_eq!(short_location(r"C:\Users\someone\Desktop\main.rs"), "main.rs");
+    }
+
+    #[test]
+    fn panic_messages_hide_paths_addresses_and_emails() {
+        assert_eq!(
+            masked_message("called `Result::unwrap()` on an Err value: \"C:\\\\Users\\\\Jane Doe\\\\x.json\" for me@example.com at https://api.example.com/v1"),
+            "called `Result::unwrap()` on an Err value: <path> <path> for <email> at <url>"
+        );
+        assert_eq!(masked_message("uri scheme is https,\nprovider is NativeTls"), "uri scheme is https, provider is NativeTls", "한 줄로");
+        assert_eq!(masked_message(&format!("token {}", "a".repeat(41))), "token <long>");
+        let long = masked_message(&"가 ".repeat(150));
+        assert!(long.ends_with('…') && long.chars().count() == 201);
     }
 
     #[test]

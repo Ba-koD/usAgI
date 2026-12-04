@@ -326,9 +326,13 @@ pub(crate) fn read(acc: &Account, approved_fingerprint: Option<u64>) -> Result<O
     // 사용량을 받은 로그인으로만 사용 크레딧 확인. 실패해도 사용량에는 영향 없음
     if let (Some(usage), Some(session)) = (usage.as_mut(), session.as_ref()) {
         // .claude.json은 클 수 있어 사용 크레딧을 조회할 때만 읽음
-        if let Some(prepaid) = prepaid(&CLIENT, API_BASE, &dir, || crate::login::claude_org_uuid(&dir), session, crate::time::now()) {
+        // 직전 조회 시각은 저장된 기록에서도 확인 (다시 시작해도 1시간 안에는 다시 묻지 않음)
+        let saved_at = crate::bridge::read(&acc.usage_key()).and_then(|file| file.coupons_at);
+        let now = crate::time::now();
+        if let Some(prepaid) = prepaid(&CLIENT, API_BASE, &dir, || crate::login::claude_org_uuid(&dir), session, saved_at, now) {
             usage.coupons = Some(prepaid.coupons);
             usage.balance = prepaid.balance;
+            usage.coupons_at = Some(now);
         }
     }
     Ok(usage)
@@ -345,18 +349,25 @@ fn valid_org(org: &str) -> bool {
     org.len() == 36 && org.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
 }
 
-/// 사용 크레딧 조회 시점이면 조회. 건너뛰었거나 실패하면 None (저장된 값을 이어 씀)
+/// 사용 크레딧 조회 시점이면 조회. 건너뛰었거나 실패하면 None (저장된 값을 이어 씀).
+/// `saved_at`: 저장된 기록의 직전 조회 시각 (이번 실행에서 아직 조회하지 않았을 때 씀)
 fn prepaid(
     client: &ureq::Agent,
     base: &str,
     dir: &Path,
     org: impl FnOnce() -> Option<String>,
     session: &Session,
+    saved_at: Option<f64>,
     now: f64,
 ) -> Option<Prepaid> {
     {
         let fingerprint = session.fingerprint();
         let mut checks = COUPON_CHECKS.lock().unwrap_or_else(|e| e.into_inner());
+        if !checks.contains_key(dir) {
+            if let Some(at) = saved_at.filter(|at| (0.0..COUPON_INTERVAL_SECS).contains(&(now - at))) {
+                checks.insert(dir.to_owned(), (fingerprint, at));
+            }
+        }
         if checks
             .get(dir)
             .is_some_and(|&(seen, at)| seen == fingerprint && now - at < COUPON_INTERVAL_SECS)
@@ -647,7 +658,7 @@ mod tests {
         let session = test_session("sk-ant-oat01-fixture");
         let dir = tempfile::tempdir().unwrap();
         let now = crate::time::parse_iso("2026-11-25T00:00:00Z").unwrap();
-        let found = prepaid(&client, &base, dir.path(), || Some(ORG.into()), &session, now).unwrap();
+        let found = prepaid(&client, &base, dir.path(), || Some(ORG.into()), &session, None, now).unwrap();
         server.join().unwrap();
         // 만료·0원·잘못된 통화·만료일 없음은 빼고, 만료가 빠른 순
         let list = found.coupons;
@@ -658,12 +669,16 @@ mod tests {
         // 같은 응답의 잔액(최소 단위)과 자동 충전
         assert_eq!(found.balance, Some(Balance { amount: 70.5, currency: "USD".into(), auto_reload: Some(true) }));
         // 한 시간 안에는 다시 조회하지 않고 .claude.json도 읽지 않음 (서버는 이미 닫힘)
-        let skipped = prepaid(&client, &base, dir.path(), || panic!("조직 ID를 읽음"), &session, now + 1800.0);
+        let skipped = prepaid(&client, &base, dir.path(), || panic!("조직 ID를 읽음"), &session, None, now + 1800.0);
+        assert!(skipped.is_none());
+        // 다시 시작한 뒤에도 저장된 직전 조회가 한 시간 안이면 조회하지 않음 (서버는 이미 닫힘)
+        let restarted = tempfile::tempdir().unwrap();
+        let skipped = prepaid(&client, &base, restarted.path(), || panic!("조직 ID를 읽음"), &session, Some(now - 1800.0), now);
         assert!(skipped.is_none());
         // 조직 ID가 UUID 모양이 아니거나 없으면 요청하지 않음
         for org in [Some("../usage"), None] {
             let other = tempfile::tempdir().unwrap();
-            assert!(prepaid(&client, &base, other.path(), || org.map(str::to_owned), &session, now).is_none());
+            assert!(prepaid(&client, &base, other.path(), || org.map(str::to_owned), &session, None, now).is_none());
         }
     }
 

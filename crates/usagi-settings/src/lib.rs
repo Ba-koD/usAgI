@@ -35,11 +35,8 @@ fn wire_actions(view: &SettingsView) {
     actions.on_pref(move |key, value| {
         let key = key.as_str();
         let value = match key {
-            "refresh" => value
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| view_state::INTERVALS.get(i))
-                .map(|m| json!(m)),
+            // 갱신 주기(분): 미리 정한 값이나 직접 입력한 값
+            "refresh" => value.parse::<f64>().ok().filter(|m| m.is_finite()).map(|m| json!(m)),
             "monitor" => weak
                 .upgrade()
                 .and_then(|v| v.get_monitor_ids().row_data(value.parse().ok()?))

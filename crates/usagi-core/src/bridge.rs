@@ -59,6 +59,9 @@ pub struct BridgeFile {
     /// Claude 사용 크레딧 잔액·자동 충전. 쿠폰과 같은 조회에서 옴 (쿠폰을 확인하지 않은 기록은 예전 값을 이어 씀)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance: Option<Balance>,
+    /// 쿠폰·잔액을 조회한 시각. 다시 시작해도 1시간 안에는 다시 묻지 않음 (쿠폰을 확인하지 않은 기록은 예전 값을 이어 씀)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coupons_at: Option<f64>,
     /// Claude 리필권 (한도 초기화권, Claude Code `/limit-reset`). None은 이번 기록에 없음 (예전 값을 이어 씀)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refills: Option<crate::codex::Refills>,
@@ -293,6 +296,7 @@ pub fn save(account_id: &str, mut file: BridgeFile) -> std::io::Result<()> {
         file.coupons = old.as_ref().and_then(|o| o.coupons.clone()).map(|list| list.into_iter().filter(|c| c.expires_at > now).collect());
         // 잔액도 같은 조회에서만 옴
         file.balance = old.as_ref().and_then(|o| o.balance.clone());
+        file.coupons_at = old.as_ref().and_then(|o| o.coupons_at);
     }
     // 리필권은 HTTPS 사용량 조회에만 옴 → 다른 기록은 만료 전까지 예전 값을 이어 씀
     if file.refills.is_none() {

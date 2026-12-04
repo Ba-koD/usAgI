@@ -477,10 +477,25 @@ msgctxt "SettingsView"
 msgid "15분"
 msgstr "15 min"
 
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "직접 입력"
+msgstr "Custom"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "간격"
+msgstr "Interval"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "1분부터 60분까지 분 단위"
+msgstr "Whole minutes from 1 to 60"
+
 #: ui/settings.slint:318
 msgctxt "SettingsView"
-msgid "1분·3분은 요청이 잦아 요청 제한에 걸릴 수 있음"
-msgstr "Checking every 1 or 3 minutes may hit request limits"
+msgid "3분 이하는 요청이 잦아 요청 제한에 걸릴 수 있음"
+msgstr "Checking every 3 minutes or less may hit request limits"
 
 #: ui/settings.slint:322
 msgctxt "SettingsView"
@@ -1256,3 +1271,13 @@ msgstr "In use"
 msgctxt "StatusDot"
 msgid "조회 경로 보기"
 msgstr "Show usage routes"
+
+#: ui/components.slint
+msgctxt "IntervalInput"
+msgid "갱신 주기 (분)"
+msgstr "Refresh interval (minutes)"
+
+#: ui/components.slint
+msgctxt "IntervalInput"
+msgid "분"
+msgstr "min"

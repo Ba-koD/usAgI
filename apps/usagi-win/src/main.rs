@@ -20,9 +20,8 @@ mod updater;
 mod widget;
 mod win;
 
-use std::io::Write;
 use std::process::Command;
-use usagi_core::{bridge, config, engine, texts};
+use usagi_core::{bridge, engine, texts};
 
 fn main() {
     // 가장 먼저: 실행 중에 읽는 DLL은 System32에서만 찾음. 이 exe의 폴더(내려받기 등)와 작업 폴더는 찾지 않음.
@@ -151,14 +150,9 @@ fn git_bash(system: &std::path::Path) -> Option<std::path::PathBuf> {
     fixed.chain(in_path).find(|p| p.is_absolute() && p.is_file())
 }
 
+/// 패닉은 조회 기록(usagi.log)에 위치와 가린 문구만 (빌드한 컴퓨터의 경로·이메일 등은 남기지 않음)
 fn install_panic_log() {
-    std::panic::set_hook(Box::new(|info| {
-        let dir = config::config_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("usagi.log")) {
-            let _ = writeln!(f, "[{}] panic: {info}", usagi_core::time::now() as i64);
-        }
-    }));
+    std::panic::set_hook(Box::new(usagi_core::event_log::record_panic));
 }
 
 /// 디자인 확인용: 예시 값으로 그린 위젯 미리 보기 자료(JSON) 출력. 인자: nobars · time · light · spent · bar=<px>

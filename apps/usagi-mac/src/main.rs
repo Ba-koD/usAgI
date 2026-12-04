@@ -38,7 +38,8 @@ fn main() {
             #[cfg(debug_assertions)]
             Some("--menubar-preview") => app::write_menubar_preview(&args[2..]),
             _ => {
-                std::panic::set_hook(Box::new(|info| app::log(&format!("panic: {info}"))));
+                // 패닉은 조회 기록(usagi.log)에 위치와 가린 문구만 (빌드한 컴퓨터의 경로·이메일 등은 남기지 않음)
+                std::panic::set_hook(Box::new(usagi_core::event_log::record_panic));
                 app::run();
             }
         }

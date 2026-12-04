@@ -447,6 +447,17 @@ export component LeadTime inherits HorizontalLayout {
     }
 }
 
+// 갱신 주기 직접 입력: 1~60분
+export component IntervalInput inherits HorizontalLayout {
+    in property <int> minutes;
+    callback edited(int);
+    spacing: 6px;
+    changed minutes => { step.value = root.minutes; }
+    step := Stepper { minimum: 1; maximum: 60; value: root.minutes; field-width: 46px; label: @tr("갱신 주기 (분)");
+        committed(v) => { if v != root.minutes { root.edited(v); } } }
+    CenterItem { Text { text: @tr("분"); color: Theme.sub; font-size: Theme.size-small; } }
+}
+
 // 작은 표시 (요금제는 강조색, 크레딧·리필권은 차분한 색)
 export component Chip inherits Rectangle {
     in property <string> text;

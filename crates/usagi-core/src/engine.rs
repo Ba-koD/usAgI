@@ -28,7 +28,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// 기본 갱신 주기(분). 설정: 1 / 3 / 5 / 10 / 15
+/// 기본 갱신 주기(분). 설정: 1 / 3 / 5 / 10 / 15 또는 직접 입력(1~60)
 pub const DEFAULT_REFRESH_MIN: f64 = 5.0;
 /// Claude: 바로 확인(새로고침 등)·리셋 직후 확인도 직전 확인에서 이만큼(초) 지난 뒤에만.
 /// Claude Code도 1분 안에 받은 사용량은 다시 묻지 않음
@@ -37,6 +37,15 @@ const CLAUDE_MIN_GAP_SECS: f64 = 60.0;
 /// Claude 확인을 지금 해도 되는지 (직전 확인에서 1분이 지났는지)
 fn claude_gap_passed(provider: &str, tried: Option<f64>, now: f64) -> bool {
     provider != "claude" || tried.is_none_or(|at| now - at >= CLAUDE_MIN_GAP_SECS || now < at)
+}
+
+/// 다시 시작한 뒤 첫 확인: Claude는 저장해 둔 값을 받은 시각을 직전 확인으로 봄.
+/// 갱신 주기 안에 다시 시작해도 바로 묻지 않음 (사용량 서버의 요청 제한). 그사이 리셋이 지난 창이 있으면 바로 확인
+fn saved_check_at(file: &BridgeFile, now: f64) -> Option<f64> {
+    let mut windows = [file.five_hour.as_ref(), file.seven_day.as_ref()].into_iter().flatten()
+        .chain(file.models.iter().map(|m| &m.window));
+    let reset_passed = windows.any(|w| w.resets_at.is_some_and(|r| r <= now));
+    (file.updated_at <= now && !reset_passed).then_some(file.updated_at)
 }
 
 /// 리셋 직후 확인 시각: Claude는 직전 확인에서 1분 뒤보다 이르지 않게.
@@ -263,6 +272,7 @@ fn failure_backoff(failures: u32, interval_min: f64) -> f64 {
 }
 
 /// 마지막 확인이 실패했고 그 뒤로 새 값이 없는 계정: 그래프를 모두 "–"로, 값이 하나도 없으면 빈 카드를 만들어 이유를 표시.
+/// 조회 제한만은 받아 둔 정확한 값을 그대로 두고 안내(예: "조회 제한 · 3분 전 기준")만 붙임.
 /// 로그아웃된 계정은 "로그인 필요"가 먼저: 값이 하나도 없어도 빈 카드를 만들어 "로그인 필요"를 보이게 함
 pub fn mark_trouble(snap: &mut Snapshot, accounts: &[Account]) {
     let empty = |acc: &Account, trouble: Option<Trouble>| {
@@ -298,6 +308,13 @@ pub fn mark_trouble(snap: &mut Snapshot, accounts: &[Account]) {
         let Some((failed_at, trouble)) = snap.probes.get(&acc.id).and_then(|p| Some((p.failed_at?, p.trouble?))) else { continue };
         match snap.providers.iter_mut().find(|p| p.account_id == acc.id) {
             Some(view) if view.updated_at.is_none_or(|at| at < failed_at) => {
+                // 조회 제한: 모든 경로가 막혀 새 값이 없어도, 받아 둔 정확한 값은 받은 시점과 함께 그대로 보임
+                // (리셋이 지난 그래프는 각 보기에서 이미 "–"). 값이 하나도 없으면 아래처럼 이유만
+                if trouble == Trouble::RateLimited && view.meters.iter().any(|m| m.exact) {
+                    let age = view.note.take();
+                    view.note = Some(age.map_or_else(|| trouble.text().to_owned(), |age| format!("{} · {age}", trouble.text())));
+                    continue;
+                }
                 view.trouble = Some(trouble);
                 for m in &mut view.meters {
                     m.exact = false;
@@ -1420,7 +1437,9 @@ impl Engine {
                                 .filter(|dir| accounts::fallback_profile_available(dir))
                                 .map(|dir| fallback::at(&primary, &dir));
                             let acc = fallback.as_ref().unwrap_or(&primary);
-                            let tried = probes.lock().ok().and_then(|g| g.get(&key).and_then(|p| p.tried_at));
+                            let tried = probes.lock().ok().and_then(|g| g.get(&key).and_then(|p| p.tried_at))
+                                .or_else(|| acc.is_claude().then(|| bridge::read(&key)).flatten()
+                                    .and_then(|file| saved_check_at(&file, time::now())));
                             // 직전 확인 1분 안의 바로 확인은 버리지 않고 1분이 지난 뒤로 미룸 (Claude)
                             if force && !claude_gap_passed(&acc.provider, tried, time::now()) {
                                 let at = tried.map_or_else(time::now, |tried| tried + CLAUDE_MIN_GAP_SECS);
@@ -1798,6 +1817,20 @@ mod tests {
     use super::*;
     use crate::bridge::BridgeWindow;
     use crate::tracker::Mood;
+
+    #[test]
+    fn restarts_count_the_claude_interval_from_the_saved_values() {
+        let now = 10_000.0;
+        let w = |reset: f64| Some(BridgeWindow { used_percentage: 10.0, resets_at: Some(reset) });
+        let file = BridgeFile { updated_at: now - 30.0, five_hour: w(now + 600.0), seven_day: w(now + 9000.0), ..Default::default() };
+        assert_eq!(saved_check_at(&file, now), Some(now - 30.0), "주기 안에 다시 시작하면 받은 시각부터 셈");
+        assert!(!usage_due(saved_check_at(&file, now), None, 1.0, now), "1분 주기: 30초 뒤에 다시 시작해도 바로 묻지 않음");
+        assert!(usage_due(saved_check_at(&file, now + 30.0), None, 1.0, now + 30.0));
+        let reset = BridgeFile { five_hour: w(now - 5.0), ..file.clone() };
+        assert_eq!(saved_check_at(&reset, now), None, "그사이 리셋이 지났으면 바로 확인");
+        let ahead = BridgeFile { updated_at: now + 60.0, ..file };
+        assert_eq!(saved_check_at(&ahead, now), None, "시계가 뒤로 갔으면 바로 확인");
+    }
 
     #[test]
     fn probe_scheduling_respects_closed_window() {
@@ -2224,7 +2257,7 @@ mod tests {
         let acc = |id: &str, provider: &str| Account { id: id.into(), provider: provider.into(), dir: ".".into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None };
         let accounts = [
             acc("claude-1", "claude"), acc("claude-2", "claude"), acc("codex-1", "codex"), acc("antigravity-1", "antigravity"), acc("claude-3", "claude"),
-            acc("antigravity-2", "antigravity"),
+            acc("antigravity-2", "antigravity"), acc("claude-4", "claude"), acc("claude-5", "claude"),
         ];
         let view = |id: &str, updated: f64| ProviderView {
             id: ProviderId::Claude,
@@ -2250,7 +2283,7 @@ mod tests {
             now,
             claude: None,
             // claude-1: 실패 전 값, claude-2: 실패 뒤 상태 줄로 들어온 새 값, claude-3: 로그아웃
-            providers: vec![view("claude-1", now - 600.0), view("claude-2", now - 10.0), view("claude-3", now - 600.0)],
+            providers: vec![view("claude-1", now - 600.0), view("claude-2", now - 10.0), view("claude-3", now - 600.0), view("claude-4", now - 600.0), view("claude-5", now - 600.0)],
             logins: HashMap::new(),
             probes: HashMap::new(),
             claude_statuses: HashMap::new(),
@@ -2261,6 +2294,11 @@ mod tests {
         snap.probes.insert("codex-1".into(), failed(Trouble::RateLimited));
         snap.probes.insert("antigravity-1".into(), failed(Trouble::Connection));
         snap.probes.insert("claude-3".into(), failed(Trouble::Connection));
+        // claude-4: 조회 제한 전에 받은 정확한 값, claude-5: 조회 제한인데 정확한 값 없음
+        snap.probes.insert("claude-4".into(), failed(Trouble::RateLimited));
+        snap.probes.insert("claude-5".into(), failed(Trouble::RateLimited));
+        snap.providers[3].note = Some("10분 전 기준".into());
+        snap.providers[4].meters[0].exact = false;
         snap.logins.insert("claude-3".into(), LoginStatus { logged_in: Some(false), ..Default::default() });
         // 값을 받기 전에 로그아웃된 계정
         snap.logins.insert("antigravity-2".into(), LoginStatus { logged_in: Some(false), ..Default::default() });
@@ -2273,12 +2311,20 @@ mod tests {
         assert_eq!(get("claude-2").trouble, None, "실패 뒤 새 값: 그대로");
         assert!(get("claude-2").meters[0].exact);
         assert_eq!(get("claude-3").trouble, None, "로그아웃은 로그인 필요가 먼저");
+        // 조회 제한: 받아 둔 정확한 값과 받은 시점은 그대로, 안내만 붙음
+        let limited = get("claude-4");
+        assert_eq!(limited.trouble, None);
+        assert!(limited.meters.iter().all(|m| m.exact), "조회 제한이어도 받아 둔 값은 그대로");
+        assert_eq!(limited.note.as_deref(), Some("조회 제한 · 10분 전 기준"));
+        assert!(limited.forecast.is_some());
+        // 조회 제한이어도 정확한 값이 없으면 이유
+        assert_eq!(get("claude-5").trouble, Some(Trouble::RateLimited));
         // 값이 하나도 없던 계정도 이유를 보일 자리 (계정 순서대로)
         assert_eq!(get("codex-1").trouble, Some(Trouble::RateLimited));
         assert!(get("codex-1").meters.is_empty());
         assert_eq!(get("antigravity-1").id, ProviderId::Antigravity);
         let order: Vec<_> = snap.providers.iter().map(|p| p.account_id.as_str()).collect();
-        assert_eq!(order, ["claude-1", "claude-2", "codex-1", "antigravity-1", "claude-3", "antigravity-2"]);
+        assert_eq!(order, ["claude-1", "claude-2", "codex-1", "antigravity-1", "claude-3", "antigravity-2", "claude-4", "claude-5"]);
         // 값이 없어도 "로그인 필요"를 보일 빈 카드
         assert!(get("antigravity-2").meters.is_empty() && get("antigravity-2").trouble.is_none());
     }
