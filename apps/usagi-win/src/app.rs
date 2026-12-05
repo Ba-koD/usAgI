@@ -854,6 +854,11 @@ pub fn run(start: Start) {
         }
         return;
     }
+    // 내려받기·임시 폴더 사본인데 설치 위치에 usAgI가 있으면 그 사본으로 넘기고 끝냄 (더 오래됐으면 먼저 이 exe로 바꿈).
+    // 설치 위치 사본이 시작 시 실행 등록을 넘겨받고 이 exe를 휴지통으로 옮긴 뒤 바로 가기를 둠
+    if start != Start::Installed && crate::install::hand_off(from_autostart) {
+        return;
+    }
     // 중복 실행은 데이터 폴더마다 판단: 설치형(%APPDATA%\usAgI)은 하나만, 따로 data 폴더를 쓰는 포터블 사본은 각자 실행
     // (같은 설정을 두 프로세스가 동시에 쓰지 않는 것이 목적이라, 데이터 폴더가 다르면 막을 이유가 없음)
     let instance = instance_suffix();
@@ -945,6 +950,8 @@ pub fn run(start: Start) {
             // 자동 실행이 켜져 있으면 지금 위치로 로그온 작업을 맞춤 (예전 Run 등록은 옮김). 테스트 빌드는 실제 앱의 자동 실행을 건드리지 않음
             #[cfg(not(feature = "mock"))]
             crate::autostart::refresh();
+            // 창이 뜬 뒤 지난 업데이트의 잔여물(.new·.old) 정리
+            crate::updater::remove_leftovers();
             let fx = app.ctl.startup();
             app.run(fx);
             if start == Start::Installed || (!from_autostart && usagi_core::accounts::load(app.ctl.state()).is_empty()) {

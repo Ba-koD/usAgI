@@ -198,18 +198,46 @@ fn run_value_exe(value: &str) -> Option<PathBuf> {
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     let a = a.canonicalize().unwrap_or_else(|_| a.to_owned());
     let b = b.canonicalize().unwrap_or_else(|_| b.to_owned());
     a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
-/// 앱이 뜰 때 (백그라운드): 대상 exe가 없어진 등록을 지우고, 이 exe를 가리키는 예전 Run 등록을 로그온 작업으로 옮김.
-/// 다른 위치에 있는 usAgI(설치본·포터블·개발 빌드)를 가리키는 등록은 건드리지 않음.
+/// 등록이 가리키는 exe를 이 exe가 넘겨받을지: 이 exe가 설치 위치 사본이고, 등록 대상이 내려받기·임시 폴더의 다른 사본일 때만.
+/// 대상 파일이 없어졌어도 넘겨받음 (시작 시 실행을 켜 둔 뜻은 그대로라서)
+fn adopts(target: &Path, target_transient: bool, me: &Path, me_installed: bool) -> bool {
+    me_installed && target_transient && !same_file(target, me)
+}
+
+/// 설치 위치 사본: 로그온 작업·Run 값이 내려받기·임시 폴더의 usagi.exe를 가리키면 이 exe로 다시 등록.
+/// 설치 위치로 옮긴 뒤에도 등록이 예전 사본을 가리켜, 로그인하면 예전 사본이 먼저 뜨던 문제를 고침.
+/// 포터블·개발 빌드처럼 고정 위치의 다른 사본을 가리키는 등록은 건드리지 않음
+pub fn adopt_transient() {
+    let Ok(me) = std::env::current_exe() else { return };
+    let me_installed = !usagi_core::config::is_portable() && crate::install::is_installed(&me);
+    if !me_installed {
+        return;
+    }
+    let run = win::reg_string(RUN_KEY, RUN_VALUE).and_then(|value| run_value_exe(&value));
+    let adopt = [task_target(), run]
+        .iter()
+        .flatten()
+        .any(|target| adopts(target, usagi_core::location::transient(target).is_some(), &me, me_installed));
+    if adopt {
+        let _ = set(true);
+    }
+}
+
+/// 앱이 뜰 때 (백그라운드): 내려받기·임시 폴더 사본을 가리키는 등록은 설치 위치 사본이 넘겨받고 ([`adopt_transient`]),
+/// 대상 exe가 없어진 등록을 지우고, 이 exe를 가리키는 예전 Run 등록을 로그온 작업으로 옮김.
+/// 그 밖의 다른 위치에 있는 usAgI(설치본·포터블·개발 빌드)를 가리키는 등록은 건드리지 않음.
 /// 내려받기·임시 폴더에서 실행 중이면 옮기지 않음 ([`set`]이 거절).
 /// 실행 중인 작업을 다시 등록해도 지금 프로세스는 그대로 (확인함).
 pub fn refresh() {
     let _ = std::thread::Builder::new().name("usagi-autostart".into()).spawn(|| {
+        // 넘겨받기가 먼저: 예전 사본 파일이 없어졌을 때 지우기부터 하면 시작 시 실행이 꺼져 버림
+        adopt_transient();
         remove_missing();
         STATE.store(0, Ordering::Relaxed);
         let Ok(exe) = std::env::current_exe() else { return };
@@ -257,5 +285,15 @@ mod tests {
         assert_eq!(run_value_exe(r"C:\Tools\usagi.exe --autostart"), Some(PathBuf::from(r"C:\Tools\usagi.exe")));
         assert_eq!(run_value_exe("  "), None);
         assert!(same_file(Path::new(r"C:\TOOLS\usagi.exe"), Path::new(r"c:\tools\USAGI.EXE")));
+    }
+
+    #[test]
+    fn only_the_installed_copy_adopts_registrations_of_transient_copies() {
+        let me = Path::new(r"C:\Users\me\AppData\Local\Programs\usAgI\usagi.exe");
+        let downloads = Path::new(r"C:\Users\me\Downloads\usagi.exe");
+        assert!(adopts(downloads, true, me, true), "내려받기 사본 등록은 설치 위치 사본이 넘겨받음");
+        assert!(!adopts(downloads, true, me, false), "설치 위치 사본이 아니면 넘겨받지 않음");
+        assert!(!adopts(Path::new(r"D:\Tools\usAgI\usagi.exe"), false, me, true), "고정 위치의 다른 사본(포터블·개발 빌드)은 그대로");
+        assert!(!adopts(me, true, me, true), "이미 이 exe를 가리키면 다시 등록하지 않음");
     }
 }

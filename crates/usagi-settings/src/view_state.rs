@@ -536,7 +536,13 @@ pub fn location_note(state: &Value) -> String {
     };
     let install = text(location, "installDir");
     let (how_ko, how_en) = if !install.is_empty() {
-        (format!("옮기기: {install}에 복사하고 그 사본으로 다시 시작"), format!("Move: copies usAgI to {install} and restarts from there"))
+        // 내려받기 폴더의 원래 exe는 옮긴 뒤 휴지통으로 가고 그 자리에 바로 가기가 생김 (임시 폴더는 그대로)
+        let (rest_ko, rest_en) = if text(location, "transient") == "downloads" {
+            (". 원래 파일은 휴지통으로 옮기고 그 자리에 바로 가기", ". The original goes to the Recycle Bin, with a shortcut in its place")
+        } else {
+            ("", "")
+        };
+        (format!("옮기기: {install}에 복사하고 그 사본으로 다시 시작{rest_ko}"), format!("Move: copies usAgI to {install} and restarts from there{rest_en}"))
     } else if windows {
         ("data 폴더와 함께 고정 위치로 옮긴 뒤 실행".into(), "Move it with its data folder to a permanent folder".into())
     } else {
@@ -593,7 +599,9 @@ mod tests {
         assert_eq!(location_note(&json!({"platform": "windows", "location": null})), "");
         let downloads = location_note(&json!({"platform": "windows", "location": {"transient": "downloads", "installDir": r"C:\Users\me\AppData\Local\Programs\usAgI"}}));
         assert!(downloads.starts_with("내려받기 폴더에서 실행 중이라 시작 시 실행, 시작 메뉴 바로 가기, Claude Code 실시간 연결을 등록하지 않음"), "{downloads}");
-        assert!(downloads.ends_with(r"C:\Users\me\AppData\Local\Programs\usAgI에 복사하고 그 사본으로 다시 시작"), "{downloads}");
+        assert!(downloads.ends_with(r"C:\Users\me\AppData\Local\Programs\usAgI에 복사하고 그 사본으로 다시 시작. 원래 파일은 휴지통으로 옮기고 그 자리에 바로 가기"), "{downloads}");
+        let temp = location_note(&json!({"platform": "windows", "location": {"transient": "temp", "installDir": r"C:\Users\me\AppData\Local\Programs\usAgI"}}));
+        assert!(temp.ends_with("그 사본으로 다시 시작"), "임시 폴더 파일은 그대로: {temp}");
         let portable = location_note(&json!({"platform": "windows", "location": {"transient": "temp", "installDir": null}}));
         assert!(portable.starts_with("임시 폴더에서") && portable.ends_with("data 폴더와 함께 고정 위치로 옮긴 뒤 실행"), "{portable}");
         let mac = location_note(&json!({"platform": "mac", "location": {"transient": "temp"}}));

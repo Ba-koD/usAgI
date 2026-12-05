@@ -3,7 +3,8 @@
 //! 1. 확인: `api.github.com/repos/<저장소>/releases/latest`의 태그를 지금 버전과 비교
 //! 2. 받기: `usagi.exe`를 받아 릴리스 본문 또는 기존 첨부의 체크섬과 서명으로 검증 → exe 옆 `usagi.exe.new`
 //! 3. 적용: 실행 중인 exe는 이름은 바꿀 수 있으므로 `usagi.exe` → `usagi.exe.old`, `.new` → `usagi.exe`로 바꾸고
-//!    새 exe를 `--after-update <pid>`로 띄운 뒤 지금 프로세스는 종료. `.old`는 복구용으로 보존.
+//!    새 exe를 `--after-update <pid>`로 띄운 뒤 지금 프로세스는 종료.
+//! 4. 정리: 새 버전이 뜨면 `.old`를 지움. 적용하지 못하고 남은 `.new`도 다음 실행 때 지움 ([`remove_leftovers`])
 //!
 //! 통신(인터넷 옵션의 프록시·PAC 포함)과 검증은 코어의 [`usagi_core::update`]. 여기는 받은 파일을 두고 바꿔 끼우기만.
 
@@ -72,6 +73,21 @@ pub fn apply(staged: &Path) -> Result<(), String> {
         })
 }
 
+/// exe 옆의 업데이트 잔여물: 받아 둔 새 exe(`.new`)와 바꾸기 전 exe(`.old`)
+pub(crate) fn leftovers(exe: &Path) -> [PathBuf; 2] {
+    [exe.with_extension("exe.new"), exe.with_extension("exe.old")]
+}
+
+/// 앱이 뜬 뒤 (중복 실행 확인을 지난 하나뿐인 프로세스에서): 지난 업데이트의 잔여물을 지움.
+/// 받아 둔 새 exe는 메모리에만 기억하므로 시작할 때 남은 `.new`는 쓰이지 않고(설정 창이 열려 적용을 미루던 중 끝난 경우 등),
+/// 새 버전이 떴으니 `.old`도 필요 없음 (예전 버전은 GitHub 릴리스에 있음). 지우지 못하면(아직 실행 중 등) 다음 실행 때 다시
+pub fn remove_leftovers() {
+    let Ok(exe) = exe_path() else { return };
+    for leftover in leftovers(&exe) {
+        let _ = std::fs::remove_file(leftover);
+    }
+}
+
 /// `--after-update <pid>`: 예전 프로세스가 끝날 때까지 잠깐 기다림 (중복 실행 방지 뮤텍스를 넘겨받으려고)
 pub fn wait_for(pid: u32) {
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -82,5 +98,18 @@ pub fn wait_for(pid: u32) {
             WaitForSingleObject(h, 15_000);
             CloseHandle(h);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leftovers_sit_next_to_the_exe() {
+        assert_eq!(
+            leftovers(Path::new(r"C:\Users\me\Downloads\usagi (1).exe")),
+            [PathBuf::from(r"C:\Users\me\Downloads\usagi (1).exe.new"), PathBuf::from(r"C:\Users\me\Downloads\usagi (1).exe.old")]
+        );
     }
 }
