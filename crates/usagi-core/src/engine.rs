@@ -1795,6 +1795,7 @@ fn mock_snapshot(now: f64) -> Snapshot {
                 Vec::new()
             },
             balance: acc.is_claude().then(|| bridge::Balance { amount: 62.5, currency: "USD".into(), auto_reload: Some(true) }),
+            trouble: None,
         });
         logins.insert(acc.id.clone(), LoginStatus { logged_in: Some(true), checked_at: now, ..Default::default() });
     }
