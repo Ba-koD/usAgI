@@ -2,7 +2,7 @@
 #
 #   main에 올리면   Cargo.toml·Cargo.lock이 바뀐 푸시만 실행 (버전을 올리면 항상 바뀜).
 #                   빌드는 바로 시작하고, 버전(Cargo.toml)이 아직 게시되지 않았고 CHANGELOG에 그 버전 섹션이
-#                   있으면 묶기 → 서명(승인 필요) → 게시. 태그(v<버전>)는 게시할 때 여기서 만들어요.
+#                   있으면 묶기 → 서명 → 게시 (승인 없이 자동). 태그(v<버전>)는 게시할 때 여기서 만들어요.
 #                   의존성만 바뀐 푸시는 빌드만 해서 의존성 캐시를 미리 새로 만들어 둬요 (게시 안 함).
 #   수동 실행       빌드만 (산출물은 실행 페이지에서 받기). main에서 "publish"를 켜면 게시까지.
 #                   Actions를 끈 채 올린 저장소는 워크플로 파일이 바뀐 커밋이 main에 올라가야 수동 실행이 등록돼요.
@@ -16,8 +16,8 @@
 #   - 동시 빌드: 본체·설정 창·테스트·서명 도구를 각자 다른 러너에서 준비 단계를 기다리지 않고 바로 시작해요.
 #     가장 오래 걸리는 설정 창 빌드가 끝나는 대로 묶기와 게시가 이어져요. Mac은 ARM·Intel도 따로 빌드한 뒤 합쳐요.
 #   - 서명: 비밀 키를 쓰는 작은 작업 하나로 따로 떼어 release-signing 환경에 묶었어요. 비밀 키는 그 환경에만 있고,
-#     환경은 main에서만 쓰이며 승인자가 승인해야 시작해요 (저장소 설정: docs/DEVELOPMENT.md "저장소 설정").
-#     main에 버전을 올린 푸시만으로는 서명되지 않아요. 공개 키가 비었거나 비밀값이 없으면 건너뛰지 않고 실패해요.
+#     환경은 main에서만 쓰여요. 승인자는 두지 않아 main에 버전을 올린 푸시가 그대로 서명·게시돼요
+#     (저장소 설정: docs/DEVELOPMENT.md "저장소 설정"). 공개 키가 비었거나 비밀값이 없으면 건너뛰지 않고 실패해요.
 #   - 게시: 모든 파일을 초안 릴리스에 올린 뒤 한 번에 공개해요. 앱의 자동 업데이트가
 #     파일이 덜 올라간 릴리스를 보는 일이 없어요.
 name: Build & Release
@@ -580,12 +580,11 @@ jobs:
           retention-days: 7
 
   # 서명: 비밀 키를 쓰는 유일한 작업. 비밀 키(UPDATE_SIGNING_KEY)는 저장소가 아니라 release-signing 환경에 두고,
-  # 그 환경은 main에서만 쓰이고 승인자가 승인해야 시작해요. 승인 전에는 이 작업이 비밀값을 읽지 못해요.
-  # 승인 화면에서 실행의 커밋과 버전이 직접 올린 것인지 확인 (빌드가 모두 끝난 뒤 승인을 기다림).
+  # 그 환경은 main에서만 쓰여서 다른 브랜치의 실행은 비밀값을 읽지 못해요. 승인자는 없어 빌드가 끝나면 바로 시작해요.
   # 비밀값이 보이는 곳을 줄이려고 공식 액션(체크아웃·산출물 받기·올리기)과 이 실행에서 만든 서명 도구만 실행하고,
   # 결과는 .minisig 파일만 넘겨요. 릴리스를 만들고 고치는 권한(contents: write)은 이 작업에 없어요.
   sign:
-    name: 서명 (승인 필요)
+    name: 서명
     needs: [prepare, test, signer, win-package, mac-package]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
@@ -636,7 +635,7 @@ jobs:
           (umask 077; printf '%s\n' "$USAGI_SIGN_KEY" > "$key")
           signer-bin/usagi-sign sign --version "$VERSION" --key "$key" \
             out/usagi.exe out/usAgI-mac.zip
-          # 수동 확인용 기록 (승인한 실행이 서명한 파일)
+          # 수동 확인용 기록 (이 실행이 서명한 파일)
           sha256sum out/usagi.exe out/usAgI-mac.zip
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
