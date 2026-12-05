@@ -130,6 +130,65 @@ pub fn reg_delete(subkey: &str, value: &str) {
     }
 }
 
+// ------------------------------------------------------------------ 파일
+
+/// exe 버전 정보의 (ProductName, ProductVersion). 버전 정보가 없거나 읽을 수 없으면 None
+pub fn exe_product(path: &std::path::Path) -> Option<(String, String)> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    let name = HSTRING::from(path.as_os_str());
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&name, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(&name, None, size, data.as_mut_ptr().cast()).ok()?;
+        // (주소, 길이): 길이는 문자열이면 글자 수(끝의 0 포함), 아니면 바이트 수
+        let query = |sub: &str| -> Option<(*const c_void, u32)> {
+            let mut ptr: *mut c_void = null_mut();
+            let mut len = 0u32;
+            (VerQueryValueW(data.as_ptr().cast(), &HSTRING::from(sub), &mut ptr, &mut len).as_bool() && !ptr.is_null())
+                .then_some((ptr as *const c_void, len))
+        };
+        let (translation, len) = query(r"\VarFileInfo\Translation")?;
+        if len < 4 {
+            return None;
+        }
+        let lang = std::ptr::read_unaligned(translation as *const u16);
+        let codepage = std::ptr::read_unaligned((translation as *const u16).add(1));
+        let text = |key: &str| -> Option<String> {
+            let (ptr, len) = query(&format!(r"\StringFileInfo\{lang:04X}{codepage:04X}\{key}"))?;
+            let chars = std::slice::from_raw_parts(ptr as *const u16, len as usize);
+            let end = chars.iter().position(|&c| c == 0).unwrap_or(chars.len());
+            Some(String::from_utf16_lossy(&chars[..end]))
+        };
+        Some((text("ProductName")?, text("ProductVersion")?))
+    }
+}
+
+/// 파일을 휴지통으로 (확인 창·진행 창 없이). 옮겼으면 true
+pub fn recycle(path: &std::path::Path) -> bool {
+    use windows_sys::Win32::UI::Shell::{
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
+    };
+    use std::os::windows::ffi::OsStrExt;
+    // 경로 목록은 0 두 개로 끝나야 함
+    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
+    from.extend([0, 0]);
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: null_mut(),
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        pTo: null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16,
+        fAnyOperationsAborted: 0,
+        hNameMappings: null_mut(),
+        lpszProgressTitle: null(),
+    };
+    unsafe { SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0 && !path.exists() }
+}
+
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
 /// 작업 표시줄(Windows 모드)이 밝은지
@@ -581,4 +640,17 @@ pub fn taskbars() -> Vec<Taskbar> {
         prev = h;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_product_name_and_version_from_version_info() {
+        let system = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+        let (name, version) = exe_product(&system.join(r"System32\kernel32.dll")).expect("버전 정보");
+        assert!(name.contains("Windows") && version.chars().next().is_some_and(|c| c.is_ascii_digit()), "{name} {version}");
+        assert_eq!(exe_product(&system.join(r"System32\없는 파일.exe")), None);
+    }
 }

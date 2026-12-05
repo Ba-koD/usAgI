@@ -2,7 +2,7 @@
 //!
 //!   usagi.exe                               앱 실행 (이미 떠 있으면 설정 창을 엶)
 //!   usagi.exe --autostart                   로그인할 때 자동 실행 (이미 떠 있으면 조용히 끝냄)
-//!   usagi.exe --installed <pid>             설치 위치로 옮긴 사본의 첫 실행 (예전 프로세스를 기다린 뒤 설정 창)
+//!   usagi.exe --installed <pid> <예전 exe>  설치 위치 사본의 이어받기 (예전 프로세스를 기다린 뒤 등록·예전 exe 정리, 설정 창)
 //!   usagi.exe statusline --account <id>     Claude Code 상태 표시줄 브리지 (stdin JSON → 사용량 기록)
 //!   usagi.exe --status                      현재 상태를 출력 (확인용)
 //!   usagi.exe --monitors                    모니터 목록 출력 (확인용)
@@ -83,11 +83,17 @@ fn main() {
             app::run(app::Start::Normal);
         }
         Some(install::ARG) => {
-            // 설치 위치로 옮긴 사본: 예전 프로세스가 끝나길 기다린 뒤 설정 창을 열어 이어서 설정
-            if let Some(pid) = args.get(2).and_then(|p| p.parse().ok()) {
+            // 설치 위치 사본의 이어받기: 예전 사본(옮기기 전 exe 또는 넘겨준 내려받기 사본)이 끝나길 기다린 뒤
+            // 시작 시 실행 등록을 넘겨받고 예전 exe를 정리. 로그인 때 넘겨받았으면 조용히, 아니면 설정 창을 열어 이어서 설정
+            let rest = &args[2..];
+            if let Some(pid) = rest.first().and_then(|p| p.parse().ok()) {
                 updater::wait_for(pid);
             }
-            app::run(app::Start::Installed);
+            if let Some(old) = rest.get(1).filter(|arg| *arg != autostart::ARG) {
+                install::take_over(std::path::Path::new(old));
+            }
+            let from_autostart = rest.iter().any(|arg| arg == autostart::ARG);
+            app::run(if from_autostart { app::Start::Autostart } else { app::Start::Installed });
         }
         Some(autostart::ARG) => app::run(app::Start::Autostart),
         Some("--check-update") => match updater::check() {

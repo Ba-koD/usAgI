@@ -141,16 +141,22 @@ fn shortcut_target(lnk: &Path) -> Option<std::path::PathBuf> {
 /// 이게 있어야 Windows 설정 > 알림에서 usAgI를 우선 순위 앱으로 고르거나 중요 알림을 허용할 수 있음.
 /// 내려받기·임시 폴더의 exe로는 만들지 않음 (호출하는 쪽이 확인)
 pub fn ensure_shortcut(exe: &Path) -> windows::core::Result<()> {
+    let Some(lnk) = shortcut_path() else { return Ok(()) };
+    if let Some(dir) = lnk.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    write_shortcut(&lnk, exe, Some(AUMID))
+}
+
+/// `lnk`에 `exe`를 실행하는 바로 가기를 씀 (있으면 덮어씀). 앱 ID는 시작 메뉴 바로 가기에만 (알림 등록용).
+/// 셸 COM이 초기화된 스레드에서 호출
+pub fn write_shortcut(lnk: &Path, exe: &Path, app_id: Option<&str>) -> windows::core::Result<()> {
     use windows::core::Interface;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
     use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
-    let Some(lnk) = shortcut_path() else { return Ok(()) };
-    if let Some(dir) = lnk.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.SetPath(&HSTRING::from(exe.as_os_str()))?;
@@ -158,11 +164,35 @@ pub fn ensure_shortcut(exe: &Path) -> windows::core::Result<()> {
             link.SetWorkingDirectory(&HSTRING::from(d.as_os_str()))?;
         }
         link.SetDescription(&HSTRING::from(usagi_core::tr!("usAgI — AI 구독 사용량 표시", "usAgI — AI subscription usage")))?;
-        let store: IPropertyStore = link.cast()?;
-        store.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::from(AUMID))?;
-        store.Commit()?;
+        if let Some(app_id) = app_id {
+            let store: IPropertyStore = link.cast()?;
+            store.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::from(app_id))?;
+            store.Commit()?;
+        }
         let file: IPersistFile = link.cast()?;
         file.Save(&HSTRING::from(lnk.as_os_str()), true)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_a_shortcut_that_runs_the_given_exe() {
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("usagi.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let lnk = dir.path().join("usagi.lnk");
+        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        write_shortcut(&lnk, &exe, None).unwrap();
+        let target = shortcut_target(&lnk);
+        if initialized {
+            unsafe { CoUninitialize() };
+        }
+        let target = target.expect("바로 가기 대상");
+        assert!(crate::autostart::same_file(&target, &exe), "{} → {}", lnk.display(), target.display());
+    }
 }
