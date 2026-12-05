@@ -117,6 +117,8 @@ struct UpdateState {
     manual_install: bool,
     checked_at: Option<f64>,
     error: Option<String>,
+    /// 지금 오류가 받기·설치 실패인지 (확인 실패와 구분: 화면이 다시 시도 단추를 띄움)
+    install_failed: bool,
 }
 
 pub struct Controller {
@@ -499,6 +501,7 @@ impl Controller {
             "page": u.latest.as_ref().map(|r| r.page.clone()),
             "checkedAt": u.checked_at.map(|t| texts::fmt_clock(t, time::now())),
             "error": u.error,
+            "retry": u.error.is_some() && u.install_failed,
             "repo": self.platform.repo,
             "brew": self.platform.managed_update.is_some(),
             "managedHint": self.managed_hint(),
@@ -1362,6 +1365,7 @@ impl Controller {
         }
         self.update.busy = Some("checking");
         self.update.error = None;
+        self.update.install_failed = false;
         vec![Effect::CheckUpdate { manual }, Effect::Push]
     }
 
@@ -1372,6 +1376,7 @@ impl Controller {
         }
         self.update.busy = Some("downloading");
         self.update.error = None;
+        self.update.install_failed = false;
         vec![Effect::DownloadUpdate { release, install }, Effect::Push]
     }
 
@@ -1428,29 +1433,32 @@ impl Controller {
         }
     }
 
-    /// 업데이트 확인 결과 (manual = 사용자가 눌러서 확인)
+    /// 업데이트 확인 결과 (manual = 사용자가 눌러서 확인).
+    /// 직접 확인은 받지 않고 알리지도 않음: 설정 창이 새 버전과 지금 업데이트 단추를 보여 줌
     pub fn update_checked(&mut self, result: Result<Option<Release>, String>, manual: bool) -> Vec<Effect> {
         let now = time::now();
         self.update.busy = None;
         self.update.checked_at = Some(now);
+        self.update.install_failed = false;
         let mut fx = Vec::new();
         match result {
             Ok(Some(rel)) => {
                 let ver = rel.version.clone();
                 let first = self.update.latest.as_ref().map(|x| &x.version) != Some(&ver);
                 self.update.latest = Some(rel);
-                let auto = self.auto_update() && self.update.staged.is_none();
-                let backoff = if manual { None } else { self.update_backoff(&ver, now) };
-                if let (true, Some((retry_at, error))) = (auto, backoff) {
+                let auto = !manual && self.auto_update() && self.update.staged.is_none();
+                let backoff = if auto { self.update_backoff(&ver, now) } else { None };
+                if let Some((retry_at, error)) = backoff {
                     // 지난번 받기·검증이 실패한 버전: 다음 시도 시각까지 다시 받지 않고 지난 오류를 보여 줌
                     let when = texts::fmt_clock(retry_at, now);
                     self.update.error = Some(crate::tr!(
                         format!("{error} (다음 자동 시도 {when})"),
                         format!("{error} (next automatic try {when})")
                     ));
+                    self.update.install_failed = true;
                 } else if auto {
                     fx.extend(self.download_update(true));
-                } else if first || manual {
+                } else if first && !manual {
                     let how = self.managed_hint().unwrap_or_else(|| crate::tr!("설정 → 정보에서 업데이트 가능.", "Update from Settings → About.").into());
                     fx.push(Effect::Notify(
                         crate::tr!("usAgI 새 버전", "usAgI update available").into(),
@@ -1477,15 +1485,17 @@ impl Controller {
                 self.clear_update_failure();
                 self.update.staged = Some(path.clone());
                 self.update.latest = Some(release);
-                // 설정 창을 보고 있으면 끊지 않고 기다림 (닫을 때 적용)
+                // 지금 업데이트 단추로 받았으면 바로 설치. 자동으로 받았으면 설정 창을 닫을 때까지 기다림
                 if install {
-                    fx.extend(self.apply_staged_when_ready(false));
+                    let from_button = self.update.manual_install;
+                    fx.extend(self.apply_staged_when_ready(from_button));
                 }
             }
             Err(e) => {
                 self.update.manual_install = false;
                 self.record_update_failure(&release.version, &e, time::now());
                 self.update.error = Some(e);
+                self.update.install_failed = true;
             }
         }
         fx.push(Effect::Push);
@@ -1497,6 +1507,7 @@ impl Controller {
         self.update.busy = None;
         self.update.manual_install = false;
         self.update.error = Some(e);
+        self.update.install_failed = true;
         vec![Effect::Push]
     }
 }
@@ -2194,6 +2205,25 @@ mod tests {
     }
 
     #[test]
+    fn manual_check_offers_update_now_and_the_button_installs_right_away() {
+        let mut c = ctl("windows", None);
+        assert!(c.auto_update(), "자동 업데이트가 켜져 있어도 직접 확인은 받지 않음");
+        c.settings_opened();
+        assert!(ipc(&mut c, json!({"cmd": "checkUpdate"})).contains(&Effect::CheckUpdate { manual: true }));
+        let fx = c.update_checked(Ok(Some(rel("9.0.0"))), true);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { .. } | Effect::Notify(..))));
+        let st = c.settings_state(&HostInfo::default());
+        assert_eq!(st["update"]["status"], "available");
+        assert_eq!(st["update"]["retry"], false);
+
+        let fx = ipc(&mut c, json!({"cmd": "installUpdate"}));
+        assert!(fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { install: true, .. })));
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "downloading");
+        let fx = c.update_downloaded(rel("9.0.0"), Ok(PathBuf::from("new")), true);
+        assert!(fx.contains(&Effect::ApplyUpdate(PathBuf::from("new"))), "단추로 받았으면 설정 창이 열려 있어도 바로 설치");
+    }
+
+    #[test]
     fn auto_update_respects_changes_after_download_started() {
         let mut c = ctl("windows", None);
         c.update_checked(Ok(Some(rel("9.0.0"))), false);
@@ -2228,11 +2258,15 @@ mod tests {
         assert!(reopened.update_backoff("9.0.0", time::now()).is_some());
         assert!(reopened.update_backoff("9.0.1", time::now()).is_none(), "다른 버전은 미루지 않음");
 
-        // 설치 단추와 직접 확인은 바로 다시 시도하고, 실패할수록 오래 기다림
+        // 설치 단추는 바로 다시 시도하고, 실패할수록 오래 기다림. 직접 확인은 받지 않고 단추만 띄움
         assert!(downloads(&ipc(&mut c, json!({"cmd": "installUpdate"}))));
         c.update_downloaded(rel("9.0.0"), Err("x".into()), true);
         assert!(near(wait(&c), 24.0 * 3600.0));
-        assert!(downloads(&c.update_checked(Ok(Some(rel("9.0.0"))), true)));
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["retry"], true, "받기 실패는 다시 시도 단추");
+        assert!(!downloads(&ipc(&mut c, json!({"cmd": "checkUpdate"}))));
+        assert!(!downloads(&c.update_checked(Ok(Some(rel("9.0.0"))), true)));
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "available");
+        assert!(downloads(&ipc(&mut c, json!({"cmd": "installUpdate"}))));
         c.update_downloaded(rel("9.0.0"), Err("x".into()), true);
         assert!(near(wait(&c), 3.0 * 24.0 * 3600.0));
         c.notices.state.0[UPDATE_FAILURE_KEY]["failures"] = json!(10);
@@ -2251,9 +2285,11 @@ mod tests {
     #[test]
     fn managed_install_only_notifies() {
         let mut c = ctl("mac", Some("brew upgrade --cask usagi"));
-        let fx = c.update_checked(Ok(Some(rel("9.0.0"))), true);
+        let fx = c.update_checked(Ok(Some(rel("9.0.0"))), false);
         assert!(!fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { .. })));
         assert!(fx.iter().any(|e| matches!(e, Effect::Notify(_, m) if m.contains("brew upgrade"))));
+        let fx = c.update_checked(Ok(Some(rel("9.0.0"))), true);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Notify(..) | Effect::DownloadUpdate { .. })), "직접 확인은 설정 창에만");
         assert!(ipc(&mut c, json!({"cmd": "installUpdate"})).iter().all(|e| !matches!(e, Effect::DownloadUpdate { .. })));
         let st = c.settings_state(&HostInfo::default());
         assert_eq!(st["update"]["brew"], true);
