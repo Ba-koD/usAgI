@@ -32,6 +32,8 @@ pub struct LoginStatus {
     /// "Sign-in ends" 같은 만료 안내 (CLI가 준 그대로)
     pub ends: Option<String>,
     pub(crate) sign_in_expiry: Option<SignInExpiry>,
+    /// 구독 기간이 끝나는 시각 (Codex 로그인 정보에 날짜가 있을 때만)
+    pub(crate) subscription_until: Option<f64>,
     pub checked_at: f64,
     pub error: Option<String>,
     /// 주 폴더 로그인이 끊겨 같은 계정의 다른 폴더를 대신 쓰는 중이면 그 폴더
@@ -73,8 +75,9 @@ impl SignInExpiry {
         now >= self.reconnect_by - f64::from(SIGN_IN_WARNING_DAYS) * time::DAY
     }
 
-    pub(crate) fn warning_due(self, now: f64) -> bool {
-        self.needs_reconnect(now) && now < self.expires_at
+    /// 만료 알림 시점: 끝나기(또는 CLI가 권하는 다시 로그인 날짜) `days`일 전부터 끝날 때까지
+    pub(crate) fn warning_due(self, now: f64, days: u32) -> bool {
+        now >= self.reconnect_by - f64::from(days) * time::DAY && now < self.expires_at
     }
 }
 
@@ -1017,9 +1020,12 @@ mod tests {
         let first_date = time::local_to_ts(2026, 11, 20, 0, 0).unwrap();
         let first_warning = first_date - 3.0 * time::DAY;
         assert_eq!(expiry.expires_at, expected_end);
-        assert!(!expiry.warning_due(first_warning - 1.0));
-        assert!(expiry.warning_due(first_warning));
-        assert!(!expiry.warning_due(expected_end));
+        assert!(!expiry.warning_due(first_warning - 1.0, 3));
+        assert!(expiry.warning_due(first_warning, 3));
+        assert!(!expiry.warning_due(expected_end, 3));
+        // 계정별로 정한 날 수 (7일 전이면 더 일찍)
+        assert!(expiry.warning_due(first_date - 7.0 * time::DAY, 7));
+        assert!(!expiry.warning_due(first_date - 7.0 * time::DAY, 3));
     }
 
     #[test]

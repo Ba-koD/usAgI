@@ -1,7 +1,6 @@
 //! 화면에 보이는 한국어 문구와 시간 표기.
 
 use crate::engine::{Meter, ProviderView, Snapshot};
-use crate::logs::LimitKind;
 use crate::time;
 use crate::tracker::{ForecastKind, Mood, Status};
 
@@ -150,6 +149,15 @@ fn clock_en(hour: u32, minute: u32) -> String {
 /// 영어 날짜: Nov 25 (Wed)
 fn date_en(t: &time::Parts) -> String {
     format!("{} {} ({})", MONTH_EN[(t.month as usize + 11) % 12], t.day, WD_EN[t.weekday as usize % 7])
+}
+
+/// 날짜만: 12월 23일(수) / Dec 23 (Wed)
+pub fn fmt_date(ts: f64) -> String {
+    let t = time::local(ts);
+    if crate::i18n::is_en() {
+        return date_en(&t);
+    }
+    format!("{}월 {}일({})", t.month, t.day, WD[t.weekday as usize])
 }
 
 /// 오후 4시 20분 / 내일 오전 9시 / 11월 25일(수) 오전 9시
@@ -399,6 +407,25 @@ pub fn tired_notice(name: &str, label: &str, ratio: f64, st: Option<&Status>) ->
     (crate::tr!("사용량 알림", "Usage alert").into(), msg)
 }
 
+/// 사용량 100%(남은 양 0%) 알림: "Claude 5시간 한도 도달. 2시간 뒤(오후 4시 20분) 리셋."
+pub fn spent_notice(name: &str, label: &str, resets_at: Option<f64>, now: f64) -> (String, String) {
+    let title = crate::tr!("한도 도달", "Limit reached").into();
+    let body = match resets_at.filter(|&r| r > now) {
+        Some(reset) => {
+            let (left, at) = (fmt_duration(reset - now), fmt_clock(reset, now));
+            crate::tr!(
+                format!("{name} {} 한도 도달. {left} 뒤({at}) 리셋.", meter_label(label)),
+                format!("{name} {} limit reached. Resets in {left} ({at}).", label_in_sentence(label))
+            )
+        }
+        None => crate::tr!(
+            format!("{name} {} 한도 도달.", meter_label(label)),
+            format!("{name} {} limit reached.", label_in_sentence(label))
+        ),
+    };
+    (title, body)
+}
+
 /// 리셋 임박 알림: "Claude 5시간 한도 30분 뒤 리셋 (오후 4시 20분)"
 pub fn soon_notice(name: &str, label: &str, resets_at: f64, now: f64) -> (String, String) {
     let (left, clock) = (fmt_duration(resets_at - now), fmt_clock(resets_at, now));
@@ -408,24 +435,6 @@ pub fn soon_notice(name: &str, label: &str, resets_at: f64, now: f64) -> (String
             format!("{name} {} 한도 {left} 뒤 리셋 ({clock})", meter_label(label)),
             format!("{name} {} limit resets in {left} ({clock})", label_in_sentence(label))
         ),
-    )
-}
-
-pub fn nap_notice(kind: LimitKind, wake: f64, now: f64) -> (String, String) {
-    let what = if kind == LimitKind::Weekly {
-        crate::tr!("주간 한도", "Weekly limit")
-    } else {
-        crate::tr!("세션 한도", "Session limit")
-    };
-    let (left, at) = (fmt_duration(wake - now), fmt_clock(wake, now));
-    let msg = crate::tr!(format!("{what} 도달. {left} 뒤({at}) 리셋."), format!("{what} reached. Resets in {left} ({at})."));
-    (crate::tr!("한도 도달", "Limit reached").into(), msg)
-}
-
-pub fn wake_notice() -> (String, String) {
-    (
-        crate::tr!("한도 리셋", "Limit reset").into(),
-        crate::tr!("한도 리셋 완료. 다시 사용 가능.", "The limit has reset and usage is available again.").into(),
     )
 }
 
@@ -539,7 +548,6 @@ mod tests {
         assert_eq!(meter_label("Opus"), "Opus");
         assert_eq!(tired_notice("Codex", "주간", 0.8, None), ("Usage alert".into(), "Codex weekly limit 80% used.".into()));
         assert_eq!(tired_notice("Claude", "5시간", 0.5, None).1, "Claude 5-hour limit 50% used.");
-        assert_eq!(wake_notice().0, "Limit reset");
         assert_eq!(tooltip(None), "usAgI · Loading…");
         assert_eq!(menu_lines(None), vec!["Loading…".to_string()]);
     }
@@ -555,6 +563,11 @@ mod tests {
             soon_notice("Codex", "주간", at(21, 9, 30), now),
             ("리셋 임박".into(), "Codex 주간 한도 30분 뒤 리셋 (오전 9시 30분)".into())
         );
+        assert_eq!(
+            spent_notice("Codex", "주간", Some(at(21, 11, 0)), now),
+            ("한도 도달".into(), "Codex 주간 한도 도달. 2시간 뒤(오전 11시) 리셋.".into())
+        );
+        assert_eq!(spent_notice("Codex", "주간", Some(now - 60.0), now).1, "Codex 주간 한도 도달.");
         let _en = English::on();
         assert_eq!(leads(&mins), ["30m", "1h", "1h 30m", "1d", "1d 2h", "1d 30m"]);
         assert_eq!(

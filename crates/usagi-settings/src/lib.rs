@@ -44,7 +44,6 @@ fn wire_actions(view: &SettingsView) {
             "side" | "mode" | "basis" | "theme" | "logo" | "locale" => Some(json!(value.as_str())),
             // 막대 길이(px). "default"면 기본으로
             "barPx" => Some(value.parse::<f64>().ok().filter(|v| v.is_finite()).map_or(Value::Null, |v| json!(v))),
-            "refillLead" => value.parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| json!(v)),
             _ => value.parse::<bool>().ok().map(Value::Bool),
         };
         if let Some(value) = value {
@@ -87,7 +86,6 @@ fn wire_actions(view: &SettingsView) {
         };
         send(message);
     });
-    actions.on_refill(|id, mode, lead| send(json!({"cmd":"refillRule","id":id.as_str(),"mode":mode.as_str(),"lead":lead})));
     wire_rule_editor(view);
     // 그래프 알림 하나 (코어 cmd: threshold / alertItem, kind: pct | reset)
     actions.on_alert(|op, key, kind, old, new| {
@@ -101,6 +99,10 @@ fn wire_actions(view: &SettingsView) {
             _ => return,
         };
         send(message);
+    });
+    // 계정 만료 알림 한 종류 (켜짐, 며칠 전)
+    actions.on_expiry(|id, kind, on, days| {
+        send(json!({"cmd":"expiry","id":id.as_str(),"kind":kind.as_str(),"on":on,"days":days}));
     });
     actions.on_meter(|op, key, old, new| {
         let key = key.as_str();

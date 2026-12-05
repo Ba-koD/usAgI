@@ -300,12 +300,17 @@ impl Controller {
             self.store_accounts(&accounts);
         }
         let cfg = self.effective_config();
-        let mut fx: Vec<Effect> = self.notices.check(self.snap.as_ref(), &snap, &cfg).into_iter().map(|(t, m)| Effect::Notify(t, m)).collect();
-        self.next_rule_check = if cfg.notify { crate::alert_rules::next_check(self.state(), &snap, snap.now) } else { None };
+        let mut fx: Vec<Effect> = self.notices.check(&snap, &cfg).into_iter().map(|(t, m)| Effect::Notify(t, m)).collect();
+        self.next_rule_check = if self.compound_alerts_on() { crate::alert_rules::next_check(self.state(), &snap, snap.now) } else { None };
         self.snap = Some(snap);
         fx.push(Effect::Redraw);
         fx.push(Effect::Push);
         fx
+    }
+
+    /// 복합 알림을 확인할지: 전체 알림과 사용량 알림이 모두 켜져 있을 때
+    fn compound_alerts_on(&self) -> bool {
+        self.effective_config().notify && self.state().pref_bool("usageNotify", true)
     }
 
     /// 자주 불러 주세요 (0.2초 안팎). 로그인 진행 확인, 로그인 후 재확인, 업데이트 확인 시각을 스스로 셈.
@@ -314,7 +319,7 @@ impl Controller {
         let mut fx = Vec::new();
         if self.next_rule_check.is_some_and(|at| now >= at) {
             self.next_rule_check = None;
-            if let Some(snap) = self.snap.as_ref().filter(|_| self.effective_config().notify) {
+            if let Some(snap) = self.snap.as_ref().filter(|_| self.compound_alerts_on()) {
                 let notices = self.notices.compound_usage(snap, now);
                 if !notices.is_empty() { self.notices.state.save(); }
                 fx.extend(notices.into_iter().map(|(title, body)| Effect::Notify(title, body)));
@@ -452,11 +457,9 @@ impl Controller {
                 "refresh": engine::refresh_minutes(st),
                 "rabbit": st.pref_bool("rabbit", true),
                 "notify": cfg.notify,
-                "napNotify": st.pref_bool("napNotify", false),
-                "loginNotify": st.pref_bool("loginNotify", true),
-                "loginWarningDays": login::SIGN_IN_WARNING_DAYS,
-                "refillNotify": st.pref_bool("refillNotify", false),
-                "refillLead": st.pref_f64("refillLead").unwrap_or(engine::DEFAULT_REFILL_LEAD_MIN),
+                // 그래프별 알림(사용량·리셋 전·복합) 전체, 만료 알림(로그인·리필권·쿠폰·구독 기간) 전체
+                "usageNotify": st.pref_bool("usageNotify", true),
+                "expiryNotify": crate::expiry::enabled(st),
                 "urgent": st.pref_bool("urgent", true),
                 "urgentSupported": host.urgent_supported,
                 "urgentAllowed": host.urgent_allowed,
@@ -564,24 +567,21 @@ impl Controller {
             "resetSettings" => return self.reset_settings(),
             // 한 페이지(위젯·알림·일반)만 기본값으로
             "resetPrefs" => return self.reset_scope(msg.get("scope").and_then(|s| s.as_str()).unwrap_or("")),
-            // 계정별 리필권 만료 알림: default(전체 설정) | on(이 계정 시점) | off
-            "refillRule" => {
-                let mode = msg.get("mode").and_then(|m| m.as_str()).unwrap_or("default");
-                let lead = msg.get("lead").and_then(|l| l.as_f64()).filter(|l| l.is_finite());
-                let st = &mut self.notices.state;
-                let rules = st.0.entry("refill_rules").or_insert_with(|| json!({}));
-                if let Some(rules) = rules.as_object_mut() {
-                    match mode {
-                        "on" | "off" => {
-                            let lead = lead.unwrap_or(engine::DEFAULT_REFILL_LEAD_MIN).round().clamp(1.0, engine::MAX_REFILL_LEAD_MIN);
-                            rules.insert(id.clone(), json!({"on": mode == "on", "lead": lead}));
-                        }
-                        _ => {
-                            rules.remove(&id);
-                        }
+            // 계정 만료 알림 한 종류: {"id", "kind": login|refill|coupon|subscription, "on", "days": 1~14}
+            "expiry" => {
+                let kind = msg["kind"].as_str().and_then(crate::expiry::Kind::of);
+                let known = accounts::load(&self.notices.state).iter()
+                    .find(|a| a.id == id)
+                    .is_some_and(|a| kind.is_some_and(|k| crate::expiry::Kind::for_provider(&a.provider).contains(&k)));
+                if let (true, Some(kind)) = (known, kind) {
+                    let current = crate::expiry::rule(&self.notices.state, &id, kind);
+                    let on = msg["on"].as_bool().unwrap_or(current.on);
+                    let days = msg["days"].as_f64().unwrap_or(f64::from(current.days));
+                    crate::expiry::set(&mut self.notices.state, &id, kind, on, days);
+                    if !self.save_settings(previous) {
+                        return vec![Effect::Push];
                     }
                 }
-                self.save_settings(previous);
             }
             "login" => self.login_account(&id),
             "addNew" => {
@@ -801,14 +801,7 @@ impl Controller {
                     st.set_pref(key, json!(v.clamp(1.0, 99.0)));
                 }
             }
-            // 리필권 만료 알림 시점 (만료 몇 분 전)
-            "refillLead" => {
-                if let Some(v) = value.as_f64().filter(|v| v.is_finite()) {
-                    st.set_pref(key, json!(v.round().clamp(1.0, engine::MAX_REFILL_LEAD_MIN)));
-                }
-                return vec![Effect::Push];
-            }
-            "notify" | "autoUpdate" | "rabbit" | "napNotify" | "loginNotify" | "refillNotify" => {
+            "notify" | "autoUpdate" | "rabbit" | "usageNotify" | "expiryNotify" => {
                 if let Some(v) = value.as_bool() {
                     st.set_pref(key, json!(v));
                 }
@@ -1301,6 +1294,7 @@ impl Controller {
         st.0.remove("prefs");
         st.0.remove("alerts");
         st.0.remove("refill_rules");
+        st.0.remove("expiry");
         if !self.save_settings(previous) { return vec![Effect::Push]; }
         self.widget_bar_draft = None;
         crate::i18n::set(crate::i18n::resolve("system"));
@@ -1317,13 +1311,14 @@ impl Controller {
 
     /// 한 페이지 설정만 기본값으로. 계정·로그인, 다른 페이지 설정, 시작 시 실행(시스템 등록)은 그대로
     /// - widget: 위젯 표시·위치·모니터·표시 값·막대 길이
-    /// - alerts: 알림 켜기·끄기, 리필권·쿠폰 알림(계정별 포함), 그래프별 알림 기준
+    /// - alerts: 알림 켜기·끄기, 사용량·만료 알림(계정별 만료 설정 포함), 그래프별 알림 기준
     /// - general: 화면 테마·언어·로고 색·갱신 주기
     pub fn reset_scope(&mut self, scope: &str) -> Vec<Effect> {
         let previous = self.notices.state.clone();
         let keys: &[&str] = match scope {
             "widget" => &["widget", "side", "monitor", "mode", "barPx", "bars"],
-            "alerts" => &["notify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
+            // 예전 한도·로그인·리필권 알림 설정도 함께 (만료 알림 기본값이 그 값을 따르지 않게)
+            "alerts" => &["notify", "usageNotify", "expiryNotify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
             "general" => &["theme", "locale", "logo", "refresh_minutes", "poll"],
             _ => return Vec::new(),
         };
@@ -1336,6 +1331,7 @@ impl Controller {
         if scope == "alerts" {
             st.0.remove("alerts");
             st.0.remove("refill_rules");
+            st.0.remove("expiry");
         }
         if !self.save_settings(previous) { return vec![Effect::Push]; }
         let mut fx = match scope {
@@ -1586,7 +1582,7 @@ mod tests {
             ("pct", "add", 0.0, 50.0),
             ("pct", "add", 0.0, 80.0),
             ("pct", "add", 0.0, 80.0),      // 이미 있음
-            ("pct", "add", 0.0, 100.0),     // 범위 밖
+            ("pct", "add", 0.0, 101.0),     // 범위 밖
             ("reset", "add", 0.0, 30.0),
             ("reset", "add", 0.0, 60.0),
             ("reset", "add", 0.0, 20000.0), // 7일 넘음
@@ -1725,10 +1721,12 @@ mod tests {
     fn starts_with_no_accounts_and_no_alerts() {
         let mut c = ctl("mac", None);
         let st = c.settings_state(&HostInfo::default());
-        assert_eq!(st["prefs"]["napNotify"], false, "한도 도달·리셋 알림 기본 꺼짐");
-        assert_eq!(st["prefs"]["loginNotify"], true, "로그인 만료 알림 기본 켜짐");
-        ipc(&mut c, json!({"cmd": "pref", "key": "napNotify", "value": true}));
-        assert_eq!(c.settings_state(&HostInfo::default())["prefs"]["napNotify"], true);
+        assert_eq!(st["prefs"]["usageNotify"], true, "사용량 알림 기본 켜짐");
+        assert_eq!(st["prefs"]["expiryNotify"], true, "만료 알림 기본 켜짐");
+        ipc(&mut c, json!({"cmd": "pref", "key": "usageNotify", "value": false}));
+        ipc(&mut c, json!({"cmd": "pref", "key": "expiryNotify", "value": false}));
+        let st = c.settings_state(&HostInfo::default());
+        assert_eq!((st["prefs"]["usageNotify"].clone(), st["prefs"]["expiryNotify"].clone()), (json!(false), json!(false)));
         assert!(accounts::load(c.state()).is_empty(), "처음엔 연결된 계정이 없음");
         assert!(c.settings_state(&HostInfo::default())["accounts"].as_array().unwrap().is_empty());
         assert_eq!(crate::engine::alert_rule(c.state(), "claude-1:5시간"), (true, vec![]), "알림 기준도 없음");
@@ -1880,7 +1878,8 @@ mod tests {
         ipc(&mut c, json!({"cmd": "pref", "key": "mode", "value": "time"}));
         ipc(&mut c, json!({"cmd": "pref", "key": "barPx", "value": 180}));
         ipc(&mut c, json!({"cmd": "pref", "key": "theme", "value": "dark"}));
-        ipc(&mut c, json!({"cmd": "pref", "key": "napNotify", "value": true}));
+        ipc(&mut c, json!({"cmd": "pref", "key": "usageNotify", "value": false}));
+        ipc(&mut c, json!({"cmd": "expiry", "id": "codex-1", "kind": "login", "on": false, "days": 7}));
         c.notices.state.0.insert("alerts".into(), json!({"claude-1:5시간": {"on": true, "at": [80]}}));
         // 위젯: 표시 값·막대 길이만
         let fx = ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "widget"}));
@@ -1891,8 +1890,9 @@ mod tests {
         assert!(c.state().0.get("alerts").is_some(), "알림 기준은 그대로");
         // 알림: 알림 켜기·끄기와 그래프별 기준
         ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "alerts"}));
-        assert!(!c.state().pref_bool("napNotify", false));
+        assert!(c.state().pref_bool("usageNotify", true));
         assert!(c.state().0.get("alerts").is_none());
+        assert_eq!(crate::expiry::rule(c.state(), "codex-1", crate::expiry::Kind::Login), crate::expiry::Rule { on: true, days: 3 });
         assert_eq!(c.state().pref_str("theme", "system"), "dark");
         // 일반: 테마
         ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "general"}));
@@ -1918,18 +1918,36 @@ mod tests {
     }
 
     #[test]
-    fn refill_rules_per_account_override_the_default() {
+    fn expiry_rules_are_per_account_and_per_kind() {
+        use crate::expiry::{Kind, Rule};
         let mut c = ctl("windows", None);
-        assert_eq!(engine::refill_rule(c.state(), "codex-1"), (false, engine::DEFAULT_REFILL_LEAD_MIN));
-        ipc(&mut c, json!({"cmd": "pref", "key": "refillNotify", "value": true}));
-        ipc(&mut c, json!({"cmd": "pref", "key": "refillLead", "value": 90}));
-        assert_eq!(engine::refill_rule(c.state(), "codex-1"), (true, 90.0));
-        ipc(&mut c, json!({"cmd": "refillRule", "id": "codex-2", "mode": "on", "lead": 30}));
-        ipc(&mut c, json!({"cmd": "refillRule", "id": "codex-3", "mode": "off"}));
-        assert_eq!(engine::refill_rule(c.state(), "codex-2"), (true, 30.0));
-        assert!(!engine::refill_rule(c.state(), "codex-3").0);
-        ipc(&mut c, json!({"cmd": "refillRule", "id": "codex-2", "mode": "default"}));
-        assert_eq!(engine::refill_rule(c.state(), "codex-2"), (true, 90.0));
+        seed(&mut c, &["claude-1", "codex-1"]);
+        let fx = ipc(&mut c, json!({"cmd": "expiry", "id": "codex-1", "kind": "subscription", "on": false, "days": 7}));
+        assert!(fx.contains(&Effect::Push));
+        assert_eq!(crate::expiry::rule(c.state(), "codex-1", Kind::Subscription), Rule { on: false, days: 7 });
+        // 시점만 보내면 켜짐은 그대로, 범위 밖 시점은 맞춤
+        ipc(&mut c, json!({"cmd": "expiry", "id": "codex-1", "kind": "refill", "days": 40}));
+        assert_eq!(crate::expiry::rule(c.state(), "codex-1", Kind::Refill), Rule { on: true, days: 14 });
+        // 그 계정에 없는 종류, 없는 계정, 모르는 종류는 무시
+        for msg in [
+            json!({"cmd": "expiry", "id": "claude-1", "kind": "subscription", "on": false}),
+            json!({"cmd": "expiry", "id": "codex-9", "kind": "login", "on": false}),
+            json!({"cmd": "expiry", "id": "codex-1", "kind": "nap", "on": false}),
+        ] {
+            ipc(&mut c, msg);
+        }
+        assert!(c.state().0["expiry"].get("claude-1").is_none() && c.state().0["expiry"].get("codex-9").is_none());
+        // 설정 창: 계정 종류에 있는 항목만, 끝나는 날은 알 때만
+        let st = c.settings_state(&HostInfo::default());
+        let kinds = |i: usize| st["accounts"][i]["expiry"].as_array().unwrap().iter()
+            .map(|e| (e["kind"].as_str().unwrap().to_string(), e["on"].as_bool().unwrap(), e["days"].as_u64().unwrap(), e["ends"].is_null()))
+            .collect::<Vec<_>>();
+        let (claude, codex) = if st["accounts"][0]["provider"] == "claude" { (0, 1) } else { (1, 0) };
+        assert_eq!(kinds(claude), [("login".into(), true, 3, true), ("refill".into(), true, 1, true), ("coupon".into(), true, 1, true)]);
+        assert_eq!(kinds(codex), [("login".into(), true, 3, true), ("refill".into(), true, 14, true), ("subscription".into(), false, 7, true)]);
+        // 계정을 지우면 만료 설정도
+        ipc(&mut c, json!({"cmd": "remove", "id": "codex-1"}));
+        assert!(c.state().0["expiry"].get("codex-1").is_none());
     }
 
     #[test]
@@ -2135,7 +2153,7 @@ mod tests {
         ipc(&mut c, json!({"cmd": "meterBasis", "key": "a:5시간", "value": "default"}));
         assert!(!ui::meter_left(c.state(), "a:5시간"));
         ipc(&mut c, json!({"cmd": "alert", "key": "a:5시간", "at": 150}));
-        assert_eq!(c.state().0["alerts"]["a:5시간"]["at"], json!([99.0]), "하나만 보내도, 범위 안으로");
+        assert_eq!(c.state().0["alerts"]["a:5시간"]["at"], json!([100.0]), "하나만 보내도, 범위 안으로");
     }
 
     #[test]

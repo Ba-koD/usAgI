@@ -1,12 +1,14 @@
 import { FocusOut, Theme, CenterItem, NavItem, UiButton, Segments, Toggle } from "style.slint";
 import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import { RuleEditor } from "rule-editor.slint";
-import { Account, AccountCard, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, WidgetPreview, Dropdown, Motion, LeadTime, IntervalInput, BarLength, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow } from "components.slint";
+import { Account, AccountCard, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, WidgetPreview, Dropdown, Motion, IntervalInput, BarLength, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
 export { Account, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Motion } from "components.slint";
 
 export struct Preferences {
     widget: bool, side: string, monitor-index: int, mode: string, theme: string, locale: string, logo: string, bar-px: int, bar-min: int, bar-max: int, bar-default: int, bars: bool, basis: string, refresh: int,
-    notify: bool, nap: bool, login: bool, login-warning-days: int, refill: bool, refill-lead: int, urgent: bool, urgent-supported: bool, urgent-status: string,
+    // 사용량 알림: 그래프별 알림 전체 켜기·끄기 / 만료 알림: 로그인·리필권·쿠폰·구독 기간 전체 켜기·끄기 (종류·시점은 계정별)
+    notify: bool, usage: bool, expiry: bool,
+    urgent: bool, urgent-supported: bool, urgent-status: string,
     autostart: bool, auto-update: bool,
 }
 export struct UpdateInfo {
@@ -74,7 +76,7 @@ export component SettingsView inherits Window {
     changed dbg => { if root.dbg == "notes" { root.show-notes = true; } }
     private property <[string]> pages: [@tr("사용량"), root.windows ? @tr("위젯") : @tr("메뉴 막대"), @tr("알림"), @tr("일반"), @tr("정보")];
     private property <string> description: root.page == 1 ? (root.windows ? @tr("작업 표시줄에 사용량을 항상 표시") : @tr("메뉴 막대에 사용량을 항상 표시"))
-        : root.page == 2 ? @tr("사용량과 로그인 만료에 대한 {} 알림 설정", root.windows ? "Windows" : "macOS")
+        : root.page == 2 ? @tr("사용량·한도·만료에 대한 {} 알림 설정", root.windows ? "Windows" : "macOS")
         : root.page == 4 ? "usAgI v" + root.version : "";
     // 820px 이하: 사이드바를 아이콘 줄로. 680px 이하: 여백과 버튼 글자를 줄임
     private property <bool> narrow;
@@ -114,9 +116,9 @@ export component SettingsView inherits Window {
     }
     changed narrow => { root.sidebar-flipped = false; }
     // 조건부 줄이 생기고 없어질 때 (높이·투명도)
-    private property <float> refill-k: root.prefs.refill ? 1 : 0;
-    animate refill-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     private property <float> bars-k: root.prefs.bars ? 1 : 0;
+    private property <float> notify-k: root.prefs.notify ? 1 : 0;
+    animate notify-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     animate bars-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     // 갱신 주기(분): 미리 정한 값이면 그 칸, 아니면 직접 입력(5). 직접 입력을 누르면 값이 같아도 입력 칸을 엶
     private property <int> refresh-preset: root.prefs.refresh == 1 ? 0 : root.prefs.refresh == 3 ? 1 : root.prefs.refresh == 5 ? 2
@@ -160,7 +162,11 @@ export component SettingsView inherits Window {
                     HorizontalLayout { spacing: Theme.gap-m; height: 40px;
                         Heading { text: root.pages[root.page]; horizontal-stretch: 0; }
                         if root.page == 0: CenterItem { AddAccount { enabled: root.login.id == "" || root.login.done; } }
-                        Rectangle { horizontal-stretch: 1; }
+                        // 설명은 제목 옆 같은 줄에 (머리줄 높이가 모든 페이지에서 같고 단추 위치도 같음). 좁으면 말줄임
+                        if root.description != "": VerticalLayout { horizontal-stretch: 1; min-width: 0px; padding-top: 4px;
+                            Hint { text: root.description; wrap: no-wrap; overflow: elide; }
+                        }
+                        if root.description == "": Rectangle { horizontal-stretch: 1; }
                         if root.page == 0: CenterItem { Segments { options: [@tr("사용량"), @tr("남은 양")]; index: root.prefs.basis == "left" ? 1 : 0;
                             selected(i) => { Actions.pref("basis", i == 1 ? "left" : "used"); } } }
                         if root.page == 0: CenterItem { UiButton { text: root.small ? "" : @tr("새로고침"); icon: @image-url("icons/refresh.svg"); label: @tr("새로고침"); clicked => { Actions.command("refresh"); } } }
@@ -169,11 +175,10 @@ export component SettingsView inherits Window {
                             text: root.small ? "" : @tr("초기화"); icon: @image-url("icons/reset.svg"); danger: true; label: @tr("{} 설정 초기화", root.pages[root.page]);
                             clicked => {
                                 Actions.ask("resetPage", root.page == 1 ? "widget" : root.page == 2 ? "alerts" : "general", @tr("{} 설정 초기화", root.pages[root.page]),
-                                    root.page == 1 ? (root.windows ? @tr("위젯 표시, 위치, 표시 값, 막대 길이를 기본값으로 되돌림") : @tr("표시 값을 기본값으로 되돌림")) : root.page == 2 ? @tr("알림 켜기·끄기, 리필권·쿠폰 알림, 그래프별 알림 기준을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지")));
+                                    root.page == 1 ? (root.windows ? @tr("위젯 표시, 위치, 표시 값, 막대 길이를 기본값으로 되돌림") : @tr("표시 값을 기본값으로 되돌림")) : root.page == 2 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지")));
                             }
                         } }
                     }
-                    if root.description != "": Hint { text: root.description; }
                     if root.error != "": Banner { text: root.error; }
                     if root.install-help != "": HorizontalLayout {
                         alignment: start;
@@ -232,45 +237,46 @@ export component SettingsView inherits Window {
                                 UiButton { text: "Antigravity"; icon: @image-url("icons/antigravity.svg"); icon-colored: true; icon-color: #4285f4; clicked => { Actions.account("addNew", "antigravity", "preferExisting"); } }
                             }
                         }
+                        // 전체 설정 (켜기·끄기, 사용량·만료 알림, 방해 금지, OS 알림 설정). 그래프별 기준과 계정별 만료 종류·시점은 아래 카드에서
                         if root.page == 2: Group {
-                            PrefToggle { title: @tr("알림 받기"); subtitle: @tr("끄면 usAgI 알림이 모두 꺼짐"); key: "notify"; checked: root.prefs.notify; }
-                            Rule {}
-                            PrefToggle { title: @tr("한도 도달·리셋 알림"); subtitle: @tr("한도에 도달했을 때와 한도가 리셋됐을 때 알림"); key: "napNotify"; checked: root.prefs.nap; }
-                            Rule {}
-                            PrefToggle { title: @tr("로그인 만료 알림");
-                                subtitle: @tr("만료 예정일을 알면 {}일 전부터 한 번 알림. 날짜를 모르면 다시 연결이 필요할 때 알림", root.prefs.login-warning-days);
-                                key: "loginNotify"; checked: root.prefs.login; }
-                            Rule {}
+                            // 알림 받기 + 하위 항목(방해 금지 중에도 알림). 알림을 끄면 하위 항목을 접음
                             VerticalLayout {
-                                SettingRow { title: @tr("리필권·쿠폰 만료 알림"); subtitle: @tr("리필권과 쿠폰이 만료되기 전에 한 번 알림. 계정별 설정은 아래에서 변경");
-                                    Toggle { label: @tr("리필권·쿠폰 만료 알림"); checked: root.prefs.refill;
-                                        clicked => { Actions.pref("refillNotify", !root.prefs.refill ? "true" : "false"); } }
+                                PrefToggle { title: @tr("알림 받기"); subtitle: @tr("끄면 usAgI 알림이 모두 꺼짐"); key: "notify"; checked: root.prefs.notify; }
+                                if root.windows && root.prefs.urgent-supported: Fold { k: root.notify-k; gap: 8px;
+                                    SubToggle { title: @tr("방해 금지 중에도 알림"); subtitle: @tr("Windows 중요 알림으로 보내 방해 금지 중에도 표시");
+                                        key: "urgent"; checked: root.prefs.urgent; }
                                 }
-                                Fold { k: root.refill-k; gap: 12px;
-                                    SettingRow { title: @tr("알림 시점"); subtitle: @tr("리필권·쿠폰 만료 얼마 전에 알릴지 설정");
-                                        LeadTime { minutes: root.prefs.refill-lead; edited(v) => { Actions.pref("refillLead", "" + v); } }
-                                    }
+                                if !root.windows: Fold { k: root.notify-k; gap: 8px;
+                                    SubRow { title: @tr("방해 금지 중에도 알림"); subtitle: @tr("집중 모드 설정의 허용된 앱에 usAgI 추가 시 방해 금지 중에도 알림 표시");
+                                        UiButton { text: @tr("집중 모드 설정 열기"); small: true; clicked => { Actions.command("openFocusSettings"); } } }
                                 }
                             }
-                            if root.windows && root.prefs.urgent-supported: Rule {}
-                            if root.windows && root.prefs.urgent-supported: PrefToggle { title: @tr("방해 금지 중에도 알림"); key: "urgent"; checked: root.prefs.urgent; }
+                            Rule {}
+                            PrefToggle { title: @tr("사용량 알림"); subtitle: @tr("그래프마다 추가한 사용량·한도 도달·리셋 전 알림. 기준은 아래 카드에서 추가");
+                                key: "usageNotify"; checked: root.prefs.usage; }
+                            Rule {}
+                            PrefToggle { title: @tr("만료 알림"); subtitle: @tr("로그인·리필권·쿠폰·구독 기간이 끝나기 전에 알림. 종류·시점은 카드의 [만료 알림]에서 설정");
+                                key: "expiryNotify"; checked: root.prefs.expiry; }
                             if root.windows: Rule {}
                             if root.windows: SettingRow { title: @tr("Windows 알림 설정"); subtitle: root.prefs.urgent-status;
                                 UiButton { text: @tr("Windows 설정 열기"); clicked => { Actions.command("openNotifySettings"); } } }
                             if !root.windows: Rule {}
                             if !root.windows: SettingRow { title: @tr("macOS 알림 설정"); subtitle: @tr("알림 허용, 배너 모양, 소리 설정");
                                 UiButton { text: @tr("알림 설정 열기"); clicked => { Actions.command("openNotifySettings"); } } }
-                            if !root.windows: Rule {}
-                            if !root.windows: SettingRow { title: @tr("방해 금지 중에도 알림"); subtitle: @tr("집중 모드 설정의 허용된 앱에 usAgI 추가 시 방해 금지 중에도 알림 표시");
-                                UiButton { text: @tr("집중 모드 설정 열기"); clicked => { Actions.command("openFocusSettings"); } } }
                         }
                         if root.page == 0 || root.page == 2: VerticalLayout {
                             spacing: 10px;
-                            if root.page == 2 && root.accounts.length > 0: Section { text: @tr("계정별 알림"); }
+                            // 제목 오른쪽에 설명 (페이지 머리줄과 같은 모양)
+                            if root.page == 2 && root.accounts.length > 0: HorizontalLayout { spacing: 10px;
+                                Section { text: @tr("계정별 알림"); vertical-alignment: center; wrap: no-wrap; }
+                                Hint { text: @tr("그래프별 사용량·한도 도달(100%)·리셋 전 알림과 계정별 만료 알림"); vertical-alignment: center;
+                                    horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
+                            }
                             VerticalLayout {
                                 spacing: Theme.gap-l;
                                 for acc[i] in root.accounts: AccountCard {
                                     entry: acc; position: i; alerts-page: root.page == 2; first: i == 0; last: i + 1 == root.accounts.length;
+                                    usage-global: root.prefs.notify && root.prefs.usage; expiry-global: root.prefs.notify && root.prefs.expiry;
                                     room: root.pane-width - 2 * root.gutter;
                                 }
                             }
@@ -289,7 +295,7 @@ export component SettingsView inherits Window {
                                 }
                             }
                             Rule {}
-                            SettingRow { title: @tr("작업 표시줄 내 위치");
+                            SettingRow { title: @tr("작업 표시줄 내 위치"); subtitle: @tr("왼쪽은 작업 표시줄 왼쪽 끝, 오른쪽은 알림 영역(^) 바로 왼쪽");
                                 Segments { options: [@tr("왼쪽"), @tr("오른쪽")]; index: root.prefs.side == "left" ? 0 : 1;
                                     selected(i) => { Actions.pref("side", i == 0 ? "left" : "right"); } } }
                         }
@@ -335,7 +341,7 @@ export component SettingsView inherits Window {
                                     index: root.prefs.locale == "en" ? 1 : root.prefs.locale == "ko" ? 2 : 0;
                                     selected(i) => { Actions.pref("locale", i == 1 ? "en" : i == 2 ? "ko" : "system"); } } }
                             if root.windows: Rule {}
-                            if root.windows: SettingRow { title: @tr("로고 색"); subtitle: @tr("작업 표시줄, 제목 표시줄, 알림에 표시되는 토끼 로고의 색. 자동을 선택하면 라이트·다크 모드를 따름");
+                            if root.windows: SettingRow { title: @tr("로고 색"); subtitle: @tr("작업 표시줄·제목 표시줄·알림의 토끼 로고 색. 자동은 라이트·다크 모드를 따름");
                                 Segments { options: [@tr("자동"), @tr("흰색"), @tr("검은색")];
                                     index: root.prefs.logo == "white" ? 1 : root.prefs.logo == "ink" ? 2 : 0;
                                     selected(i) => { Actions.pref("logo", i == 1 ? "white" : i == 2 ? "ink" : "auto"); } } }
@@ -364,7 +370,9 @@ export component SettingsView inherits Window {
                                 }
                             }
                             Rule {}
-                            PrefToggle { title: root.windows ? @tr("Windows 시작 시 실행") : @tr("로그인 시 실행"); key: "autostart"; checked: root.prefs.autostart; }
+                            PrefToggle { title: root.windows ? @tr("Windows 시작 시 실행") : @tr("로그인 시 실행");
+                                subtitle: root.windows ? @tr("Windows에 로그인하면 usAgI 자동 실행") : @tr("Mac에 로그인하면 usAgI 자동 실행");
+                                key: "autostart"; checked: root.prefs.autostart; }
                             if root.location-note != "": Rule {}
                             if root.location-note != "": SettingRow { title: @tr("실행 위치"); subtitle: root.location-note; alert: true;
                                 if root.can-install: UiButton { text: @tr("설치 위치로 옮기기"); clicked => { Actions.command("installCopy"); } }

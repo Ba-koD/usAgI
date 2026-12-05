@@ -56,23 +56,6 @@ fn reset_check_at(claude: bool, at: f64, tried: Option<f64>, now: f64) -> f64 {
         _ => at,
     }
 }
-/// 리필권 만료 알림 기본 시점 (만료 몇 분 전)
-pub const DEFAULT_REFILL_LEAD_MIN: f64 = 24.0 * 60.0;
-/// 리필권 만료 알림 시점 범위 (1분 ~ 7일 전)
-pub const MAX_REFILL_LEAD_MIN: f64 = 7.0 * 24.0 * 60.0;
-
-/// 리필권 만료 알림 규칙 (켜짐, 만료 몇 분 전). 계정별 설정이 있으면 그것, 없으면 전체 설정
-pub fn refill_rule(state: &State, account_id: &str) -> (bool, f64) {
-    let on = state.pref_bool("refillNotify", false);
-    let lead = state.pref_f64("refillLead").unwrap_or(DEFAULT_REFILL_LEAD_MIN);
-    match state.0.get("refill_rules").and_then(|r| r.get(account_id)) {
-        Some(r) => (
-            r.get("on").and_then(|v| v.as_bool()).unwrap_or(on),
-            r.get("lead").and_then(|v| v.as_f64()).unwrap_or(lead).clamp(1.0, MAX_REFILL_LEAD_MIN),
-        ),
-        None => (on, lead.clamp(1.0, MAX_REFILL_LEAD_MIN)),
-    }
-}
 /// 쓰는 중이라 상태 표시줄·Codex 기록으로 새 값이 계속 들어오면 CLI 확인 간격을 이만큼 늘림
 /// (모델별 주간 한도처럼 그쪽에 없는 값만 가끔 맞추면 됨)
 const LIVE_STRETCH: f64 = 3.0;
@@ -555,7 +538,7 @@ pub fn reset_lead_max(key: &str) -> u32 {
 
 /// 사용량 기준 범위 (%)
 pub fn pct_in_range(v: f64) -> bool {
-    (1.0..100.0).contains(&v)
+    (1.0..=100.0).contains(&v)
 }
 
 /// 리셋 임박 시점 범위 (리셋 몇 분 전)
@@ -629,26 +612,43 @@ pub struct Notices {
     pub state: State,
 }
 
-/// 한도 도달 (종류, 다시 쓸 수 있는 시각).
-/// Claude는 토끼 상태(거절 메시지 또는 정확한 값 100%), Codex·Antigravity는 다 쓴 창 중 리셋이 가장 늦은 것
-fn limit_hit(snap: &Snapshot, p: &ProviderView) -> Option<(crate::logs::LimitKind, f64)> {
-    use crate::logs::LimitKind;
-    match p.id {
-        ProviderId::Claude => snap.claude_statuses.get(&p.account_id).and_then(|st| Some((st.nap_kind?, st.wake_at?))),
-        ProviderId::Codex | ProviderId::Antigravity => p.meters.iter()
-            .filter(|m| m.exact && texts::spent(m.ratio))
-            .filter_map(|m| Some((m, m.resets_at.filter(|&reset| reset > snap.now)?)))
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(m, reset)| (if m.label.ends_with("주간") { LimitKind::Weekly } else { LimitKind::Session }, reset)),
+/// 예전 "한도 도달·리셋 알림"을 켜 뒀으면 그래프마다 100%(남은 양 0%) 알림으로 옮김 (한 번만).
+/// 그래프 알림을 꺼 뒀거나 100%를 이미 넣었거나 꺼 둔 그래프는 그대로. 옮기면 예전 설정은 지움
+fn migrate_limit_alerts(state: &mut State, snap: &Snapshot) -> bool {
+    if !state.pref_bool("napNotify", false) {
+        return false;
     }
-}
-
-/// 이미 알린 한도 도달인지. 리셋 시각이 조회마다 조금씩 달라져도 10분 안쪽이면 같은 창으로 봄
-fn same_limit_hit(seen: Option<&str>, revision: u64, kind: crate::logs::LimitKind, wake: f64) -> bool {
-    let Some(seen) = seen else { return false };
-    let mut parts = seen.splitn(3, ':');
-    let (Some(rev), Some(seen_kind), Some(at)) = (parts.next(), parts.next(), parts.next()) else { return false };
-    rev == revision.to_string() && seen_kind == format!("{kind:?}") && at.parse::<f64>().is_ok_and(|at| (at - wake).abs() <= 600.0)
+    let keys: Vec<String> = snap.providers.iter()
+        .flat_map(|p| p.meters.iter().map(|m| alert_key(&p.account_id, &m.label)))
+        .collect();
+    // 그래프를 아직 모르면 (첫 값이 오기 전) 다음 확인에서
+    if keys.is_empty() {
+        return false;
+    }
+    for key in keys {
+        let set = alert_set(state, &key);
+        if !set.on || set.at.contains(&100.0) || set.at_off.contains(&100.0) {
+            continue;
+        }
+        let alerts = state.0.entry("alerts").or_insert_with(|| serde_json::json!({}));
+        if !alerts.is_object() {
+            *alerts = serde_json::json!({});
+        }
+        let Some(map) = alerts.as_object_mut() else { continue };
+        let rule = map.entry(key).or_insert_with(|| serde_json::json!({}));
+        if !rule.is_object() {
+            *rule = serde_json::json!({});
+        }
+        if let Some(rule) = rule.as_object_mut() {
+            let mut at = set.at.clone();
+            at.push(100.0);
+            rule.insert("at".into(), serde_json::json!(at));
+        }
+    }
+    if let Some(prefs) = state.0.get_mut("prefs").and_then(|p| p.as_object_mut()) {
+        prefs.remove("napNotify");
+    }
+    true
 }
 
 impl Notices {
@@ -656,39 +656,33 @@ impl Notices {
         Self { state: State::load() }
     }
 
-    /// 보낼 알림 (제목, 내용). 같은 알림은 창(리셋 시각)마다 한 번.
-    pub fn check(&mut self, prev: Option<&Snapshot>, snap: &Snapshot, cfg: &Config) -> Vec<(String, String)> {
+    /// 보낼 알림 (제목, 내용). 같은 알림은 창(리셋 시각)·만료 시각마다 한 번.
+    /// 사용량 알림(그래프별 기준·리셋 전·복합)과 만료 알림(로그인·리필권·쿠폰·구독 기간)은 각각 전체 켜기·끄기를 따름
+    pub fn check(&mut self, snap: &Snapshot, cfg: &Config) -> Vec<(String, String)> {
+        let mut dirty = migrate_limit_alerts(&mut self.state, snap);
         if !cfg.notify {
+            if dirty {
+                self.state.save();
+            }
             return Vec::new(); // 전체 알림 끔
         }
         let mut out = Vec::new();
-        let mut dirty = false;
-        // 한도 도달·리셋은 선택 사항. 로그인 만료 알림은 기본으로 켬.
-        let nap_on = self.state.pref_bool("napNotify", false);
-        let login_on = self.state.pref_bool("loginNotify", true);
-        for provider in snap.providers.iter().filter(|p| nap_on && !snap.logged_out(&p.account_id)) {
-            let id = &provider.account_id;
-            let state_key = format!("nap:{id}");
-            let revision = snap.revisions.get(id).copied().unwrap_or(0);
-            if let Some((kind, wake)) = limit_hit(snap, provider) {
-                if !same_limit_hit(self.state.get_str(&state_key), revision, kind, wake) {
-                    self.state.set_str(&state_key, &format!("{revision}:{kind:?}:{}", wake as i64));
-                    dirty = true;
-                    let (title, body) = texts::nap_notice(kind, wake, snap.now);
-                    out.push((title, format!("{} · {body}", provider.name)));
-                }
-            } else if prev.is_some_and(|previous| {
-                previous.revisions.get(id) == snap.revisions.get(id)
-                    && previous.providers.iter().find(|p| p.account_id == *id)
-                        .and_then(|p| limit_hit(previous, p))
-                        .is_some_and(|(_, wake)| wake <= snap.now)
-            }) {
-                let (title, body) = texts::wake_notice();
-                out.push((title, format!("{} · {body}", provider.name)));
-            }
-        }
-        // Warn once per login. If no advance warning was sent, notify on expiry.
-        for (id, l) in snap.logins.iter().filter(|_| login_on) {
+        let usage_on = self.state.pref_bool("usageNotify", true);
+        let expiry_on = crate::expiry::enabled(&self.state);
+        let rule = |state: &State, id: &str, kind| crate::expiry::rule(state, id, kind);
+        let provider_name = |id: &str| -> String {
+            snap.providers.iter().find(|p| p.account_id == id).map(|p| p.name.clone()).unwrap_or_else(|| {
+                ProviderId::of(id.rsplit_once('-').map_or(id, |(provider, _)| provider)).map_or("Claude", ProviderId::name).into()
+            })
+        };
+        // 로그인 만료: 로그인마다 정한 날 수 전에 한 번. 미리 알리지 못했으면 끊겼을 때
+        let logins: Vec<_> = snap.logins.iter()
+            .filter_map(|(id, l)| {
+                let r = rule(&self.state, id, crate::expiry::Kind::Login);
+                (expiry_on && r.on).then_some((id, l, r.days))
+            })
+            .collect();
+        for (id, l, days) in logins {
             let key = format!("login:{id}");
             let warning_key = format!("login-expiry:{id}");
             let revision = snap.revisions.get(id).copied().unwrap_or(0);
@@ -734,7 +728,7 @@ impl Notices {
                     dirty |= self.state.0.remove(&key).is_some();
                     if !already_warned {
                         dirty |= self.state.0.remove(&warning_key).is_some();
-                        if let Some(expiry) = l.sign_in_expiry.filter(|expiry| expiry.warning_due(snap.now)) {
+                        if let Some(expiry) = l.sign_in_expiry.filter(|expiry| expiry.warning_due(snap.now, days)) {
                             self.state.set_str(&warning_key, &format!("{revision}:{}", expiry.expires_at as i64));
                             dirty = true;
                             let (name, end) = (name(), texts::fmt_clock(expiry.expires_at, snap.now));
@@ -751,11 +745,11 @@ impl Notices {
                 _ => {}
             }
         }
-        // 리필권 만료 임박: 정한 시간 전부터, 만료 시각마다 한 번 (계정별 설정 우선)
-        for p in &snap.providers {
+        // 리필권 만료 임박: 계정별로 정한 날 수 전부터, 만료 시각마다 한 번
+        for p in snap.providers.iter().filter(|_| expiry_on) {
             let Some(r) = p.refills.as_ref().filter(|r| r.available > 0) else { continue };
-            let (on, lead) = refill_rule(&self.state, &p.account_id);
-            let Some(at) = r.expires_at.filter(|&t| on && t > snap.now && t - snap.now <= lead * 60.0) else { continue };
+            let refill = rule(&self.state, &p.account_id, crate::expiry::Kind::Refill);
+            let Some(at) = r.expires_at.filter(|&t| refill.due(t, snap.now)) else { continue };
             let key = format!("refill:{}", p.account_id);
             let stamp = ((at / 60.0).round() as i64).to_string();
             if self.state.get_str(&key) == Some(stamp.as_str()) {
@@ -772,12 +766,11 @@ impl Notices {
                 ),
             ));
         }
-        // Claude 쿠폰 만료 임박: 리필권과 같은 설정, 가장 먼저 만료되는 쿠폰의 만료 시각마다 한 번
-        for p in &snap.providers {
+        // Claude 쿠폰 만료 임박: 가장 먼저 만료되는 쿠폰의 만료 시각마다 한 번
+        for p in snap.providers.iter().filter(|_| expiry_on) {
             let Some(c) = p.coupons.iter().filter(|c| c.expires_at > snap.now).min_by(|a, b| a.expires_at.total_cmp(&b.expires_at)) else { continue };
-            let (on, lead) = refill_rule(&self.state, &p.account_id);
             let at = c.expires_at;
-            if !on || at - snap.now > lead * 60.0 {
+            if !rule(&self.state, &p.account_id, crate::expiry::Kind::Coupon).due(at, snap.now) {
                 continue;
             }
             let key = format!("coupon:{}", p.account_id);
@@ -796,15 +789,38 @@ impl Notices {
                 ),
             ));
         }
+        // 구독 기간 만료 임박 (Codex): 끝나는 시각마다 한 번
+        for (id, until) in snap.logins.iter().filter(|_| expiry_on).filter_map(|(id, l)| Some((id, l.subscription_until?))) {
+            if !rule(&self.state, id, crate::expiry::Kind::Subscription).due(until, snap.now) {
+                continue;
+            }
+            let key = format!("subscription:{id}");
+            let stamp = ((until / 60.0).round() as i64).to_string();
+            if self.state.get_str(&key) == Some(stamp.as_str()) {
+                continue;
+            }
+            self.state.set_str(&key, &stamp);
+            dirty = true;
+            let (name, left, clock) = (provider_name(id), texts::fmt_duration(until - snap.now), texts::fmt_clock(until, snap.now));
+            out.push((
+                crate::tr!("구독 기간 만료 임박", "Subscription ending soon").into(),
+                crate::tr!(
+                    format!("{name} 구독 기간 · {left} 뒤 만료 ({clock})"),
+                    format!("{name}: subscription ends in {left} ({clock})")
+                ),
+            ));
+        }
         // 사용량별 알림: 넘은 기준 중 가장 높은 것 하나만, 창마다 한 번
-        for p in &snap.providers {
+        for p in snap.providers.iter().filter(|_| usage_on) {
             for m in p.meters.iter().filter(|m| m.exact) {
                 let key = alert_key(&p.account_id, &m.label);
                 let (on, thresholds) = alert_rule(&self.state, &key);
                 if !on {
                     continue;
                 }
-                let Some(&hit) = thresholds.iter().rev().find(|&&t| m.ratio >= t / 100.0) else { continue };
+                // 100%(남은 양 0%)는 화면의 "소진"과 같은 기준
+                let Some(&hit) = thresholds.iter().rev()
+                    .find(|&&t| if t >= 100.0 { texts::spent(m.ratio) } else { m.ratio >= t / 100.0 }) else { continue };
                 let bucket = m.resets_at.map(|r| (r / 600.0).round() as i64).unwrap_or((snap.now / DAY) as i64);
                 let seen_key = format!("tired:{key}");
                 let prev_seen = self.state.get_str(&seen_key).unwrap_or("").to_string();
@@ -816,12 +832,16 @@ impl Notices {
                     self.state.set_str(&seen_key, &format!("{bucket}:{hit}"));
                     dirty = true;
                     let st = snap.claude_statuses.get(&p.account_id);
-                    out.push(texts::tired_notice(&p.name, &m.label, m.ratio, st));
+                    out.push(if hit >= 100.0 {
+                        texts::spent_notice(&p.name, &m.label, m.resets_at, snap.now)
+                    } else {
+                        texts::tired_notice(&p.name, &m.label, m.ratio, st)
+                    });
                 }
             }
         }
         // 리셋 임박: 켜 둔 시점 중 지금 맞는 가장 작은 것 하나만, 창마다 한 번
-        for p in &snap.providers {
+        for p in snap.providers.iter().filter(|_| usage_on) {
             for m in p.meters.iter().filter(|m| m.exact && m.ratio > 0.0) {
                 let Some(reset) = m.resets_at.filter(|&r| r > snap.now) else { continue };
                 let key = alert_key(&p.account_id, &m.label);
@@ -844,9 +864,11 @@ impl Notices {
                 }
             }
         }
-        let compound = self.compound_usage(snap, snap.now);
-        dirty |= !compound.is_empty();
-        out.extend(compound);
+        if usage_on {
+            let compound = self.compound_usage(snap, snap.now);
+            dirty |= !compound.is_empty();
+            out.extend(compound);
+        }
         if dirty {
             self.state.save();
         }
@@ -1797,7 +1819,9 @@ fn mock_snapshot(now: f64) -> Snapshot {
             balance: acc.is_claude().then(|| bridge::Balance { amount: 62.5, currency: "USD".into(), auto_reload: Some(true) }),
             trouble: None,
         });
-        logins.insert(acc.id.clone(), LoginStatus { logged_in: Some(true), checked_at: now, ..Default::default() });
+        // Codex 카드의 구독 기간 표시 확인용
+        let subscription_until = (id == ProviderId::Codex).then_some(now + 23.0 * DAY);
+        logins.insert(acc.id.clone(), LoginStatus { logged_in: Some(true), checked_at: now, subscription_until, ..Default::default() });
     }
     let revisions = accounts.iter().map(|a| (a.id.clone(), a.revision)).collect();
     Snapshot { now, claude: None, providers, logins, probes: HashMap::new(), revisions, claude_statuses: HashMap::new() }
@@ -1961,11 +1985,19 @@ mod tests {
             claude_statuses: HashMap::new(), revisions: HashMap::new(),
         };
         let cfg = Config::default();
-        assert_eq!(n.check(None, &mk(0.4), &cfg).len(), 0);
-        assert_eq!(n.check(None, &mk(0.55), &cfg).len(), 1); // 50%
-        assert_eq!(n.check(None, &mk(0.6), &cfg).len(), 0); // 같은 기준 다시 안 알림
-        assert_eq!(n.check(None, &mk(0.85), &cfg).len(), 1); // 80%
-        assert_eq!(n.check(None, &mk(0.9), &cfg).len(), 0);
+        assert_eq!(n.check(&mk(0.4), &cfg).len(), 0);
+        assert_eq!(n.check(&mk(0.55), &cfg).len(), 1); // 50%
+        assert_eq!(n.check(&mk(0.6), &cfg).len(), 0); // 같은 기준 다시 안 알림
+        assert_eq!(n.check(&mk(0.85), &cfg).len(), 1); // 80%
+        assert_eq!(n.check(&mk(0.9), &cfg).len(), 0);
+        // 100%(남은 양 0%): 화면의 "소진"과 같은 기준에서 한 번, 리셋 시각과 함께
+        n.state.0.insert("alerts".into(), serde_json::json!({ "claude-1:5시간": { "on": true, "at": [80, 100] } }));
+        assert_eq!(alert_rule(&n.state, "claude-1:5시간"), (true, vec![80.0, 100.0]));
+        assert_eq!(n.check(&mk(0.99), &cfg).len(), 0, "99%는 아직 소진 아님");
+        let spent = n.check(&mk(0.996), &cfg);
+        assert_eq!(spent.len(), 1);
+        assert!(spent[0].1.contains("한도 도달") && spent[0].1.contains("리셋"), "{:?}", spent[0]);
+        assert_eq!(n.check(&mk(1.0), &cfg).len(), 0);
     }
 
     #[test]
@@ -2000,16 +2032,28 @@ mod tests {
         };
         let cfg = Config::default();
         let soon = mk(now + 2.0 * HOUR);
-        assert!(n.check(None, &soon, &cfg).is_empty(), "기본은 리필권·쿠폰 알림 꺼짐");
-        n.state.0.insert("prefs".into(), serde_json::json!({ "refillNotify": true }));
-        let sent = n.check(None, &soon, &cfg);
+        // 예전에 리필권·쿠폰 알림을 꺼 뒀으면 그대로
+        n.state.0.insert("prefs".into(), serde_json::json!({ "refillNotify": false }));
+        assert!(n.check(&soon, &cfg).is_empty(), "예전 설정: 리필권·쿠폰 알림 꺼짐");
+        // 처음 설치(예전 설정 없음): 켜짐, 하루 전
+        n.state.0.remove("prefs");
+        let sent = n.check(&soon, &cfg);
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, "쿠폰 만료 임박");
         assert!(sent[0].1.starts_with("Claude 쿠폰 $50 · "), "{}", sent[0].1);
-        assert!(n.check(None, &soon, &cfg).is_empty(), "같은 만료는 한 번만");
-        assert!(n.check(None, &mk(now + 3.0 * DAY), &cfg).is_empty(), "기본 시점(하루 전)보다 이름");
-        n.state.0.insert("refill_rules".into(), serde_json::json!({ "claude-1": { "on": false } }));
-        assert!(n.check(None, &mk(now + HOUR), &cfg).is_empty(), "계정별 끔");
+        assert!(n.check(&soon, &cfg).is_empty(), "같은 만료는 한 번만");
+        assert!(n.check(&mk(now + 3.0 * DAY), &cfg).is_empty(), "기본 시점(하루 전)보다 이름");
+        // 계정별 시점: 5일 전으로 바꾸면 3일 남은 쿠폰도 알림
+        crate::expiry::set(&mut n.state, "claude-1", crate::expiry::Kind::Coupon, true, 5.0);
+        assert_eq!(n.check(&mk(now + 3.0 * DAY), &cfg).len(), 1);
+        // 계정별 끔, 전체 만료 알림 끔
+        crate::expiry::set(&mut n.state, "claude-1", crate::expiry::Kind::Coupon, false, 5.0);
+        assert!(n.check(&mk(now + HOUR), &cfg).is_empty(), "계정별 끔");
+        crate::expiry::set(&mut n.state, "claude-1", crate::expiry::Kind::Coupon, true, 5.0);
+        n.state.set_pref("expiryNotify", serde_json::json!(false));
+        assert!(n.check(&mk(now + 2.0 * HOUR), &cfg).is_empty(), "전체 만료 알림 끔");
+        n.state.set_pref("expiryNotify", serde_json::json!(true));
+        assert_eq!(n.check(&mk(now + 2.0 * HOUR), &cfg).len(), 1);
     }
 
     #[test]
@@ -2019,7 +2063,7 @@ mod tests {
             "alerts".into(),
             serde_json::json!({
                 "a:5시간": { "on": false, "at": 80 },
-                "a:주간": { "at": [80, 50, 0, 100, 50], "at_off": [80, 30], "before": [30, 10, 10, 20000], "before_off": [10, 60] },
+                "a:주간": { "at": [80, 50, 0, 101, 100, 50], "at_off": [80, 30], "before": [30, 10, 10, 20000], "before_off": [10, 60] },
             }),
         );
         // 예전 형식 (on/at만, at이 숫자 하나)
@@ -2031,9 +2075,9 @@ mod tests {
         let s = alert_set(&st, "a:주간");
         assert_eq!(
             s,
-            AlertSet { on: true, at: vec![50.0, 80.0], at_off: vec![30.0], before: vec![10.0, 30.0], before_off: vec![60.0] }
+            AlertSet { on: true, at: vec![50.0, 80.0, 100.0], at_off: vec![30.0], before: vec![10.0, 30.0], before_off: vec![60.0] }
         );
-        assert_eq!(alert_rule(&st, "a:주간"), (true, vec![50.0, 80.0]));
+        assert_eq!(alert_rule(&st, "a:주간"), (true, vec![50.0, 80.0, 100.0]));
         // 설정 없음: 켜짐, 기준 없음
         let none = alert_set(&st, "a:없음");
         assert!(none.on && none.at.is_empty() && none.before.is_empty());
@@ -2081,58 +2125,77 @@ mod tests {
     }
 
     #[test]
-    fn codex_limit_reached_and_reset_alerts() {
+    fn old_limit_alerts_become_full_usage_alerts_once() {
         let mut n = Notices { state: State::default() };
         n.state.set_pref("loginNotify", serde_json::json!(false));
+        n.state.set_pref("napNotify", serde_json::json!(true));
+        // 그래프 알림을 꺼 둔 그래프, 100%를 꺼 둔 그래프는 그대로
+        n.state.0.insert("alerts".into(), serde_json::json!({
+            "codex-1:5시간": { "at": [80] },
+            "codex-1:주간": { "on": false },
+            "codex-1:2일": { "at_off": [100] },
+        }));
         let cfg = Config::default();
         let reset = time::now() + 2.0 * HOUR;
-        let weekly = reset + 3.0 * DAY;
-        let at = |now: f64, week_ratio: f64, five_reset: f64| codex_snap(now, &[("5시간", 1.0, five_reset), ("주간", week_ratio, weekly)]);
-        let first = at(reset - HOUR, 0.4, reset);
-        assert!(n.check(None, &first, &cfg).is_empty(), "기본은 한도 도달·리셋 알림 꺼짐");
-        n.state.set_pref("napNotify", serde_json::json!(true));
-        let sent = n.check(None, &first, &cfg);
+        let windows = |ratio: f64| codex_snap(reset - HOUR, &[("5시간", ratio, reset), ("주간", 0.4, reset + DAY), ("2일", 0.2, reset + DAY)]);
+        // 그래프를 아직 모르면 옮기지 않고 기다림
+        let mut empty = windows(0.5);
+        empty.providers[0].meters.clear();
+        assert!(n.check(&empty, &cfg).is_empty());
+        assert!(n.state.pref_bool("napNotify", false));
+        assert!(n.check(&windows(0.5), &cfg).is_empty());
+        assert!(!n.state.pref_bool("napNotify", false), "옮긴 뒤 예전 설정은 지움");
+        assert_eq!(alert_rule(&n.state, "codex-1:5시간"), (true, vec![80.0, 100.0]));
+        assert_eq!(alert_set(&n.state, "codex-1:주간"), AlertSet { on: false, at: vec![], at_off: vec![], before: vec![], before_off: vec![] });
+        assert_eq!(alert_set(&n.state, "codex-1:2일").at, Vec::<f64>::new());
+        // 다 쓰면 100% 알림 (리셋 시각과 함께), 같은 창은 한 번만
+        let sent = n.check(&windows(1.0), &cfg);
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, "한도 도달");
-        assert!(sent[0].1.starts_with("Codex · 세션 한도 도달. "), "{}", sent[0].1);
-        // 다음 조회에서 리셋 시각이 몇 초 달라져도 같은 창은 한 번만
-        let later = at(reset - 1800.0, 0.4, reset + 3.0);
-        assert!(n.check(Some(&first), &later, &cfg).is_empty());
-        // 리셋 시각이 지나면 한 번 알림
-        let after = at(reset + 5.0, 0.4, reset + 3.0);
-        let woke = n.check(Some(&later), &after, &cfg);
-        assert_eq!(woke.len(), 1);
-        assert_eq!(woke[0], ("한도 리셋".into(), "Codex · 한도 리셋 완료. 다시 사용 가능.".into()));
-        assert!(n.check(Some(&after), &at(reset + 60.0, 0.4, reset + 3.0), &cfg).is_empty());
-        // 5시간·주간을 모두 다 쓰면 다시 쓸 수 있는 늦은 리셋(주간)으로 알림
-        let both = at(reset + 120.0, 1.0, reset + 5.0 * HOUR);
-        let sent = n.check(None, &both, &cfg);
-        assert_eq!(sent.len(), 1);
-        assert!(sent[0].1.starts_with("Codex · 주간 한도 도달. "), "{}", sent[0].1);
-        // 로그아웃된 계정은 알리지 않음
-        let mut quiet = Notices { state: State::default() };
-        quiet.state.set_pref("loginNotify", serde_json::json!(false));
-        quiet.state.set_pref("napNotify", serde_json::json!(true));
-        let mut out = at(reset - HOUR, 0.4, reset);
-        out.logins.insert("codex-1".into(), LoginStatus { logged_in: Some(false), ..Default::default() });
-        assert!(quiet.check(None, &out, &cfg).is_empty());
+        assert!(sent[0].1.starts_with("Codex 5시간 한도 도달. "), "{}", sent[0].1);
+        assert!(n.check(&windows(1.0), &cfg).is_empty());
+        // 지운 100% 알림은 다시 넣지 않음
+        n.state.0["alerts"]["codex-1:5시간"]["at"] = serde_json::json!([80]);
+        n.check(&windows(0.5), &cfg);
+        assert_eq!(alert_rule(&n.state, "codex-1:5시간").1, vec![80.0]);
     }
 
     #[test]
-    fn claude_limit_alerts_follow_the_rabbit_status() {
+    fn usage_switch_silences_graph_alerts_only() {
         let mut n = Notices { state: State::default() };
         n.state.set_pref("loginNotify", serde_json::json!(false));
-        n.state.set_pref("napNotify", serde_json::json!(true));
+        n.state.0.insert("alerts".into(), serde_json::json!({ "claude-1:5시간": { "at": [50], "before": [30] } }));
+        let cfg = Config::default();
+        let reset = time::now() + HOUR;
+        let snap = reset_snap(reset - 20.0 * 60.0, reset, 0.6);
+        n.state.set_pref("usageNotify", serde_json::json!(false));
+        assert!(n.check(&snap, &cfg).is_empty(), "사용량·리셋 전 알림 모두 끔");
+        n.state.set_pref("usageNotify", serde_json::json!(true));
+        let sent = n.check(&snap, &cfg);
+        assert_eq!(sent.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["사용량 알림", "리셋 임박"]);
+    }
+
+    #[test]
+    fn subscription_end_alert_follows_the_account_rule() {
+        let mut n = Notices { state: State::default() };
         let cfg = Config::default();
         let now = time::now();
-        let mut snap = reset_snap(now, now + HOUR, 0.3);
-        let mut st = Tracker::new().status(now);
-        (st.nap_kind, st.wake_at) = (Some(crate::logs::LimitKind::Weekly), Some(now + DAY));
-        snap.claude_statuses.insert("claude-1".into(), st);
-        let sent = n.check(None, &snap, &cfg);
+        let mut snap = codex_snap(now, &[("5시간", 0.1, now + HOUR)]);
+        let login = |until: f64| LoginStatus { logged_in: Some(true), subscription_until: Some(until), ..Default::default() };
+        snap.logins.insert("codex-1".into(), login(now + 5.0 * DAY));
+        assert!(n.check(&snap, &cfg).is_empty(), "기본 3일 전: 5일 남음");
+        snap.logins.insert("codex-1".into(), login(now + 2.0 * DAY));
+        let sent = n.check(&snap, &cfg);
         assert_eq!(sent.len(), 1);
-        assert!(sent[0].1.starts_with("Claude · 주간 한도 도달. "), "{}", sent[0].1);
-        assert!(n.check(Some(&snap), &snap, &cfg).is_empty(), "같은 창은 한 번만");
+        assert_eq!(sent[0].0, "구독 기간 만료 임박");
+        assert!(sent[0].1.starts_with("Codex 구독 기간 · 2일 뒤 만료 ("), "{}", sent[0].1);
+        assert!(n.check(&snap, &cfg).is_empty(), "같은 종료 시각은 한 번만");
+        // 새 기간(종료 시각이 바뀜)은 다시, 계정별로 끄면 없음
+        snap.logins.insert("codex-1".into(), login(now + 2.0 * DAY + HOUR));
+        crate::expiry::set(&mut n.state, "codex-1", crate::expiry::Kind::Subscription, false, 3.0);
+        assert!(n.check(&snap, &cfg).is_empty());
+        crate::expiry::set(&mut n.state, "codex-1", crate::expiry::Kind::Subscription, true, 3.0);
+        assert_eq!(n.check(&snap, &cfg).len(), 1);
     }
 
     #[test]
@@ -2142,26 +2205,26 @@ mod tests {
         let cfg = Config::default();
         let reset = time::now() + 3.0 * HOUR;
         let at = |left_min: f64| reset_snap(reset - left_min * 60.0, reset, 0.3);
-        assert!(n.check(None, &at(120.0), &cfg).is_empty(), "아직 어느 시점에도 안 맞음");
-        let first = n.check(None, &at(50.0), &cfg);
+        assert!(n.check(&at(120.0), &cfg).is_empty(), "아직 어느 시점에도 안 맞음");
+        let first = n.check(&at(50.0), &cfg);
         assert_eq!(first.len(), 1, "60분 전 기준");
         assert_eq!(first[0].0, "리셋 임박");
         assert!(first[0].1.starts_with("Claude 5시간 한도 50분 뒤 리셋 ("), "{}", first[0].1);
-        assert!(n.check(None, &at(40.0), &cfg).is_empty(), "같은 창에서 다시 안 알림");
-        assert_eq!(n.check(None, &at(25.0), &cfg).len(), 1, "30분 전 기준");
+        assert!(n.check(&at(40.0), &cfg).is_empty(), "같은 창에서 다시 안 알림");
+        assert_eq!(n.check(&at(25.0), &cfg).len(), 1, "30분 전 기준");
         // 창 안에서 다시 시작해도 이미 보낸 시점은 생략
         let mut again = Notices { state: n.state.clone() };
-        assert!(again.check(None, &at(20.0), &cfg).is_empty());
-        assert_eq!(again.check(None, &at(5.0), &cfg).len(), 1, "10분 전 기준");
-        assert!(again.check(None, &at(4.0), &cfg).is_empty());
+        assert!(again.check(&at(20.0), &cfg).is_empty());
+        assert_eq!(again.check(&at(5.0), &cfg).len(), 1, "10분 전 기준");
+        assert!(again.check(&at(4.0), &cfg).is_empty());
         // 창 중간에 처음 보면 맞는 시점 중 가장 작은 것 하나만 (더 큰 시점은 보낸 것으로 봄)
         let mut late = Notices { state: State::default() };
         late.state.0.insert("alerts".into(), n.state.0["alerts"].clone());
-        assert_eq!(late.check(None, &at(5.0), &cfg).len(), 1);
-        assert!(late.check(None, &at(3.0), &cfg).is_empty());
+        assert_eq!(late.check(&at(5.0), &cfg).len(), 1);
+        assert!(late.check(&at(3.0), &cfg).is_empty());
         // 다음 창은 다시 알림
         let next = reset + 5.0 * HOUR;
-        assert_eq!(late.check(None, &reset_snap(next - 300.0, next, 0.3), &cfg).len(), 1);
+        assert_eq!(late.check(&reset_snap(next - 300.0, next, 0.3), &cfg).len(), 1);
     }
 
     #[test]
@@ -2171,7 +2234,7 @@ mod tests {
         let quiet = |rule: serde_json::Value, cfg: &Config| {
             let mut n = Notices { state: State::default() };
             n.state.0.insert("alerts".into(), serde_json::json!({ "claude-1:5시간": rule }));
-            n.check(None, &snap, cfg).is_empty()
+            n.check(&snap, cfg).is_empty()
         };
         let cfg = Config::default();
         assert!(!quiet(serde_json::json!({ "before": [10] }), &cfg), "켜 둔 시점은 알림");
@@ -2181,7 +2244,7 @@ mod tests {
         // 쓴 양이 없으면 리셋 알림 없음
         let mut n = Notices { state: State::default() };
         n.state.0.insert("alerts".into(), serde_json::json!({ "claude-1:5시간": { "before": [10] } }));
-        assert!(n.check(None, &reset_snap(reset - 300.0, reset, 0.0), &cfg).is_empty());
+        assert!(n.check(&reset_snap(reset - 300.0, reset, 0.0), &cfg).is_empty());
     }
 
     #[test]
@@ -2191,7 +2254,7 @@ mod tests {
         snap.providers[0].show = false;
         let mut notices = Notices { state: State::default() };
         notices.state.0.insert("alerts".into(), serde_json::json!({ "claude-1:5시간": { "at": [50], "before": [10] } }));
-        assert_eq!(notices.check(None, &snap, &Config::default()).len(), 2);
+        assert_eq!(notices.check(&snap, &Config::default()).len(), 2);
     }
 
     #[test]
@@ -2217,10 +2280,10 @@ mod tests {
         snap.logins.insert("claude-1".into(), LoginStatus { logged_in: Some(false), ..Default::default() });
         let cfg = Config::default();
         n.state.set_pref("loginNotify", serde_json::json!(false));
-        assert!(n.check(None, &snap, &cfg).is_empty(), "설정에서 껐으면 로그인 만료 알림 없음");
+        assert!(n.check(&snap, &cfg).is_empty(), "설정에서 껐으면 로그인 만료 알림 없음");
         n.state.set_pref("loginNotify", serde_json::json!(true));
-        assert_eq!(n.check(None, &snap, &cfg).len(), 1);
-        assert!(n.check(None, &snap, &cfg).is_empty(), "한 번만");
+        assert_eq!(n.check(&snap, &cfg).len(), 1);
+        assert!(n.check(&snap, &cfg).is_empty(), "한 번만");
     }
 
     #[test]
@@ -2233,23 +2296,23 @@ mod tests {
         ));
         let cfg = Config::default();
         let mut notices = Notices { state: State::default() };
-        assert!(notices.check(None, &snap, &cfg).is_empty());
+        assert!(notices.check(&snap, &cfg).is_empty());
 
         snap.now = expiry - 3.0 * DAY;
-        assert_eq!(notices.check(None, &snap, &cfg).len(), 1);
+        assert_eq!(notices.check(&snap, &cfg).len(), 1);
         let mut notices = Notices::load();
-        assert!(notices.check(None, &snap, &cfg).is_empty());
+        assert!(notices.check(&snap, &cfg).is_empty());
 
         snap.now = expiry + DAY;
         snap.logins.insert("claude-1".into(), LoginStatus { logged_in: Some(false), ..Default::default() });
-        assert!(notices.check(None, &snap, &cfg).is_empty(), "no second alert on expiry");
+        assert!(notices.check(&snap, &cfg).is_empty(), "no second alert on expiry");
 
         snap.revisions.insert("claude-1".into(), 2);
         snap.now = time::parse_iso("2027-01-18T12:00:00Z").unwrap();
         snap.logins.insert("claude-1".into(), crate::login::parse_claude(
             "Sign-in ends: 2027-01-20T12:00:00Z",
         ));
-        assert_eq!(notices.check(None, &snap, &cfg).len(), 1);
+        assert_eq!(notices.check(&snap, &cfg).len(), 1);
     }
 
     #[test]
@@ -2416,7 +2479,7 @@ mod tests {
         let mut n = Notices { state: State::default() };
         n.state.set_pref("loginNotify", serde_json::json!(false));
         n.state.0.insert("alerts".into(), serde_json::json!({ "claude-1:5시간": { "at": [50] } }));
-        assert!(n.check(None, &snap, &Config::default()).is_empty());
+        assert!(n.check(&snap, &Config::default()).is_empty());
     }
 
     #[test]

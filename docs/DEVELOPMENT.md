@@ -15,6 +15,7 @@
 - 요금제 표시: Claude는 Claude Code 프로필의 `organizationRateLimitTier`(예: Max 5x), ChatGPT는 Codex의 요금제 ID(prolite/pro/promax → Pro 100/200/500)
 - 로그인: 공식 `claude auth login`과 `codex login`이 처리. 세션이 만료되면 계정 카드의 **다시 로그인**으로 다시 연결
 - Codex 파일 로그인은 `chatgpt.com`의 Codex 백엔드에서 한 번에 사용량 조회. 사용 가능한 리필권의 만료 정보가 빠져 있으면 세부 정보도 읽음
+- ChatGPT 구독 기간: Codex 로그인의 ID 토큰 클레임 `chatgpt_subscription_active_until`. 올바른 날짜이고 아직 지나지 않았을 때만 표시·알림
 - Claude Code 파일 로그인은 `user:profile` 권한이 있는 액세스 토큰으로 `api.anthropic.com`의 OAuth 사용량 응답을 한 번 읽음
 - 유효한 Claude 파일 세션이 있으면 시작과 설정창 열기 시 로그인 상태를 로컬에서 확인. 서버가 세션을 거부하면 CLI로 전환하고, 요청 제한 응답의 대기 시간 동안 사용량 갱신을 보류
 - OS 보안 저장소, 만료된 파일 로그인, 별도 백엔드 설정은 CLI 경로로 처리

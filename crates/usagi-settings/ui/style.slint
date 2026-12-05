@@ -161,15 +161,18 @@ export component Segments inherits Rectangle {
 
 export component Toggle inherits ClickTarget {
     in property <bool> checked;
+    // 하위 항목용 한 단계 작은 스위치
+    in property <bool> small;
+    private property <length> pad: root.small ? 3px : 4px;
     accessible-role: checkbox; accessible-checkable: true; accessible-checked: checked;
-    width: 40px; height: 22px;
-    border-radius: 11px; border-width: 1px;
+    width: root.small ? 34px : 40px; height: root.small ? 18px : 22px;
+    border-radius: self.height / 2; border-width: 1px;
     border-color: root.checked || root.focused ? Theme.accent : Theme.faint;
     background: root.checked ? Theme.accent : transparent;
     animate background { duration: 150ms; }
     Rectangle {
-        width: 14px; height: 14px; y: 4px; x: root.checked ? root.width - self.width - 4px : 4px;
-        border-radius: 7px; background: root.checked ? #fff : Theme.faint;
+        width: root.height - 2 * root.pad; height: self.width; y: root.pad; x: root.checked ? root.width - self.width - root.pad : root.pad;
+        border-radius: self.width / 2; background: root.checked ? #fff : Theme.faint;
         animate x { duration: 150ms; easing: ease-out; }
     }
 }

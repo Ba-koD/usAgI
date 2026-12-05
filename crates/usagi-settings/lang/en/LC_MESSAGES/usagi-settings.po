@@ -48,11 +48,6 @@ msgctxt "SettingsView"
 msgid "메뉴 막대에 사용량을 항상 표시"
 msgstr "Usage always visible in the menu bar"
 
-#: ui/settings.slint:71
-msgctxt "SettingsView"
-msgid "사용량과 로그인 만료에 대한 {} 알림 설정"
-msgstr "Manage {} notifications for usage and sign-in expiry"
-
 #: ui/settings.slint:139
 msgctxt "SettingsView"
 msgid "남은 양"
@@ -87,11 +82,6 @@ msgstr "Widget visibility, position, shown value and bar length go back to defau
 msgctxt "SettingsView"
 msgid "표시 값을 기본값으로 되돌림"
 msgstr "The shown value goes back to its default"
-
-#: ui/settings.slint:147
-msgctxt "SettingsView"
-msgid "알림 켜기·끄기, 리필권·쿠폰 알림, 그래프별 알림 기준을 기본값으로 되돌림. 계정·로그인은 유지"
-msgstr "Alert switches, refill and coupon alerts and per-graph alerts go back to defaults. Accounts and logins stay"
 
 #: ui/settings.slint:147
 msgctxt "SettingsView"
@@ -172,26 +162,6 @@ msgctxt "SettingsView"
 msgid "끄면 usAgI 알림이 모두 꺼짐"
 msgstr "Turning this off stops all usAgI alerts"
 
-#: ui/settings.slint:204
-msgctxt "SettingsView"
-msgid "한도 도달·리셋 알림"
-msgstr "Limit and reset alerts"
-
-#: ui/settings.slint:204
-msgctxt "SettingsView"
-msgid "한도에 도달했을 때와 한도가 리셋됐을 때 알림"
-msgstr "Alert when a limit is reached or resets"
-
-#: ui/settings.slint:206
-msgctxt "SettingsView"
-msgid "로그인 만료 알림"
-msgstr "Login expiry alerts"
-
-#: ui/settings.slint:206
-msgctxt "SettingsView"
-msgid "만료 예정일을 알면 {}일 전부터 한 번 알림. 날짜를 모르면 다시 연결이 필요할 때 알림"
-msgstr "Warn once starting {} days before a sign-in ends when the date is known. Otherwise, notify when reconnection is required"
-
 #: ui/components.slint
 msgctxt "AccountCard"
 msgid "로그인 만료 임박"
@@ -211,26 +181,6 @@ msgstr "Reconnect"
 msgctxt "SettingsView"
 msgid "다시 연결"
 msgstr "Reconnect"
-
-#: ui/settings.slint:209 ui/settings.slint:210
-msgctxt "SettingsView"
-msgid "리필권·쿠폰 만료 알림"
-msgstr "Refill and coupon expiry alerts"
-
-#: ui/settings.slint:209
-msgctxt "SettingsView"
-msgid "리필권과 쿠폰이 만료되기 전에 한 번 알림. 계정별 설정은 아래에서 변경"
-msgstr "Alerts once before refills or coupons expire. Each account can be set separately below"
-
-#: ui/settings.slint:214
-msgctxt "SettingsView"
-msgid "알림 시점"
-msgstr "Alert timing"
-
-#: ui/settings.slint:214
-msgctxt "SettingsView"
-msgid "리필권·쿠폰 만료 얼마 전에 알릴지 설정"
-msgstr "How long before refills or coupons expire to alert"
 
 #: ui/settings.slint:220 ui/settings.slint:228
 msgctxt "SettingsView"
@@ -416,11 +366,6 @@ msgstr "System follows the OS language"
 msgctxt "SettingsView"
 msgid "로고 색"
 msgstr "Logo color"
-
-#: ui/settings.slint:299
-msgctxt "SettingsView"
-msgid "작업 표시줄, 제목 표시줄, 알림에 표시되는 토끼 로고의 색. 자동을 선택하면 라이트·다크 모드를 따름"
-msgstr "The rabbit on the taskbar button, title bar and notifications. Auto follows light or dark mode"
 
 #: ui/settings.slint:300
 msgctxt "SettingsView"
@@ -992,56 +937,6 @@ msgctxt "AccountCard"
 msgid "사용량 정보 없음"
 msgstr "No usage data"
 
-#: ui/components.slint
-msgctxt "AccountCard"
-msgid "리필권·쿠폰 만료 알림"
-msgstr "Refill and coupon expiry alerts"
-
-#: ui/components.slint:895
-msgctxt "AccountCard"
-msgid "전체 설정과 동일"
-msgstr "Follows the general setting"
-
-#: ui/components.slint:895
-msgctxt "AccountCard"
-msgid "이 계정은 알림 끔"
-msgstr "No alerts for this account"
-
-#: ui/components.slint:895
-msgctxt "AccountCard"
-msgid "이 계정만 따로 설정"
-msgstr "Set for this account"
-
-#: ui/components.slint
-msgctxt "AccountCard"
-msgid " · 현재 리필권·쿠폰 없음"
-msgstr " · No refills or coupons right now"
-
-#: ui/components.slint:897
-msgctxt "AccountCard"
-msgid "기본값"
-msgstr "Default"
-
-#: ui/components.slint:897
-msgctxt "AccountCard"
-msgid "켜기"
-msgstr "On"
-
-#: ui/components.slint:897
-msgctxt "AccountCard"
-msgid "끄기"
-msgstr "Off"
-
-#: ui/components.slint:902
-msgctxt "AccountCard"
-msgid "알림 시점"
-msgstr "Alert timing"
-
-#: ui/components.slint
-msgctxt "AccountCard"
-msgid "이 계정의 리필권·쿠폰 만료 얼마 전에 알릴지 설정"
-msgstr "How long before this account's refills or coupons expire to alert"
-
 #: ui/components.slint:926
 msgctxt "AccountCard"
 msgid "폴더"
@@ -1281,3 +1176,108 @@ msgstr "Refresh interval (minutes)"
 msgctxt "IntervalInput"
 msgid "분"
 msgstr "min"
+
+#: ui/components.slint
+msgctxt "DayLead"
+msgid "며칠 전"
+msgstr "Days before"
+
+#: ui/components.slint
+msgctxt "DayLead"
+msgid "일 전"
+msgstr "days before"
+
+#: ui/components.slint
+msgctxt "ExpiryButton"
+msgid "이 계정 만료 알림 설정"
+msgstr "Expiry alerts for this account"
+
+#: ui/components.slint
+msgctxt "ExpiryButton"
+msgid "만료 알림"
+msgstr "Expiry alerts"
+
+#: ui/components.slint
+msgctxt "ExpiryButton"
+msgid "{} · 끝나기 전에 한 번 알림"
+msgstr "{} · One alert before each end date"
+
+#: ui/components.slint
+msgctxt "ExpiryButton"
+msgid "닫기"
+msgstr "Close"
+
+#: ui/components.slint
+msgctxt "ExpiryButton"
+msgid "전체 만료 알림이 꺼져 있어 지금은 알리지 않음"
+msgstr "Expiry alerts are off in the general settings, so none are sent now"
+
+#: ui/components.slint
+msgctxt "ExpiryButton"
+msgid "{} 만료 알림"
+msgstr "{} expiry alert"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "사용량·한도·만료에 대한 {} 알림 설정"
+msgstr "Manage {} notifications for usage, limits and expiry"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지"
+msgstr "Alert switches, usage and expiry alerts and per-graph alerts go back to defaults. Accounts and logins stay"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "사용량 알림"
+msgstr "Usage alerts"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "그래프마다 추가한 사용량·한도 도달·리셋 전 알림. 기준은 아래 카드에서 추가"
+msgstr "Usage, limit-reached and before-reset alerts added to each graph. Add them on the cards below"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "만료 알림"
+msgstr "Expiry alerts"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "로그인·리필권·쿠폰·구독 기간이 끝나기 전에 알림. 종류·시점은 카드의 [만료 알림]에서 설정"
+msgstr "Alerts before a sign-in, refill, coupon or subscription ends. Choose kinds and timing under [Expiry alerts] on each card"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "Windows 중요 알림으로 보내 방해 금지 중에도 표시"
+msgstr "Sends Windows priority notifications so they show during Do Not Disturb"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "그래프별 사용량·한도 도달(100%)·리셋 전 알림과 계정별 만료 알림"
+msgstr "Usage, limit-reached (100%) and before-reset alerts per graph, and expiry alerts per account"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "왼쪽은 작업 표시줄 왼쪽 끝, 오른쪽은 알림 영역(^) 바로 왼쪽"
+msgstr "Left is the far left of the taskbar. Right is just left of the notification area (^)"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "작업 표시줄·제목 표시줄·알림의 토끼 로고 색. 자동은 라이트·다크 모드를 따름"
+msgstr "Rabbit logo color on the taskbar, title bar and notifications. Auto follows light or dark mode"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "Windows에 로그인하면 usAgI 자동 실행"
+msgstr "Starts usAgI when you sign in to Windows"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "Mac에 로그인하면 usAgI 자동 실행"
+msgstr "Starts usAgI when you log in to your Mac"
+
+#: ui/components.slint
+msgctxt "MeterCard"
+msgid "알림 추가"
+msgstr "Add alert"

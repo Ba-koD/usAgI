@@ -31,6 +31,7 @@ pub mod config;
 mod connection;
 pub mod controller;
 pub mod engine;
+pub mod expiry;
 pub mod fallback;
 pub mod i18n;
 pub mod location;

@@ -137,13 +137,14 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
                 "credits": view.and_then(|v| v.credits.as_ref()).map(|c| json!({ "has": c.has, "unlimited": c.unlimited, "balance": c.balance })),
                 // Claude 추가 사용량·지출 한도 (보일 글자)
                 "extra": view.and_then(|v| v.extra.clone()),
-                // 리필권 만료 알림 (ChatGPT 계정): 계정별 설정이 없으면 default
-                "refill": {
-                    "mode": state.0.get("refill_rules").and_then(|r| r.get(&a.id)).map_or("default", |r| {
-                        if r.get("on").and_then(|v| v.as_bool()) == Some(false) { "off" } else { "on" }
-                    }),
-                    "lead": crate::engine::refill_rule(state, &a.id).1,
-                },
+                // 만료 알림 종류 (계정 종류에 있는 것만): 켜짐, 며칠 전, 끝나는 날(아는 경우만)
+                "expiry": crate::expiry::Kind::for_provider(&a.provider).iter().map(|&kind| {
+                    let rule = crate::expiry::rule(state, &a.id, kind);
+                    json!({ "kind": kind.key(), "on": rule.on, "days": rule.days, "ends": expiry_end(kind, view, login_info, now).map(texts::fmt_date) })
+                }).collect::<Vec<_>>(),
+                // 구독 기간 (끝나는 날을 알 때만)
+                "subscription": login_info.and_then(|l| l.subscription_until).filter(|&t| t > now)
+                    .map(|t| json!({ "ends": texts::fmt_date(t) })),
                 "refills": view.and_then(|v| v.refills.as_ref()).map(|r| json!({
                     "available": r.available,
                     "expires": r.expires_at.filter(|&t| t > now).map(|t| texts::fmt_clock(t, now)),
@@ -181,6 +182,18 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
             })
         })
         .collect()
+}
+
+/// 만료 알림 한 종류가 끝나는 시각 (지금 알 수 있고 아직 지나지 않은 것만)
+fn expiry_end(kind: crate::expiry::Kind, view: Option<&crate::engine::ProviderView>, login: Option<&crate::login::LoginStatus>, now: f64) -> Option<f64> {
+    use crate::expiry::Kind;
+    let at = match kind {
+        Kind::Login => login.filter(|l| l.logged_in == Some(true)).and_then(|l| l.sign_in_expiry).map(|e| e.expires_at),
+        Kind::Refill => view.and_then(|v| v.refills.as_ref()).filter(|r| r.available > 0).and_then(|r| r.expires_at),
+        Kind::Coupon => view.and_then(|v| v.coupons.iter().map(|c| c.expires_at).filter(|&t| t > now).min_by(f64::total_cmp)),
+        Kind::Subscription => login.and_then(|l| l.subscription_until),
+    };
+    at.filter(|&t| t > now)
 }
 
 /// 카드 상태 점의 말풍선: 지금 값을 받은 경로와 경로별 상태 (조회 순서대로).
@@ -236,7 +249,7 @@ impl AlertKind {
         }
     }
 
-    /// 받는 값 범위: 1~99% / 리셋 1분~해당 그래프 주기 전
+    /// 받는 값 범위: 1~100% / 리셋 1분~해당 그래프 주기 전
     fn valid(self, v: f64, key: &str) -> bool {
         match self {
             Self::Pct => pct_in_range(v),
@@ -347,14 +360,14 @@ pub fn apply_meter_ipc(state: &mut State, cmd: &str, msg: &Value) -> bool {
                     }
                     match msg.get("at") {
                         Some(Value::Array(list)) => {
-                            let mut v: Vec<f64> = list.iter().filter_map(|x| x.as_f64()).map(|x| x.clamp(1.0, 99.0)).collect();
+                            let mut v: Vec<f64> = list.iter().filter_map(|x| x.as_f64()).map(|x| x.clamp(1.0, 100.0)).collect();
                             v.sort_by(|a, b| a.total_cmp(b));
                             v.dedup();
                             r.insert("at".into(), json!(v));
                         }
                         Some(x) => {
                             if let Some(at) = x.as_f64() {
-                                r.insert("at".into(), json!([at.clamp(1.0, 99.0)]));
+                                r.insert("at".into(), json!([at.clamp(1.0, 100.0)]));
                             }
                         }
                         None => {}
@@ -412,9 +425,10 @@ pub fn clear_usage(a: &Account) {
 /// 계정 제거와 함께 저장할 알림·그래프 설정 정리.
 pub fn forget_account_settings(state: &mut State, a: &Account) {
     let prefix = format!("{}:", a.id);
-    for kind in ["login", "login-expiry", "refill", "coupon", "nap"] {
+    for kind in ["login", "login-expiry", "refill", "coupon", "subscription", "nap"] {
         state.0.remove(&format!("{kind}:{}", a.id));
     }
+    crate::expiry::forget(state, &a.id);
     state.0.retain(|k, _| !["soon:", "tired:"].iter().any(|p| k.strip_prefix(p).is_some_and(|rest| rest.starts_with(&prefix))));
     if let Some(rules) = state.0.get_mut("refill_rules").and_then(Value::as_object_mut) {
         rules.remove(&a.id);

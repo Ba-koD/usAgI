@@ -32,6 +32,18 @@ struct Session {
     expires_at: f64,
     account_id: String,
     email: Option<String>,
+    subscription_until: Option<f64>,
+}
+
+/// 구독 기간이 끝나는 시각: 로그인 정보(id_token)의 `chatgpt_subscription_active_until`.
+/// 문서에 없는 값이라 날짜(ISO 문자열 또는 초)로 읽히는 경우만. 로그인 정보가 새로 발급될 때만 바뀜
+fn subscription_until(claims: &Value) -> Option<f64> {
+    let v = &claims["https://api.openai.com/auth"]["chatgpt_subscription_active_until"];
+    v.as_f64()
+        .map(|t| if t > 1e12 { t / 1000.0 } else { t })
+        .or_else(|| crate::time::parse_iso(v.as_str()?))
+        .and_then(crate::time::timestamp)
+        .filter(|&t| t > 0.0)
 }
 
 fn jwt_claims(token: &str) -> Option<Value> {
@@ -91,6 +103,7 @@ fn session_from(auth: AuthFile, now: f64) -> Option<Session> {
             expires_at,
             account_id,
             email,
+            subscription_until: id_claims.as_ref().and_then(subscription_until),
         });
     }
     None
@@ -207,6 +220,7 @@ pub(super) fn login_status(dir: &Path) -> Option<crate::login::LoginStatus> {
         email: session.email,
         org: Some("ChatGPT".into()),
         organization_id: Some(session.account_id),
+        subscription_until: session.subscription_until,
         checked_at,
         ..Default::default()
     })
@@ -389,6 +403,18 @@ mod tests {
     }
 
     #[test]
+    fn subscription_end_is_read_only_when_it_is_a_real_date() {
+        let claims = |v: Value| json!({"https://api.openai.com/auth": {"chatgpt_subscription_active_until": v}});
+        assert_eq!(subscription_until(&claims(json!("2026-12-23T00:00:00Z"))), crate::time::parse_iso("2026-12-23T00:00:00Z"));
+        assert_eq!(subscription_until(&claims(json!(1_800_000_000))), Some(1_800_000_000.0));
+        assert_eq!(subscription_until(&claims(json!(1_800_000_000_000.0))), Some(1_800_000_000.0), "밀리초도 초로");
+        for unknown in [json!("2026-12-23"), json!("soon"), json!(null), json!(true), json!(-5)] {
+            assert_eq!(subscription_until(&claims(unknown.clone())), None, "{unknown}");
+        }
+        assert_eq!(subscription_until(&json!({})), None);
+    }
+
+    #[test]
     fn uses_current_chatgpt_file_sessions_only() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("auth.json");
@@ -407,6 +433,7 @@ mod tests {
         let session = load_session(dir.path(), 100.0).unwrap();
         assert_eq!(session.account_id, "workspace-test");
         assert_eq!(session.email.as_deref(), Some("tracker@example.test"));
+        assert_eq!(session.subscription_until, None, "구독 기간 정보가 없으면 없음");
         assert_eq!(std::fs::read(&file).unwrap(), fixture);
         assert!(load_session(dir.path(), 445.0).is_none());
 
@@ -431,6 +458,7 @@ mod tests {
             access_token: "test-token".into(),
             account_id: "workspace-test".into(),
             email: None,
+            subscription_until: None,
         };
         assert!(
             usage_snapshot(Err(RequestError::AuthRejected), &session, 100.0)
@@ -490,6 +518,7 @@ mod tests {
             access_token: "test-token".into(),
             account_id: "workspace-test".into(),
             email: None,
+            subscription_until: None,
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/wham/usage", listener.local_addr().unwrap());

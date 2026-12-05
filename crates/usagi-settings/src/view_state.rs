@@ -1,4 +1,4 @@
-use super::{Account, AlertItem, RouteLine, CompoundRule, LoginInfo, Meter, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, UpdateInfo};
+use super::{Account, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Meter, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, UpdateInfo};
 use serde_json::Value;
 use slint::{Model, ModelRc, SharedString, VecModel};
 use usagi_core::tr;
@@ -259,6 +259,9 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
         })
         .collect();
     let old_routes = previous.as_ref().map(|a| a.routes.clone()).unwrap_or_default();
+    // 만료 알림 종류 (팝업이 열려 있어도 줄을 새로 만들지 않게 같은 모델을 고쳐 씀)
+    let expiry: Vec<ExpiryItem> = list(&v["expiry"]).iter().filter_map(expiry_item).collect();
+    let old_expiry = previous.as_ref().map(|a| a.expiry.clone()).unwrap_or_default();
     let old_meters = previous.map(|a| a.meters).unwrap_or_default();
     let meters = list(&v["meters"])
         .iter()
@@ -277,12 +280,9 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
         status: status.into(),
         // Codex 크레딧이 없으면 Claude 추가 사용량·지출 한도를 같은 자리에
         credits: if credits.is_empty() { text(v, "extra").to_string() } else { credits }.into(),
-        refill_mode: match text(&v["refill"], "mode") {
-            "on" | "off" => text(&v["refill"], "mode"),
-            _ => "default",
-        }
-        .into(),
-        refill_lead: v["refill"]["lead"].as_f64().unwrap_or(1440.0).round() as i32,
+        subscription: subscription_chip(&v["subscription"]).into(),
+        expiry_on: expiry.iter().any(|e| e.on),
+        expiry: rows(old_expiry, expiry),
         refills: refills.into(),
         coupons: coupon(&v["coupons"]).into(),
         balance: balance(&v["balance"]).into(),
@@ -310,6 +310,44 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
         route_head: text(route, "head").into(),
         routes: rows(old_routes, route_lines),
     }
+}
+
+/// 구독 기간 칩: 기간이 끝나는 날을 알 때만 ("구독 기간 ~ 12월 23일(수)")
+fn subscription_chip(v: &Value) -> String {
+    match text(v, "ends") {
+        "" => String::new(),
+        day => tr!(format!("구독 기간 ~ {day}"), format!("Subscription until {day}")),
+    }
+}
+
+/// 만료 알림 시점 (며칠 전, 1~14일, 기본 3일)
+fn expiry_days(v: &Value) -> i32 {
+    v.as_f64().filter(|d| d.is_finite()).map_or(3, |d| d.round().clamp(1.0, 14.0) as i32)
+}
+
+/// 계정 만료 알림 종류 한 줄: {"kind", "on", "days", "ends": 끝나는 날(아는 경우만)}
+fn expiry_item(v: &Value) -> Option<ExpiryItem> {
+    let kind = text(v, "kind");
+    let title = match kind {
+        "login" => tr!("로그인", "Sign-in"),
+        "refill" => tr!("리필권", "Refills"),
+        "coupon" => tr!("쿠폰", "Coupons"),
+        "subscription" => tr!("구독 기간", "Subscription"),
+        _ => return None,
+    };
+    let detail = match (text(v, "ends"), kind) {
+        ("", "refill") => tr!("리필권 없음", "No refills").to_string(),
+        ("", "coupon") => tr!("쿠폰 없음", "No coupons").to_string(),
+        ("", _) => tr!("만료일 모름", "End date unknown").to_string(),
+        (ends, _) => tr!(format!("{ends} 만료"), format!("Ends {ends}")),
+    };
+    Some(ExpiryItem {
+        kind: kind.into(),
+        title: title.into(),
+        detail: detail.into(),
+        on: v["on"].as_bool().unwrap_or(true),
+        days: expiry_days(&v["days"]),
+    })
 }
 
 /// 마크다운(변경 내용) → 화면 줄
@@ -412,11 +450,8 @@ pub fn apply(view: &SettingsView, state: &Value) {
         basis: text(prefs, "basis").into(),
         refresh: prefs["refresh"].as_f64().filter(|m| m.is_finite()).map_or(5, |m| m.round() as i32),
         notify: flag(prefs, "notify"),
-        nap: flag(prefs, "napNotify"),
-        login: prefs["loginNotify"].as_bool().unwrap_or(true),
-        login_warning_days: prefs["loginWarningDays"].as_i64().unwrap_or(3) as i32,
-        refill: flag(prefs, "refillNotify"),
-        refill_lead: prefs["refillLead"].as_f64().unwrap_or(1440.0).round() as i32,
+        usage: prefs["usageNotify"].as_bool().unwrap_or(true),
+        expiry: prefs["expiryNotify"].as_bool().unwrap_or(true),
         urgent: flag(prefs, "urgent"),
         urgent_supported: flag(prefs, "urgentSupported"),
         urgent_status: match prefs["urgentAllowed"].as_bool() {
