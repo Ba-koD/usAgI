@@ -37,7 +37,7 @@
 확인과 내려받기는 Windows·macOS가 같은 코드(`usagi-core`의 `update`)로 하고, 실행 파일 바꾸기만 플랫폼마다 다름.
 처음 주소는 GitHub의 https만 허용하고, GitHub이 파일 서버로 넘기는 리다이렉트도 https만 최대 5번 따라감.
 
-체크섬이나 서명이 없거나 맞지 않으면 설치하지 않음. 서명 비밀 키는 저장소에 두지 않고 승인이 필요한 GitHub 환경의 비밀값으로만 보관하므로, 릴리스 파일만 바꿔서는 통과할 수 없음 (아래 [업데이트 서명이 막는 것과 못 막는 것](#업데이트-서명이-막는-것과-못-막는-것)).
+체크섬이나 서명이 없거나 맞지 않으면 설치하지 않음. 서명 비밀 키는 저장소에 두지 않고 `main`에서만 쓰이는 GitHub 환경의 비밀값으로만 보관하므로, 릴리스 파일만 바꿔서는 통과할 수 없음 (아래 [업데이트 서명이 막는 것과 못 막는 것](#업데이트-서명이-막는-것과-못-막는-것)).
 (공개 키 파일이 비어 있는 빌드는 체크섬만 확인. 릴리스 워크플로는 빈 공개 키로 빌드하지 않음.)
 
 - 정식 빌드는 미리보기 버전(`0.5.0-beta.1` 같은 태그나 GitHub에서 미리보기로 표시한 릴리스)을 받지 않음. 미리보기 빌드는 더 새 미리보기와 정식 버전을 받음
@@ -57,8 +57,8 @@ minisign -Vm usagi.exe -p packaging/usagi-update.pub
 | 손에 넣은 것 | 할 수 있는 일 | 막는 것 |
 |---|---|---|
 | 릴리스 편집 (파일 교체·본문 수정, 예: `contents: write` 토큰) | 파일과 체크섬, 본문의 서명 바꾸기 | **서명**. 비밀 키 없이는 맞는 서명을 만들 수 없어 앱이 설치하지 않음. 변경 불가 릴리스를 켜면 게시된 파일과 태그 자체를 바꿀 수 없음 (본문은 바꿀 수 있지만 서명은 위조 불가) |
-| `main`에 푸시 (버전 올리기, 워크플로 수정) | 원하는 코드를 빌드시켜 서명 단계까지 진행 | **`release-signing` 환경 승인**. 승인 전에는 서명 작업이 비밀값을 읽지 못하고, `main`이 아닌 브랜치의 실행은 그 환경을 쓸 수 없음. 승인자가 실행의 커밋을 확인해야 막힘 |
-| 저장소 관리자 계정 (설정 변경·승인) | 환경 규칙을 바꾸거나 스스로 승인 | 막지 못함. 계정을 2단계 인증(가능하면 패스키)으로 지키고 계정 보안 로그 확인 |
+| `main`에 푸시 (버전 올리기, 워크플로 수정) | 원하는 코드를 빌드시켜 서명·게시까지 진행 | 막지 못함 (2026-12-05부터 승인 없이 자동 게시). `main`이 아닌 브랜치의 실행은 `release-signing` 환경을 쓸 수 없음. `main`에 푸시할 수 있는 계정·토큰을 지키는 것이 전부. 승인을 다시 켜려면 [저장소 설정](#저장소-설정) 1 |
+| 저장소 관리자 계정 (설정 변경) | 환경 규칙·비밀값 바꾸기 | 막지 못함. 계정을 2단계 인증(가능하면 패스키)으로 지키고 계정 보안 로그 확인 |
 | 서명 비밀 키 | 아무 파일이나 서명 | 막지 못함. [서명 키 교체](#서명-키-교체) |
 
 - **체크섬**은 파일과 같은 릴리스에서 오므로 내려받다 깨진 파일만 걸러 냄. 바꿔치기는 서명이 막음
@@ -66,7 +66,7 @@ minisign -Vm usagi.exe -p packaging/usagi-update.pub
 - **설치 스크립트**(처음 설치): `minisign`이 있으면 스크립트에 고정한 공개 키로 서명을 확인. 없으면 같은 릴리스의 SHA-256만 확인하는 trust-on-first-use이고 그렇다고 알림 (`USAGI_REQUIRE_SIGNATURE=1`·`-RequireSignature`로 거부 가능). 스크립트 자체를 `main`에서 받으므로 `main`에 푸시할 수 있으면 스크립트와 고정 키도 바꿀 수 있음. 그래서 설치한 뒤에는 앱의 자동 업데이트를 권장
 - **Homebrew**: brew는 탭 저장소(`<owner>/homebrew-usagi`)의 Cask에 적힌 SHA-256으로만 확인하고 minisign 서명은 보지 않음. 탭에 쓸 수 있는 사람(`HOMEBREW_TAP_TOKEN` 포함)은 brew 사용자에게 코드를 보낼 수 있음. brew로 설치한 앱은 스스로 업데이트하지 않으므로(`brew upgrade` 안내) 앱의 서명 확인도 적용되지 않음. 토큰을 등록한다면 탭 저장소 하나에만 쓰기 권한이 있는 fine-grained 토큰으로
 - **공개 키 고정**: `scripts/check-update-key.sh`가 `packaging/usagi-update.pub`와 설치 스크립트의 키를 고정 값과 비교 (CI와 릴리스 준비 단계). 키를 바꾸려면 세 곳을 함께 고쳐야 해서 키가 슬쩍 바뀌는 일이 눈에 띔
-- 가장 강한 방법은 비밀 키를 GitHub에 두지 않고 손으로 서명하는 것(`scripts\sign-release.ps1`). 대신 릴리스마다 서명할 PC가 필요해서 지금은 승인 환경 방식을 씀
+- 가장 강한 방법은 비밀 키를 GitHub에 두지 않고 손으로 서명하는 것(`scripts\sign-release.ps1`). 대신 릴리스마다 서명할 PC가 필요해서 지금은 `main` 전용 환경에서 자동 서명
 
 ## 보안
 
@@ -157,10 +157,10 @@ Get-Content "$env:USERPROFILE\.usagi\update-signing.key" -Raw | gh secret set UP
 4. GitHub Actions(`.github/workflows/release.yml`)가 자동 실행
    - **준비**: 아직 게시하지 않은 버전이고 `CHANGELOG.md`에 그 섹션이 있을 때만 진행. 같은 이름의 태그가 다른 커밋에 있으면 중단. 릴리스 노트 추출
    - **빌드**: Windows 본체·Windows 설정 창·Mac 본체(ARM·Intel)·Mac 설정 창(ARM·Intel)·공통 테스트(Windows)·서명 도구를 준비 단계를 기다리지 않고 각자 다른 러너에서 동시에. 묶기 단계에서 Windows는 본체에 설정 창을 합치고, Mac은 유니버설 ZIP 생성. macOS 테스트는 같은 커밋의 `ci.yml`이 실행 (무료 요금제의 macOS 동시 작업 5개 제한 때문에 릴리스 쪽에서는 빼서 Mac 빌드가 줄을 서지 않게)
-   - **서명 (승인 필요)**: 빌드가 모두 끝나면 `release-signing` 환경 승인을 기다림. 실행 페이지의 **Review deployments**에서 커밋과 버전이 직접 올린 것인지 확인하고 승인. 승인하면 이 작업만 비밀 키를 받아 파일마다 서명(`.minisig`)을 만듦. 공개 키가 비었거나 고정 값과 다르거나 비밀값이 없으면 실패
+   - **서명**: 빌드가 모두 끝나면 `release-signing` 환경(`main` 전용, 승인자 없음)에서 바로 시작. 이 작업만 비밀 키를 받아 파일마다 서명(`.minisig`)을 만듦. 공개 키가 비었거나 고정 값과 다르거나 비밀값이 없으면 실패
    - **게시**: 서명을 한 번 더 확인하고 릴리스 본문의 **파일 검증 정보** 접기 영역에 SHA-256과 서명을 넣음. 배포 파일을 올린 뒤 공개하고, `HOMEBREW_TAP_TOKEN` 비밀값이 있으면 Homebrew 탭 갱신. 이 작업은 서명 비밀값을 받지 않음
 
-승인하지 않거나 거절하면 아무것도 게시되지 않음 (빌드 산출물은 실행 페이지에 7일간 남음).
+서명이나 게시가 실패하면 아무것도 게시되지 않음. 빌드 산출물은 실행 페이지에 7일간 남아 실패한 작업만 다시 실행 가능 (`gh run rerun <실행 id> --failed`). 환경 보호 규칙을 바꾸면 그때 승인을 기다리던 서명 작업은 거절로 끝나므로 같은 방법으로 다시 실행.
 이미 게시된 릴리스에 서명을 다시 올릴 때는 `scripts\sign-release.ps1 -Version x.y.z`. 본문에 서명이 이미 있으면(이전 릴리스는 `.minisig` 첨부) 먼저 확인하고 맞지 않으면 서명하지 않음. 파일마다 SHA-256을 보여 주고 태그 이름을 직접 입력해야 서명. 본문의 체크섬(이전 릴리스는 `SHA256SUMS.txt`)은 같은 릴리스에서 온 값이라 증거가 아니므로, 보여 준 SHA-256을 직접 빌드한 파일이나 그 버전을 빌드한 Actions 실행의 산출물·서명 작업 로그와 비교. 검증 첨부가 있는 릴리스의 서명 첨부도 갱신(변경 불가 릴리스는 본문만). `-NoUpload`로 서명과 갱신할 본문을 로컬에서 확인 가능.
 
 0.3.0은 기존 앱도 자동 업데이트할 수 있도록 `usagi.exe`와 `usAgI-mac.zip`의 `.sha256`·`.minisig`를 함께 첨부. 0.3.1부터 검증 정보는 본문에만 게시. 0.3.0을 지나친 0.2.1 이하 앱은 한 번 수동 업데이트 필요. 설치 스크립트는 릴리스 본문에서 SHA-256과 서명을 읽고, 이전 릴리스는 첨부를 사용.
@@ -172,22 +172,21 @@ Get-Content "$env:USERPROFILE\.usagi\update-signing.key" -Raw | gh secret set UP
 1. **준비 (한 번)**: 인터넷에 연결하지 않은 PC에서 예비 키 B를 만들고(`usagi-sign keygen --key <USB 경로>`, 공개 키 파일은 따로 보관) 비밀 키는 GitHub에 올리지 않음. 두 곳 이상에 백업
 2. **앱이 키 여러 개를 믿게**: `update.rs`·`usagi-sign`이 `packaging/usagi-update.pub`의 키 줄을 모두 읽고 그중 하나로 서명되면 통과하게 고친 뒤(현재는 한 줄만 읽음, 구현 필요) B의 공개 키를 추가. `scripts/check-update-key.sh`의 고정 값과 설치 스크립트도 두 키로. 이 버전을 A로 서명해 게시하면 그 뒤 설치본은 A와 B를 모두 믿음
 3. **A를 잃거나 유출되면**: `release-signing`의 `UPDATE_SIGNING_KEY`를 바로 삭제 → A를 빼고 새 예비 키 C를 넣은 버전을 빌드 → 오프라인 PC에서 B로 서명해 게시(`sign-release.ps1`) → 새 온라인 키를 만들어 환경에 등록하는 다음 교체도 같은 방식. 2단계 이전 버전을 쓰는 설치본은 수동 재설치 안내
-4. 유출된 키로 서명된 릴리스는 그 키를 믿는 설치본이 받으므로, 교체는 그 뒤의 피해를 막는 일. 평소에는 A가 승인 뒤에만 쓰이게 하는 것이 먼저
+4. 유출된 키로 서명된 릴리스는 그 키를 믿는 설치본이 받으므로, 교체는 그 뒤의 피해를 막는 일. 평소에는 A가 `main`의 릴리스 실행에서만 쓰이게 하는 것이 먼저
 
 ### 저장소 설정
 
-릴리스 서명을 사람의 승인 뒤로 묶는 GitHub 설정. 워크플로(`release.yml`)는 이 설정이 없어도 동작하지만(환경은 처음 쓸 때 보호 규칙 없이 자동 생성) 그때는 승인 없이 서명됨. 순서: 이 워크플로를 `main`에 합친 뒤 1 → 2 (2를 먼저 하면 이전 워크플로의 게시가 비밀값을 못 찾아 실패).
+릴리스 서명을 `main` 전용 환경에 묶는 GitHub 설정. 워크플로(`release.yml`)는 이 설정이 없어도 동작하지만(환경은 처음 쓸 때 보호 규칙 없이 자동 생성) 그때는 모든 브랜치에서 서명 가능. 순서: 이 워크플로를 `main`에 합친 뒤 1 → 2 (2를 먼저 하면 이전 워크플로의 게시가 비밀값을 못 찾아 실패).
 
-1. **`release-signing` 환경**: 승인자 = 저장소 관리자, `main`에서만 사용. 승인자가 한 명뿐이라 `prevent_self_review`는 끔(켜면 아무도 승인 못 함). 웹 설정(Settings → Environments → release-signing)에서 **Allow administrators to bypass configured protection rules**도 끔
+1. **`release-signing` 환경**: `main`에서만 사용, 승인자 없음 (2026-12-05부터 자동 게시. 그 전에는 저장소 관리자가 매번 승인). 웹 설정(Settings → Environments → release-signing)에서 **Allow administrators to bypass configured protection rules**는 끔
    ```bash
-   # 승인자 id: gh api users/Ba-koD -q .id
    gh api -X PUT repos/Ba-koD/usAgI/environments/release-signing --input - <<'JSON'
-   {"wait_timer": 0, "prevent_self_review": false,
-    "reviewers": [{"type": "User", "id": 69419835}],
+   {"wait_timer": 0, "prevent_self_review": false, "reviewers": [],
     "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
    JSON
    gh api -X POST repos/Ba-koD/usAgI/environments/release-signing/deployment-branch-policies -f name=main -f type=branch
    ```
+   승인을 다시 켜려면 `reviewers`를 `[{"type": "User", "id": 69419835}]`로 (승인자 id: `gh api users/Ba-koD -q .id`). 승인자가 한 명뿐이라 `prevent_self_review`는 끔(켜면 아무도 승인 못 함)
 2. **서명 비밀값을 환경으로 옮김**: GitHub 비밀값은 다시 읽을 수 없으므로 비밀 키 파일이 있는 PC에서. 파일이 없으면 저장소 수준 비밀값을 지우지 말고 [서명 키 교체](#서명-키-교체)부터
    ```powershell
    Get-Content "$env:USERPROFILE\.usagi\update-signing.key" -Raw | gh secret set UPDATE_SIGNING_KEY --env release-signing -R Ba-koD/usAgI
