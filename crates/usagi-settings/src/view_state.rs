@@ -342,6 +342,7 @@ fn update(v: &Value) -> UpdateInfo {
         "available" => tr!(format!("새 버전 v{latest}"), format!("New version v{latest}")),
         "downloading" => tr!(format!("v{latest} 다운로드 중…"), format!("Downloading v{latest}…")),
         "ready" => tr!(format!("v{latest} 다운로드 완료"), format!("v{latest} downloaded")),
+        "installing" => tr!(format!("v{latest} 설치 중… 곧 다시 시작"), format!("Installing v{latest}… restarting soon")),
         "error" => text(v, "error").into(),
         _ => tr!("업데이트 확인 전", "Not checked yet").into(),
     };
@@ -349,16 +350,19 @@ fn update(v: &Value) -> UpdateInfo {
         description.push_str(" · ");
         description.push_str(hint);
     }
+    // 확인만 하고 받지 않음: 새 버전이 있으면 이 단추로 받고 바로 설치
     let install = match status {
-        "ready" if !managed => tr!("지금 다시 시작", "Restart now"),
-        "available" | "error" if !managed && !latest.is_empty() => tr!("업데이트 설치", "Install update"),
+        _ if managed => "",
+        "ready" => tr!("지금 업데이트", "Update now"),
+        "error" if flag(v, "retry") && !latest.is_empty() => tr!("다시 시도", "Try again"),
+        "available" | "error" if !latest.is_empty() => tr!("지금 업데이트", "Update now"),
         _ => "",
     };
     UpdateInfo {
         status: description.into(),
         install: install.into(),
         managed,
-        busy: matches!(status, "checking" | "downloading"),
+        busy: matches!(status, "checking" | "downloading" | "installing"),
         failed: status == "error",
     }
 }
@@ -606,5 +610,18 @@ mod tests {
         assert!(portable.starts_with("임시 폴더에서") && portable.ends_with("data 폴더와 함께 고정 위치로 옮긴 뒤 실행"), "{portable}");
         let mac = location_note(&json!({"platform": "mac", "location": {"transient": "temp"}}));
         assert!(mac.contains("로그인 시 실행") && mac.ends_with("응용 프로그램 폴더로 옮긴 뒤 실행"), "{mac}");
+    }
+
+    #[test]
+    fn update_row_offers_update_now_only_when_a_new_version_waits() {
+        let row = |v: serde_json::Value| { let u = update(&v); (u.status.to_string(), u.install.to_string(), u.busy) };
+        assert_eq!(row(json!({"status": "latest", "checkedAt": "15:12"})), ("최신 버전 · 15:12".into(), "".into(), false));
+        assert_eq!(row(json!({"status": "available", "latest": "9.0.0"})), ("새 버전 v9.0.0".into(), "지금 업데이트".into(), false));
+        assert_eq!(row(json!({"status": "ready", "latest": "9.0.0"})).1, "지금 업데이트", "미리 받아 둔 버전도 같은 단추");
+        assert_eq!(row(json!({"status": "downloading", "latest": "9.0.0"})), ("v9.0.0 다운로드 중…".into(), "".into(), true));
+        assert_eq!(row(json!({"status": "installing", "latest": "9.0.0"})), ("v9.0.0 설치 중… 곧 다시 시작".into(), "".into(), true));
+        assert_eq!(row(json!({"status": "error", "latest": "9.0.0", "error": "x", "retry": true})).1, "다시 시도");
+        assert_eq!(row(json!({"status": "error", "latest": "9.0.0", "error": "x", "retry": false})).1, "지금 업데이트", "확인 실패는 아는 버전 설치");
+        assert_eq!(row(json!({"status": "available", "latest": "9.0.0", "brew": true})).1, "", "패키지 관리자 설치는 단추 없음");
     }
 }
