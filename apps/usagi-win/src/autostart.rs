@@ -230,25 +230,27 @@ pub fn adopt_transient() {
     }
 }
 
-/// 앱이 뜰 때 (백그라운드): 내려받기·임시 폴더 사본을 가리키는 등록은 설치 위치 사본이 넘겨받고 ([`adopt_transient`]),
+/// 켜져 있는지 다음에 다시 확인 (등록 정리 도우미가 등록을 바꿨을 수 있음)
+pub fn forget() {
+    STATE.store(0, Ordering::Relaxed);
+}
+
+/// 앱이 뜰 때 (등록 정리 도우미, registration.rs): 내려받기·임시 폴더 사본을 가리키는 등록은 설치 위치 사본이 넘겨받고 ([`adopt_transient`]),
 /// 대상 exe가 없어진 등록을 지우고, 이 exe를 가리키는 예전 Run 등록을 로그온 작업으로 옮김.
 /// 그 밖의 다른 위치에 있는 usAgI(설치본·포터블·개발 빌드)를 가리키는 등록은 건드리지 않음.
 /// 내려받기·임시 폴더에서 실행 중이면 옮기지 않음 ([`set`]이 거절).
 /// 실행 중인 작업을 다시 등록해도 지금 프로세스는 그대로 (확인함).
 pub fn refresh() {
-    let _ = std::thread::Builder::new().name("usagi-autostart".into()).spawn(|| {
-        // 넘겨받기가 먼저: 예전 사본 파일이 없어졌을 때 지우기부터 하면 시작 시 실행이 꺼져 버림
-        adopt_transient();
-        remove_missing();
-        STATE.store(0, Ordering::Relaxed);
-        let Ok(exe) = std::env::current_exe() else { return };
-        let ours = win::reg_string(RUN_KEY, RUN_VALUE)
-            .and_then(|v| run_value_exe(&v))
-            .is_some_and(|p| same_file(&p, &exe));
-        if ours {
-            let _ = set(true);
-        }
-    });
+    // 넘겨받기가 먼저: 예전 사본 파일이 없어졌을 때 지우기부터 하면 시작 시 실행이 꺼져 버림
+    adopt_transient();
+    remove_missing();
+    let Ok(exe) = std::env::current_exe() else { return };
+    let ours = win::reg_string(RUN_KEY, RUN_VALUE)
+        .and_then(|v| run_value_exe(&v))
+        .is_some_and(|p| same_file(&p, &exe));
+    if ours {
+        let _ = set(true);
+    }
 }
 
 #[cfg(test)]

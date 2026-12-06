@@ -12,6 +12,7 @@
 mod app;
 mod autostart;
 mod install;
+mod registration;
 mod settings;
 mod toast;
 mod tray;
@@ -39,6 +40,7 @@ fn main() {
     }
     install_panic_log();
     match args.get(1).map(String::as_str) {
+        Some(registration::HELPER_ARG) => registration::run(),
         Some("--settings-ui") => settings::run_standalone(),
         Some("statusline") => bridge::statusline_main(&args, run_chain),
         Some("--widget-preview") => widget_preview(args.get(2).map(String::as_str).unwrap_or("widget-preview.bmp")),

@@ -909,14 +909,6 @@ pub fn run(start: Start) {
     #[cfg(not(feature = "mock"))]
     if !config::DEV_BUILD {
         crate::toast::refresh_icon();
-        // 가리키는 exe가 없어진 바로 가기는 지우고, 설치형이 고정 위치에서 실행될 때만 시작 메뉴 바로 가기
-        // (포터블은 흔적을 남기지 않음, 내려받기·임시 폴더의 exe는 등록하지 않음)
-        crate::toast::remove_stale_shortcut();
-        if !config::is_portable() && usagi_core::location::current().is_none() {
-            if let Ok(exe) = std::env::current_exe() {
-                let _ = crate::toast::ensure_shortcut(&exe);
-            }
-        }
     }
     let ink = win::theme_ink();
     let mut tray = Tray::new(host);
@@ -950,9 +942,11 @@ pub fn run(start: Start) {
             app.tray.set_tip(usagi_core::tr!("usAgI · 불러오는 중…", "usAgI · Loading…"));
             app.sync_widgets();
             app.frame();
-            // 자동 실행이 켜져 있으면 지금 위치로 로그온 작업을 맞춤 (예전 Run 등록은 옮김). 테스트 빌드는 실제 앱의 자동 실행을 건드리지 않음
-            #[cfg(not(feature = "mock"))]
-            crate::autostart::refresh();
+            // 시작 메뉴 바로 가기를 맞추고, 자동 실행이 켜져 있으면 지금 위치로 로그온 작업을 맞춤 (예전 Run 등록은 옮김).
+            // 테스트 빌드는 실제 앱의 등록을 건드리지 않음
+            if !cfg!(feature = "mock") {
+                crate::registration::refresh();
+            }
             // 창이 뜬 뒤 지난 업데이트의 잔여물(.new·.old) 정리
             crate::updater::remove_leftovers();
             let fx = app.ctl.startup();
