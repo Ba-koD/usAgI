@@ -14,9 +14,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// 자동 실행으로 시작됐다는 표시 (중복 실행이면 조용히 끝냄)
 pub const ARG: &str = "--autostart";
-const TASK: &str = "usAgI";
+/// 개발 빌드는 다른 이름 (실제 앱의 등록을 덮어쓰거나 정리하지 않게)
+const TASK: &str = if usagi_core::config::DEV_BUILD { "usAgI Dev" } else { "usAgI" };
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "usAgI";
+const RUN_VALUE: &str = if usagi_core::config::DEV_BUILD { "usAgI Dev" } else { "usAgI" };
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 0 = 아직 모름, 1 = 꺼짐, 2 = 켜짐 (설정 화면이 열릴 때마다 schtasks를 부르지 않게)

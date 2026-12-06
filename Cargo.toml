@@ -15,12 +15,21 @@ codegen-units = 16
 panic = "abort"
 strip = true
 
+# 로컬 release 빌드도 개발 빌드로 취급 (usagi-core의 DEV_BUILD: 데이터 폴더 usAgI-dev, 실제 앱의 등록·Claude Code 설정을 건드리지 않음).
+# usagi-core에서 debug_assertions는 DEV_BUILD에만 쓰임. 배포 프로필(dist, settings-release)은 아래에서 반드시 끔
+[profile.release.package.usagi-core]
+debug-assertions = true
+
 # 배포용 본체(CI·패키지 스크립트): 크기 우선. 빌드는 느리지만 CI에서 설정 창과 동시에 빌드돼 릴리스 시간은 그대로
 # 측정(Windows 본체): thin 3.995MB·다시 빌드 16초 → fat + codegen-units 1 3.676MB(−8%)·58초
 [profile.dist]
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# 배포본은 실제 앱 (끄지 않으면 사용자 데이터 폴더가 usAgI-dev로 바뀜)
+[profile.dist.package.usagi-core]
+debug-assertions = false
 
 # 설정 창: 크기 우선. 전체 최적화(fat LTO)가 링크 때 한 덩어리로 다시 최적화하므로 코드 생성은 나눠서(16) 병렬로.
 # 측정(설정 창 다시 빌드, Windows): codegen-units 1 + thin LTO 195초·압축 5.94MB → 16 + fat LTO 167초·압축 5.81MB
@@ -29,3 +38,6 @@ inherits = "release"
 opt-level = "z"
 lto = "fat"
 codegen-units = 16
+
+[profile.settings-release.package.usagi-core]
+debug-assertions = false

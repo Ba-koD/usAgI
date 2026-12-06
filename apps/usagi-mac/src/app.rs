@@ -577,7 +577,8 @@ pub fn write_menubar_preview(args: &[String]) {
 
 // ------------------------------------------------------------------ 로그인할 때 실행 (LaunchAgent)
 
-const AGENT_LABEL: &str = "dev.usagi.usagi";
+/// 개발 빌드는 다른 이름 (실제 앱의 등록을 덮어쓰지 않게)
+const AGENT_LABEL: &str = if usagi_core::config::DEV_BUILD { "dev.usagi.usagi.dev" } else { "dev.usagi.usagi" };
 
 fn agent_path() -> Option<std::path::PathBuf> {
     usagi_core::logs::home_dir().map(|h| h.join("Library/LaunchAgents").join(format!("{AGENT_LABEL}.plist")))

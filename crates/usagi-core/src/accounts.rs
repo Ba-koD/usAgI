@@ -329,6 +329,9 @@ pub fn linkable(exe: &Path) -> bool {
 }
 
 fn link_blocker(exe: &Path) -> Option<String> {
+    if crate::config::DEV_BUILD {
+        return Some(dev_build_note());
+    }
     if cfg!(windows) && exe.to_string_lossy().chars().any(|c| matches!(c, '$' | '`' | '%' | '"')) {
         return Some(crate::tr!("실행 파일 경로에 $ ` % 글자가 있어 연결 불가", "Can't link: the app path contains $, ` or %").into());
     }
@@ -351,7 +354,9 @@ fn bridge_exe(cmd: &str) -> Option<PathBuf> {
 
 /// 이 계정의 상태 표시줄에 걸린 usAgI 실행 파일이 없어졌는지 (옮기거나 지운 exe)
 pub fn bridge_missing(acc: &Account) -> bool {
-    acc.is_claude()
+    // 개발 빌드는 실제 앱의 연결을 고치거나 되돌리지 않음
+    !crate::config::DEV_BUILD
+        && acc.is_claude()
         && read_settings(&settings_path(acc)).ok().is_some_and(|map| {
             statusline_command(&map)
                 .filter(|cmd| owns_statusline(cmd, acc))
@@ -382,6 +387,11 @@ pub enum Link {
     Missing(String),
 }
 
+/// 개발 빌드는 Claude Code settings.json을 읽기만 함 (실제 앱이 건 상태 표시줄을 바꾸지 않게)
+fn dev_build_note() -> String {
+    crate::tr!("개발 빌드라 Claude Code 설정을 바꾸지 않음", "Dev build: Claude Code settings are left unchanged").into()
+}
+
 fn settings_path(acc: &Account) -> PathBuf {
     acc.path().join("settings.json")
 }
@@ -400,6 +410,9 @@ fn read_settings(path: &Path) -> std::io::Result<serde_json::Map<String, serde_j
 
 fn write_settings(path: &Path, map: &serde_json::Map<String, serde_json::Value>) -> std::io::Result<()> {
     use std::io::Write;
+    if crate::config::DEV_BUILD {
+        return Err(std::io::Error::other(dev_build_note()));
+    }
     let text = serde_json::to_string_pretty(map).map_err(std::io::Error::other)?;
     let tmp = path.with_extension("json.usagi-tmp");
     let _ = std::fs::remove_file(&tmp);
@@ -422,6 +435,10 @@ fn write_settings(path: &Path, map: &serde_json::Map<String, serde_json::Value>)
 pub fn link_state(acc: &Account) -> Link {
     if !acc.path().is_dir() {
         return Link::Missing(crate::tr!("폴더 없음", "Folder not found").into());
+    }
+    // 개발 빌드: 같은 계정 ID로 실제 앱이 건 연결을 내 것으로 보지 않음 (계정을 지울 때 되돌리려 하지 않게)
+    if crate::config::DEV_BUILD {
+        return Link::NotLinked;
     }
     match read_settings(&settings_path(acc)) {
         Ok(map) => {

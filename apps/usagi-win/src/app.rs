@@ -787,6 +787,9 @@ fn instance_suffix() -> String {
             dir.to_string_lossy().to_lowercase().hash(&mut h);
             format!("-{:016x}", h.finish())
         }
+        // 개발 빌드는 데이터 폴더(usAgI-dev)가 따로라 실제 앱과 함께 실행. 같은 이름이면 실제 앱이 떠 있을 때
+        // 개발 빌드가 실제 앱의 설정 창을 열고 끝나고, 개발 빌드가 먼저 떠 있으면 실제 앱의 자동 실행이 끝남
+        None if config::DEV_BUILD => "-dev".into(),
         None => String::new(),
     }
 }
@@ -902,9 +905,9 @@ pub fn run(start: Start) {
     #[cfg(feature = "mock")]
     let engine = Engine::mock(on_snapshot);
 
-    // Windows 알림용 앱 이름·아이콘 등록 (설정 > 알림 목록에 usAgI로 보임). 테스트 빌드는 실제 앱의 등록을 건드리지 않음
+    // Windows 알림용 앱 이름·아이콘 등록 (설정 > 알림 목록에 usAgI로 보임). 테스트·개발 빌드는 실제 앱의 등록을 건드리지 않음
     #[cfg(not(feature = "mock"))]
-    {
+    if !config::DEV_BUILD {
         crate::toast::refresh_icon();
         // 가리키는 exe가 없어진 바로 가기는 지우고, 설치형이 고정 위치에서 실행될 때만 시작 메뉴 바로 가기
         // (포터블은 흔적을 남기지 않음, 내려받기·임시 폴더의 exe는 등록하지 않음)

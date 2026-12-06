@@ -19,7 +19,8 @@ fn dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("Programs").join("usAgI"))
+        // 개발 빌드는 실제 설치본을 바꾸거나 넘겨받지 않게 다른 폴더
+        .map(|dir| dir.join("Programs").join(if usagi_core::config::DEV_BUILD { "usAgI-dev" } else { "usAgI" }))
 }
 
 /// 설치 위치의 usagi.exe

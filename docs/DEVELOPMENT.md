@@ -131,6 +131,7 @@ Windows 배포용 `dist/release/usagi.exe`는 포터블 패키지 스크립트�
 
 빌드 프로필 (`Cargo.toml`)
 - `release`: 로컬 개발용. thin LTO라 다시 빌드가 빠름
+- 디버그 빌드와 `release` 빌드는 개발 빌드: 데이터 폴더(`usAgI-dev`), 로그인할 때 실행 등록 이름, 중복 실행 잠금이 실제 앱과 달라 함께 실행 가능하고, Claude Code 상태 표시줄은 바꾸지 않음 (Windows는 시작 메뉴·알림 등록도 하지 않고 설치 위치도 `usAgI-dev`). `dist`·`settings-release`는 `usagi-core`의 `debug-assertions`를 꺼서 실제 앱으로 빌드
 - `dist`: 배포용 본체. fat LTO + `codegen-units = 1`로 가장 작게 (패키지 스크립트·CI가 사용)
 - `settings-release`: 설정 창. 크기 우선(`opt-level = "z"`), 코드는 16개로 나눠 병렬 생성하고 링크 때 fat LTO로 다시 최적화
 

@@ -210,6 +210,14 @@ pub fn is_portable() -> bool {
     portable_dir().is_some()
 }
 
+/// 개발 빌드 (디버그 빌드와 로컬 release 프로필, 배포 프로필 dist·settings-release는 아님: 루트 Cargo.toml).
+/// 실제 앱이 쓰는 것을 건드리지 않음: 데이터 폴더(`usAgI-dev`), 로그인할 때 실행 등록 이름, 중복 실행 잠금,
+/// Claude Code settings.json(읽기만), Windows 시작 메뉴·알림 등록·설치 위치. 실제 앱과 동시에 실행 가능
+pub const DEV_BUILD: bool = cfg!(debug_assertions) && !cfg!(test);
+
+/// 데이터 폴더 이름 (개발 빌드는 따로)
+const DIR_NAME: &str = if DEV_BUILD { "usAgI-dev" } else { "usAgI" };
+
 pub fn config_dir() -> PathBuf {
     // 테스트는 절대 실제 사용자 데이터(state.json 등)를 건드리지 않음
     if cfg!(test) {
@@ -220,11 +228,11 @@ pub fn config_dir() -> PathBuf {
     }
     let home = crate::logs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or(home).join("usAgI")
+        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or(home).join(DIR_NAME)
     } else if cfg!(target_os = "macos") {
-        home.join("Library").join("Application Support").join("usAgI")
+        home.join("Library").join("Application Support").join(DIR_NAME)
     } else {
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")).join("usAgI")
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")).join(DIR_NAME)
     }
 }
 
