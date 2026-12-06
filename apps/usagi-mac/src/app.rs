@@ -166,6 +166,13 @@ pub fn run() {
                     let _ = proxy.send_event(UserEvent::OpenSettings);
                 });
                 app.create_tray();
+                // 파일 정리라 백그라운드: 로그인할 때 실행을 지금 위치로 맞추고, 조금 뒤 지난 업데이트 잔여물(.app.old 등)을 지움
+                let running = crate::updater::running_binary();
+                let _ = std::thread::Builder::new().name("usagi-housekeeping".into()).spawn(move || {
+                    refresh_autostart();
+                    std::thread::sleep(crate::updater::LEFTOVER_DELAY);
+                    crate::updater::remove_leftovers(running);
+                });
                 let fx = app.ctl.startup();
                 app.run(fx);
             }
@@ -636,6 +643,49 @@ fn set_autostart(on: bool) -> Result<(), String> {
     std::fs::write(&path, plist).map_err(|e| usagi_core::tr!(format!("로그인 시 실행 켜기 실패: {e}"), format!("Couldn't turn on open at login: {e}")))
 }
 
+/// 앱이 뜰 때: 로그인할 때 실행이 켜져 있는데 등록된 앱이 없어졌거나 내려받기·임시 폴더 사본이면 이 앱으로 다시 등록.
+/// 앱을 옮긴 뒤에도 등록이 예전 경로를 가리켜, 로그인해도 아무것도 뜨지 않던 문제를 고침.
+/// 고정 위치에 있는 다른 사본을 가리키는 등록은 그대로 둠. 이 앱이 내려받기·임시 폴더에 있으면 바꾸지 않음 ([`set_autostart`]가 거절)
+fn refresh_autostart() {
+    let Some(path) = agent_path() else { return };
+    // 등록 파일이 없으면 꺼진 상태
+    let Ok(plist) = std::fs::read_to_string(&path) else { return };
+    let (Some(target), Some(me)) = (agent_target(&plist), app_path()) else { return };
+    if usagi_core::location::current().is_some() {
+        return;
+    }
+    let transient = usagi_core::location::transient(&target).is_some();
+    if adopts(&target, target.exists(), transient, &me) {
+        match set_autostart(true) {
+            Ok(()) => log("로그인 시 실행: 옮긴 앱 위치로 다시 등록"),
+            Err(error) => log(&format!("로그인 시 실행 다시 등록 실패: {error}")),
+        }
+    }
+}
+
+/// 이 앱이 등록을 넘겨받을지: 등록된 앱이 이 앱이 아니고, 없어졌거나 내려받기·임시 폴더 사본일 때만
+fn adopts(target: &std::path::Path, target_exists: bool, target_transient: bool, me: &std::path::Path) -> bool {
+    let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+    canon(target) != canon(me) && (!target_exists || target_transient)
+}
+
+/// [`set_autostart`]가 쓴 등록 파일에서 여는 앱 경로: `/usr/bin/open -a <앱>`이면 그 앱, 아니면 첫 인자(실행 파일)
+fn agent_target(plist: &str) -> Option<std::path::PathBuf> {
+    let (_, rest) = plist.split_once("<key>ProgramArguments</key>")?;
+    let (array, _) = rest.split_once("</array>")?;
+    let args: Vec<String> = array
+        .split("<string>")
+        .skip(1)
+        .filter_map(|part| part.split_once("</string>"))
+        .map(|(text, _)| text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
+        .collect();
+    let target = match args.iter().position(|arg| arg == "-a") {
+        Some(i) if args.first().is_some_and(|program| program == "/usr/bin/open") => args.get(i + 1)?,
+        _ => args.first()?,
+    };
+    (!target.is_empty()).then(|| std::path::PathBuf::from(target))
+}
+
 /// 앱 아이콘 .iconset (빌드 스크립트가 iconutil로 .icns를 만듦)
 pub fn write_iconset(dir: &std::path::Path) {
     let _ = std::fs::create_dir_all(dir);
@@ -685,4 +735,35 @@ fn mac_app_icon(size: u32) -> Option<tiny_skia::Pixmap> {
     let offset = ((size - rabbit_size) / 2) as i32;
     icon.draw_pixmap(offset, offset, rabbit.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     Some(icon)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn reads_the_app_the_launch_agent_opens() {
+        let plist = r#"<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.usagi.usagi</string>
+  <key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>/Users/me/Tools &amp; Apps/usAgI.app</string></array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>"#;
+        assert_eq!(agent_target(plist), Some("/Users/me/Tools & Apps/usAgI.app".into()));
+        let bare = "<key>ProgramArguments</key><array><string>/Users/me/usagi-mac</string></array>";
+        assert_eq!(agent_target(bare), Some("/Users/me/usagi-mac".into()));
+        assert_eq!(agent_target("<key>Label</key><string>x</string>"), None, "ProgramArguments가 없으면 모름");
+    }
+
+    #[test]
+    fn adopts_only_missing_or_transient_registrations() {
+        let me = Path::new("/Applications/usAgI.app");
+        let desktop = Path::new("/Users/me/Desktop/usAgI.app");
+        assert!(adopts(desktop, false, false, me), "옮겨서 없어진 앱은 넘겨받음");
+        assert!(adopts(Path::new("/Users/me/Downloads/usAgI.app"), true, true, me), "내려받기 사본은 넘겨받음");
+        assert!(!adopts(desktop, true, false, me), "고정 위치에 있는 다른 사본은 그대로");
+        assert!(!adopts(me, false, true, me), "이미 이 앱을 가리키면 다시 쓰지 않음");
+    }
 }

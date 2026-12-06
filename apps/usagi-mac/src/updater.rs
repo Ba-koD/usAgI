@@ -11,6 +11,7 @@
 use std::io::Seek;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 pub use usagi_core::update::{Release, REPO};
 
@@ -94,6 +95,45 @@ fn stage_native_app(app: &Path) -> Option<PathBuf> {
         .arg(&native).output().ok()?.status.success().then_some(native)
 }
 
+/// 지난 업데이트의 잔여물: 바꾸기 전 앱(`.app.old`)과, 새 버전이 열리지 않아 되돌릴 때 비켜 둔 앱(`.app.failed`)
+fn leftovers(app: &Path) -> [PathBuf; 2] {
+    [app.with_extension("app.old"), app.with_extension("app.failed")]
+}
+
+/// 앱이 뜬 뒤 잔여물 정리를 미루는 시간. 업데이트 스크립트는 새 앱을 열지 못하면 새 앱을 `.app.failed`로 비키고
+/// `.app.old`를 제자리로 되돌리므로, 그 처리가 끝난 뒤에 지움
+pub const LEFTOVER_DELAY: Duration = Duration::from_secs(60);
+
+/// 실행 중인 실행 파일 (장치, inode): 묶음이 옮겨져도 같아서, 옮겨진 자기 자신을 잔여물로 지우지 않게 앱이 뜰 때 기억
+pub fn running_binary() -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+/// 앱이 뜬 뒤 (중복 실행 확인을 지난 하나뿐인 프로세스에서, [`LEFTOVER_DELAY`] 뒤): 지난 업데이트의 잔여물을 지움.
+/// 새 버전이 떴으니 예전 앱은 필요 없음 (예전 버전은 GitHub 릴리스에 있음). 지우지 못하면 다음 실행 때 다시
+pub fn remove_leftovers(running: Option<(u64, u64)>) {
+    let Some(app) = current_app() else { return };
+    for leftover in leftovers(&app) {
+        if removable(&leftover, running) {
+            let _ = std::fs::remove_dir_all(&leftover);
+        }
+    }
+}
+
+/// usAgI 앱 묶음이고, 지금 실행 중인 앱이 아니고(`running`을 모르면 지우지 않음), 포터블 데이터가 들어 있지 않을 때만
+/// (데이터를 옮기지 못해 아직 예전 앱 안에서 쓰는 경우 등). 링크는 따라가지 않음
+fn removable(bundle: &Path, running: Option<(u64, u64)>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    bundle.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+        && bundle.join("Contents/MacOS/usAgI").metadata().is_ok_and(|meta| {
+            meta.is_file() && running.is_some_and(|me| me != (meta.dev(), meta.ino()))
+        })
+        && bundle.join("Contents/MacOS/data").symlink_metadata().is_err()
+        && !usagi_core::config::portable_dir().is_some_and(|dir| dir.starts_with(bundle))
+}
+
 /// 새 .app으로 바꾸고 다시 시작 (성공하면 호출한 쪽이 종료해야 함)
 pub fn apply(staged: &Path) -> Result<(), String> {
     let app = current_app().ok_or(usagi_core::tr!("앱 묶음(.app) 밖에서 실행 중이라 교체 불가", "Can't replace the app: not running from an .app bundle"))?;
@@ -127,5 +167,42 @@ fi"#;
                 .map_err(|rollback| format!("{error}: {rollback}"))?;
             Err(usagi_core::tr!(format!("다시 시작 실패: {error}"), format!("Couldn't restart: {error}")))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leftovers_sit_next_to_the_app() {
+        assert_eq!(
+            leftovers(Path::new("/Applications/usAgI.app")),
+            [PathBuf::from("/Applications/usAgI.app.old"), PathBuf::from("/Applications/usAgI.app.failed")]
+        );
+    }
+
+    #[test]
+    fn removes_only_app_bundles_without_portable_data() {
+        use std::os::unix::fs::MetadataExt;
+        let me = running_binary();
+        assert!(me.is_some());
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("usAgI.app.old");
+        let macos = old.join("Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        assert!(!removable(&old, me), "usAgI 실행 파일이 없으면 다른 것일 수 있어 그대로");
+        std::fs::write(macos.join("usAgI"), b"").unwrap();
+        assert!(removable(&old, me));
+        assert!(!removable(&old, None), "실행 중인 앱을 모르면 그대로");
+        let exe = std::fs::metadata(macos.join("usAgI")).unwrap();
+        assert!(!removable(&old, Some((exe.dev(), exe.ino()))), "옮겨진 실행 중인 앱 자신이면 그대로");
+        std::fs::create_dir(macos.join("data")).unwrap();
+        assert!(!removable(&old, me), "포터블 데이터가 남아 있으면 그대로");
+        std::fs::remove_dir(macos.join("data")).unwrap();
+        let link = root.path().join("usAgI.app.failed");
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        assert!(!removable(&link, me), "링크는 따라가지 않음");
+        assert!(!removable(&root.path().join("missing.app.old"), me));
     }
 }
