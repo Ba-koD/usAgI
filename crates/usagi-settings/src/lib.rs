@@ -41,7 +41,7 @@ fn wire_actions(view: &SettingsView) {
                 .upgrade()
                 .and_then(|v| v.get_monitor_ids().row_data(value.parse().ok()?))
                 .map(|id| json!(id.as_str())),
-            "side" | "mode" | "basis" | "theme" | "logo" | "locale" => Some(json!(value.as_str())),
+            "side" | "mode" | "basis" | "theme" | "logo" | "locale" | "menubarRows" => Some(json!(value.as_str())),
             // 막대 길이(px). "default"면 기본으로
             "barPx" => Some(value.parse::<f64>().ok().filter(|v| v.is_finite()).map_or(Value::Null, |v| json!(v))),
             _ => value.parse::<bool>().ok().map(Value::Bool),

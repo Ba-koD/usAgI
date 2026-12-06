@@ -5,6 +5,8 @@ mod app;
 #[cfg(target_os = "macos")]
 mod notify;
 #[cfg(target_os = "macos")]
+mod popup;
+#[cfg(target_os = "macos")]
 mod title;
 #[cfg(target_os = "macos")]
 mod updater;
@@ -34,7 +36,7 @@ fn main() {
             Some("statusline") => usagi_core::bridge::statusline_main(&args, usagi_core::bridge::run_chain_sh),
             // 빌드 스크립트용: 앱 아이콘(.iconset) PNG 만들기
             Some("--iconset") => app::write_iconset(std::path::Path::new(args.get(2).map(String::as_str).unwrap_or("usAgI.iconset"))),
-            // 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기 PNG (light, nobars, spent, time)
+            // 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기 PNG (light, nobars, spent, time, loggedout, one)
             #[cfg(debug_assertions)]
             Some("--menubar-preview") => app::write_menubar_preview(&args[2..]),
             _ => {

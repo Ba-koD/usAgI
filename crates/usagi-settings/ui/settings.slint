@@ -5,7 +5,7 @@ import { Account, AccountCard, Actions, RouteCard, RouteTip, AddAccount, Banner,
 export { Account, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Motion } from "components.slint";
 
 export struct Preferences {
-    widget: bool, side: string, monitor-index: int, mode: string, theme: string, locale: string, logo: string, bar-px: int, bar-min: int, bar-max: int, bar-default: int, bars: bool, basis: string, refresh: int,
+    widget: bool, side: string, monitor-index: int, mode: string, theme: string, locale: string, logo: string, bar-px: int, bar-min: int, bar-max: int, bar-default: int, bars: bool, menubar-rows: string, basis: string, refresh: int,
     // 사용량 알림: 그래프별 알림 전체 켜기·끄기 / 만료 알림: 로그인·리필권·쿠폰·구독 기간 전체 켜기·끄기 (종류·시점은 계정별)
     notify: bool, usage: bool, expiry: bool,
     urgent: bool, urgent-supported: bool, urgent-status: string,
@@ -175,7 +175,7 @@ export component SettingsView inherits Window {
                             text: root.small ? "" : @tr("초기화"); icon: @image-url("icons/reset.svg"); danger: true; label: @tr("{} 설정 초기화", root.pages[root.page]);
                             clicked => {
                                 Actions.ask("resetPage", root.page == 1 ? "widget" : root.page == 2 ? "alerts" : "general", @tr("{} 설정 초기화", root.pages[root.page]),
-                                    root.page == 1 ? (root.windows ? @tr("위젯 표시, 위치, 표시 값, 막대 길이를 기본값으로 되돌림") : @tr("표시 값을 기본값으로 되돌림")) : root.page == 2 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지")));
+                                    root.page == 1 ? (root.windows ? @tr("위젯 표시, 위치, 표시 값, 막대 길이를 기본값으로 되돌림") : @tr("표시 값, 줄 수를 기본값으로 되돌림")) : root.page == 2 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지")));
                             }
                         } }
                     }
@@ -305,6 +305,11 @@ export component SettingsView inherits Window {
                                 Segments { options: [@tr("퍼센트"), @tr("남은 시간")]; index: root.prefs.mode == "time" ? 1 : 0;
                                     selected(i) => { Actions.pref("mode", i == 0 ? "percent" : "time"); } } }
                             Rule {}
+                            // macOS 메뉴 막대만 (Windows 위젯은 작업 표시줄 높이에 맞춰 따로 배치)
+                            if !root.windows: SettingRow { title: @tr("줄 수"); subtitle: @tr("2줄은 그래프를 두 개씩 위아래로 쌓아 폭을 줄임");
+                                Segments { options: [@tr("1줄"), @tr("2줄")]; index: root.prefs.menubar-rows == "one" ? 0 : 1;
+                                    selected(i) => { Actions.pref("menubarRows", i == 0 ? "one" : "two"); } } }
+                            if !root.windows: Rule {}
                             VerticalLayout {
                                 PrefToggle { title: @tr("막대 표시"); subtitle: @tr("끄면 라벨과 값만 표시"); key: "bars"; checked: root.prefs.bars; }
                                 // 막대를 켰을 때만 길이 설정 (Windows 위젯만, 메뉴 막대는 자리가 좁아 고정 길이)

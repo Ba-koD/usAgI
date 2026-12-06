@@ -1,18 +1,26 @@
-//! 메뉴 막대 글자 꾸미기: [로고] 5h ▬▬ 53%  7d ▬▬ 64%   [로고] 7d ▬▬ 92%
+//! 메뉴 막대 그림: 계정마다 로고 옆에 그래프. 줄 수는 설정 → 메뉴 막대 → 모양에서 고름
 //!
-//! 메뉴 막대 버튼은 AppKit이 서식 있는 텍스트로 그림. 로고와 막대는 글자 사이의 작은 첨부 이미지.
-//! 설정 창 미리 보기에서만 전체를 비트맵으로 그림.
+//! ```text
+//! 2줄: [로고] 5h ▬▬ 53%  │  [로고] 5h ▬▬ 47%
+//!             7d ▬▬ 64%  │         7d ▬▬ 12%
+//! 1줄: [로고] 5h ▬▬ 53%  7d ▬▬ 64%  │  [로고] 5h ▬▬ 47%  7d ▬▬ 12%
+//! ```
+//!
+//! 메뉴 막대 버튼에는 그리는 함수를 단 이미지를 넣음: AppKit이 그릴 때마다 불러서
+//! 글자가 시스템 색(메뉴 막대 밝기에 맞춤)으로, 화면 배율에 맞게 또렷이 그려짐.
+//! 설정 창 미리 보기는 같은 배치를 정해진 색으로 비트맵에 그림.
 
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{AllocAnyThread, MainThreadMarker};
+use objc2::runtime::{AnyObject, Bool};
+use objc2::{AllocAnyThread, MainThreadMarker, Message};
 use objc2_app_kit::{
-    NSAppearanceCustomization, NSAttributedStringAttachmentConveniences, NSAttributedStringNSStringDrawing, NSBaselineOffsetAttributeName,
-    NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightSemibold,
-    NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSTextAttachment,
+    NSAppearanceCustomization, NSAttributedStringNSExtendedStringDrawing, NSAttributedStringNSStringDrawing, NSBezierPath,
+    NSBitmapImageRep, NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSFont, NSFontAttributeName, NSFontWeightMedium,
+    NSFontWeightSemibold, NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSStringDrawingOptions,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSAttributedString, NSDictionary, NSMutableAttributedString, NSNumber, NSString, NSUserDefaults};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSString, NSUserDefaults};
 use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use tray_icon::TrayIcon;
 use usagi_core::engine::ProviderId;
@@ -34,6 +42,19 @@ pub struct Item {
     pub value: String,
 }
 
+/// 메뉴 막대 줄 수 (설정 값 "menubarRows": "one" | "two", 기본 2줄)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Rows {
+    One,
+    Two,
+}
+
+impl Rows {
+    pub fn from_pref(value: &str) -> Self {
+        if value == "one" { Rows::One } else { Rows::Two }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bar {
     /// 채운 비율 0..1 (남은 양 기준이면 남은 비율)
@@ -44,9 +65,34 @@ pub struct Bar {
 
 /// 막대 색: Windows 위젯과 같은 여유/주의/위험
 const BAR_COLORS: [(u8, u8, u8); 3] = [(52, 199, 89), (255, 176, 32), (255, 69, 58)];
-/// 막대 크기 (pt). 메뉴 막대는 자리가 좁아서 Windows 위젯보다 짧게
-const BAR_W: f64 = 24.0;
-const BAR_H: f64 = 4.0;
+/// 그림 높이와 두 줄 사이 (pt): 2줄이면 두 줄의 가운데가 그림 가운데에서 ROW_GAP/2씩 위아래
+const HEIGHT: f64 = 22.0;
+const ROW_GAP: f64 = 10.5;
+/// 크기 (pt): 로고, 계정 사이 세로선 높이
+const LOGO: f64 = 14.0;
+const RULE_H: f64 = 16.0;
+/// 간격 (pt): 로고 → 라벨, 라벨 → 막대 → 값, 1줄의 그래프 사이, 2줄 묶음 사이 (그래프가 셋 이상), 계정과 세로선 사이
+const GAP_LOGO: f64 = 4.0;
+const GAP_CELL: f64 = 3.0;
+const GAP_ITEM: f64 = 6.0;
+const GAP_COLUMN: f64 = 8.0;
+const GAP_PART: f64 = 7.0;
+/// 계정이 없을 때 보이는 이름 글자 크기 (pt)
+const NAME_PT: f64 = 13.0;
+
+/// 줄 수마다 다른 크기 (pt): 라벨·값·로그인 필요 글자, 막대
+struct Size {
+    label: f64,
+    value: f64,
+    note: f64,
+    bar_w: f64,
+    bar_h: f64,
+}
+
+/// 1줄: 메뉴 막대 높이를 한 줄이 다 씀
+const ONE_ROW: Size = Size { label: 11.0, value: 13.0, note: 11.0, bar_w: 24.0, bar_h: 4.0 };
+/// 2줄: 두 줄이 붙어 보이지 않게 작게 (줄 사이 약 4pt)
+const TWO_ROWS: Size = Size { label: 8.0, value: 9.5, note: 10.0, bar_w: 20.0, bar_h: 3.0 };
 /// 미리 보기 그림: 메뉴 막대 높이, 좌우 여백 (pt), 배율
 const STRIP_H: f64 = 24.0;
 const STRIP_PAD: f64 = 10.0;
@@ -88,16 +134,15 @@ impl Ink {
     }
 }
 
-fn styled(text: &str, font: &NSFont, color: &NSColor, baseline: f64) -> Retained<NSAttributedString> {
-    let base = NSNumber::new_f64(baseline);
-    let keys: [&NSString; 3] = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName, NSBaselineOffsetAttributeName] };
-    let vals: [&AnyObject; 3] = [font.as_ref(), color.as_ref(), base.as_ref()];
+fn styled(text: &str, font: &NSFont, color: &NSColor) -> Retained<NSAttributedString> {
+    let keys: [&NSString; 2] = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
+    let vals: [&AnyObject; 2] = [font.as_ref(), color.as_ref()];
     let dict = NSDictionary::from_slices(&keys, &vals);
     unsafe { NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(text), Some(&dict)) }
 }
 
-/// 그림 → 글자 사이에 넣는 첨부 (크기·위치는 pt, y는 글자 기준선에서)
-fn attachment(pm: &Pixmap, w: f64, h: f64, y: f64) -> Option<Retained<NSAttributedString>> {
+/// 그림(미리 곱한 RGBA) → NSImage (크기는 pt)
+fn image(pm: &Pixmap, w: f64, h: f64) -> Option<Retained<NSImage>> {
     let pixel_width = pm.width() as isize;
     let rep = rgba_bitmap(pixel_width, pm.height() as isize, pixel_width * 4)?;
     let bitmap = rep.bitmapData();
@@ -111,29 +156,26 @@ fn attachment(pm: &Pixmap, w: f64, h: f64, y: f64) -> Option<Retained<NSAttribut
     rep.setSize(size);
     let img = NSImage::initWithSize(NSImage::alloc(), size);
     img.addRepresentation(&rep);
-    let att = NSTextAttachment::new();
-    att.setImage(Some(&img));
-    att.setBounds(CGRect::new(CGPoint::new(0.0, y), CGSize::new(w, h)));
-    Some(NSAttributedString::attributedStringWithAttachment(&att))
+    Some(img)
 }
 
 /// 공급자 로고 (Claude는 브랜드 색, OpenAI는 메뉴 막대 글자색)
-fn logo(provider: ProviderId, dark: bool) -> Option<Retained<NSAttributedString>> {
-    const PX: u32 = 28; // 14pt @2x
-    let mask = logos::render(provider, PX);
+fn logo(provider: ProviderId, dark: bool) -> Option<Retained<NSImage>> {
+    let px = (LOGO * SCALE) as u32;
+    let mask = logos::render(provider, px);
     let (r, g, b) = logos::brand_color(provider).unwrap_or(if dark { (245, 245, 245) } else { (25, 25, 25) });
-    let mut px = Vec::with_capacity((PX * PX * 4) as usize);
+    let mut rgba = Vec::with_capacity((px * px * 4) as usize);
     for &a in &mask {
         let a32 = a as u32;
-        px.extend_from_slice(&[(r as u32 * a32 / 255) as u8, (g as u32 * a32 / 255) as u8, (b as u32 * a32 / 255) as u8, a]);
+        rgba.extend_from_slice(&[(r as u32 * a32 / 255) as u8, (g as u32 * a32 / 255) as u8, (b as u32 * a32 / 255) as u8, a]);
     }
-    let pm = Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(PX, PX)?)?;
-    attachment(&pm, 14.0, 14.0, -2.5)
+    let pm = Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(px, px)?)?;
+    image(&pm, LOGO, LOGO)
 }
 
-/// 둥근 막대 그림 (바탕 + 채운 만큼 단계 색). 숫자 가운데 높이에 맞춤
-fn bar(b: Bar, dark: bool) -> Option<Retained<NSAttributedString>> {
-    let (w, h) = ((BAR_W * SCALE) as u32, (BAR_H * SCALE) as u32);
+/// 둥근 막대 그림 (바탕 + 채운 만큼 단계 색), 크기는 pt
+fn bar(b: Bar, size: &Size, dark: bool) -> Option<Retained<NSImage>> {
+    let (w, h) = ((size.bar_w * SCALE) as u32, (size.bar_h * SCALE) as u32);
     let mut pm = Pixmap::new(w, h)?;
     let r = h as f32 / 2.0;
     let stroke = Stroke { width: h as f32, line_cap: LineCap::Round, ..Stroke::default() };
@@ -154,61 +196,171 @@ fn bar(b: Bar, dark: bool) -> Option<Retained<NSAttributedString>> {
         let (cr, cg, cb) = BAR_COLORS[b.level.min(2) as usize];
         line(fill_w - r, Color::from_rgba8(cr, cg, cb, 255));
     }
-    attachment(&pm, BAR_W, BAR_H, 2.5)
+    image(&pm, size.bar_w, size.bar_h)
 }
 
-/// 메뉴 막대 글자 전체
-fn compose(parts: &[Part], dark: bool, ink: &Ink) -> Retained<NSMutableAttributedString> {
-    let label_font = NSFont::systemFontOfSize_weight(11.0, unsafe { NSFontWeightMedium });
-    let value_font = NSFont::monospacedDigitSystemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold });
-    let divider_font = NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightMedium });
+/// 그릴 것 하나 (pt, 그림 왼쪽 아래가 0,0)
+enum Mark {
+    /// 글자: 기준선의 왼쪽 끝
+    Text(Retained<NSAttributedString>, CGPoint),
+    Image(Retained<NSImage>, CGRect),
+    /// 계정 사이 세로선
+    Rule(Retained<NSColor>, CGRect),
+}
 
-    let out = NSMutableAttributedString::new();
-    let space = |w: &str| styled(w, &label_font, &ink.label, 0.0);
-    for (i, part) in parts.iter().enumerate() {
-        if i == 0 {
-            out.appendAttributedString(&space(" "));
-        } else {
-            // 계정 사이 구분선 (Windows 위젯의 세로선과 같은 역할)
-            out.appendAttributedString(&space("  "));
-            out.appendAttributedString(&styled("│", &divider_font, &ink.divider, 0.0));
-            out.appendAttributedString(&space("  "));
+/// 메뉴 막대 그림 전체의 배치 (높이는 HEIGHT)
+struct Layout {
+    marks: Vec<Mark>,
+    width: f64,
+}
+
+impl Layout {
+    /// 지금 그래픽 맥락에 그림 (뒤집히지 않은 좌표, 왼쪽 아래를 dx, dy로 옮겨서)
+    fn draw(&self, dx: f64, dy: f64) {
+        let at = |r: &CGRect| CGRect::new(CGPoint::new(r.origin.x + dx, r.origin.y + dy), r.size);
+        for mark in &self.marks {
+            match mark {
+                // 줄 원점 옵션 없이 그리면 사각형의 원점이 기준선
+                Mark::Text(s, p) => s.drawWithRect_options_context(at(&CGRect::new(*p, s.size())), NSStringDrawingOptions::empty(), None),
+                Mark::Image(img, r) => img.drawInRect(at(r)),
+                Mark::Rule(color, r) => {
+                    color.setFill();
+                    NSBezierPath::fillRect(at(r));
+                }
+            }
         }
-        if let Some(l) = logo(part.provider, dark) {
-            out.appendAttributedString(&l);
-            out.appendAttributedString(&space(" "));
+    }
+}
+
+/// 글자를 놓음: 대문자 높이의 가운데를 `center` 높이에 맞춤
+fn put(marks: &mut Vec<Mark>, text: Retained<NSAttributedString>, font: &NSFont, x: f64, center: f64) {
+    marks.push(Mark::Text(text, CGPoint::new(x, center - font.capHeight() / 2.0)));
+}
+
+fn measured(text: &str, font: &NSFont, color: &NSColor) -> (Retained<NSAttributedString>, f64) {
+    let s = styled(text, font, color);
+    let w = s.size().width;
+    (s, w)
+}
+
+/// 계정마다: 로고, 그래프(라벨 · 막대 · 값). 계정 사이는 세로선
+/// - 1줄: 그래프를 옆으로 이어 붙임
+/// - 2줄: 그래프 두 개씩 위아래로 (값은 오른쪽 맞춤)
+fn layout(parts: &[Part], rows: Rows, dark: bool, ink: &Ink) -> Layout {
+    let size = match rows {
+        Rows::One => &ONE_ROW,
+        Rows::Two => &TWO_ROWS,
+    };
+    let label_font = NSFont::systemFontOfSize_weight(size.label, unsafe { NSFontWeightMedium });
+    let value_font = NSFont::monospacedDigitSystemFontOfSize_weight(size.value, unsafe { NSFontWeightSemibold });
+    let note_font = NSFont::systemFontOfSize_weight(size.note, unsafe { NSFontWeightMedium });
+    let mid = HEIGHT / 2.0;
+    let mut marks = Vec::new();
+    let mut x = 0.0;
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            x += GAP_PART;
+            marks.push(Mark::Rule(ink.divider.clone(), CGRect::new(CGPoint::new(x, mid - RULE_H / 2.0), CGSize::new(1.0, RULE_H))));
+            x += 1.0 + GAP_PART;
+        }
+        if let Some(img) = logo(part.provider, dark) {
+            marks.push(Mark::Image(img, CGRect::new(CGPoint::new(x, mid - LOGO / 2.0), CGSize::new(LOGO, LOGO))));
+            x += LOGO + GAP_LOGO;
         }
         if let Some(note) = &part.note {
-            out.appendAttributedString(&styled(note, &label_font, &ink.alert, 0.5));
+            let (s, w) = measured(note, &note_font, &ink.alert);
+            put(&mut marks, s, &note_font, x, mid);
+            x += w;
             continue;
         }
-        for (j, item) in part.items.iter().enumerate() {
-            if j > 0 {
-                out.appendAttributedString(&space("  "));
+        if rows == Rows::One {
+            for (j, item) in part.items.iter().enumerate() {
+                if j > 0 {
+                    x += GAP_ITEM;
+                }
+                let (label, w) = measured(&item.label, &label_font, &ink.label);
+                put(&mut marks, label, &label_font, x, mid);
+                x += w + GAP_CELL;
+                if let Some(img) = item.bar.and_then(|b| bar(b, size, dark)) {
+                    marks.push(Mark::Image(img, CGRect::new(CGPoint::new(x, mid - size.bar_h / 2.0), CGSize::new(size.bar_w, size.bar_h))));
+                    x += size.bar_w + GAP_CELL;
+                }
+                let (value, w) = measured(&item.value, &value_font, &ink.value);
+                put(&mut marks, value, &value_font, x, mid);
+                x += w;
             }
-            out.appendAttributedString(&styled(&format!("{} ", item.label), &label_font, &ink.label, 0.5));
-            if let Some(b) = item.bar.and_then(|b| bar(b, dark)) {
-                out.appendAttributedString(&b);
-                out.appendAttributedString(&space(" "));
+            continue;
+        }
+        for (c, column) in part.items.chunks(2).enumerate() {
+            if c > 0 {
+                x += GAP_COLUMN;
             }
-            out.appendAttributedString(&styled(&item.value, &value_font, &ink.value, 0.0));
+            // 두 개면 위아래 두 줄, 하나만 남으면 가운데 한 줄
+            let rows: &[f64] = if column.len() == 2 { &[mid + ROW_GAP / 2.0, mid - ROW_GAP / 2.0] } else { &[mid] };
+            let labels: Vec<_> = column.iter().map(|it| measured(&it.label, &label_font, &ink.label)).collect();
+            let values: Vec<_> = column.iter().map(|it| measured(&it.value, &value_font, &ink.value)).collect();
+            let label_w = labels.iter().map(|l| l.1).fold(0.0, f64::max);
+            let value_w = values.iter().map(|v| v.1).fold(0.0, f64::max);
+            let bar_x = x + label_w + GAP_CELL;
+            let value_x = if column.iter().any(|it| it.bar.is_some()) { bar_x + size.bar_w + GAP_CELL } else { bar_x };
+            for ((item, (label, _)), ((value, w), &y)) in column.iter().zip(labels).zip(values.into_iter().zip(rows)) {
+                put(&mut marks, label, &label_font, x, y);
+                if let Some(img) = item.bar.and_then(|b| bar(b, size, dark)) {
+                    marks.push(Mark::Image(img, CGRect::new(CGPoint::new(bar_x, y - size.bar_h / 2.0), CGSize::new(size.bar_w, size.bar_h))));
+                }
+                put(&mut marks, value, &value_font, value_x + value_w - w, y);
+            }
+            x = value_x + value_w;
         }
     }
     if parts.is_empty() {
         // 계정이 없을 때: 눌러서 설정을 열 수 있게 이름을 보여 줌
-        out.appendAttributedString(&styled(" usAgI", &value_font, &ink.value, 0.0));
+        let name_font = NSFont::systemFontOfSize_weight(NAME_PT, unsafe { NSFontWeightSemibold });
+        let (s, w) = measured("usAgI", &name_font, &ink.value);
+        put(&mut marks, s, &name_font, 0.0, mid);
+        x = w;
     }
-    out
+    Layout { marks, width: x.ceil() }
 }
 
-/// 메뉴 막대 버튼에 꾸민 글자를 넣음.
-pub fn apply(tray: &TrayIcon, parts: &[Part], dark: bool) {
+/// 메뉴 막대 버튼에 그림을 넣음 (글자는 비움).
+pub fn apply(tray: &TrayIcon, parts: &[Part], rows: Rows, dark: bool) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(item) = tray.ns_status_item() else { return };
     let Some(button) = item.button(mtm) else { return };
-    button.setAttributedTitle(&compose(parts, dark, &Ink::system()));
-    // tray-icon's mouse view must follow AppKit's new title width.
+    let layout = layout(parts, rows, dark, &Ink::system());
+    let size = CGSize::new(layout.width, HEIGHT);
+    // AppKit이 메뉴 막대의 모양(밝기)으로 그릴 때마다 부름 → 시스템 색이 그때 정해짐
+    let draw = RcBlock::new(move |_: CGRect| {
+        layout.draw(0.0, 0.0);
+        Bool::YES
+    });
+    let img = NSImage::imageWithSize_flipped_drawingHandler(size, false, &draw);
+    button.setAttributedTitle(&NSAttributedString::new());
+    button.setImagePosition(NSCellImagePosition::ImageOnly);
+    button.setImage(Some(&img));
+    // tray-icon's mouse view must follow AppKit's new button width.
     let _ = tray.set_tooltip(Some("usAgI"));
+}
+
+/// 메뉴가 열린 동안의 강조 배경 (둥근 사각형, 메뉴 막대 글자색을 옅게: 밝기에 맞춰 바뀜)
+const HIGHLIGHT_RADIUS: f64 = 5.0;
+const HIGHLIGHT_ALPHA: f64 = 0.16;
+
+fn draw_highlight(rect: CGRect) {
+    NSColor::labelColor().colorWithAlphaComponent(HIGHLIGHT_ALPHA).setFill();
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, HIGHLIGHT_RADIUS, HIGHLIGHT_RADIUS).fill();
+}
+
+/// 메뉴 막대 그림 뒤에 강조 배경을 깐 그림 (메뉴가 열린 동안 popup.rs가 잠깐 바꿔 넣음)
+pub fn highlighted(image: &NSImage) -> Retained<NSImage> {
+    let original = image.retain();
+    let draw = RcBlock::new(move |rect: CGRect| {
+        draw_highlight(rect);
+        original.drawInRect(rect);
+        Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(image.size(), false, &draw)
 }
 
 /// 설정 창 미리 보기 그림 (실제 픽셀 크기, RGBA). 띠 색은 설정 창의 미리 보기 띠와 같음
@@ -237,18 +389,17 @@ fn rgba_bitmap(w: isize, h: isize, stride: isize) -> Option<Retained<NSBitmapIma
     }
 }
 
-pub fn preview(parts: &[Part], dark: bool) -> Option<Preview> {
+pub fn preview(parts: &[Part], rows: Rows, dark: bool) -> Option<Preview> {
     MainThreadMarker::new()?;
-    let text = compose(parts, dark, &Ink::fixed(dark));
-    let text_size = text.size();
-    let size = CGSize::new((text_size.width + 2.0 * STRIP_PAD).ceil(), STRIP_H);
+    let layout = layout(parts, rows, dark, &Ink::fixed(dark));
+    let size = CGSize::new((layout.width + 2.0 * STRIP_PAD).ceil(), STRIP_H);
     let (w, h) = ((size.width * SCALE) as isize, (size.height * SCALE) as isize);
     let rep = rgba_bitmap(w, h, 0)?;
     rep.setSize(size);
     let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
     NSGraphicsContext::saveGraphicsState_class();
     NSGraphicsContext::setCurrentContext(Some(&ctx));
-    text.drawAtPoint(CGPoint::new(STRIP_PAD, ((size.height - text_size.height) / 2.0).round()));
+    layout.draw(STRIP_PAD, (STRIP_H - HEIGHT) / 2.0);
     ctx.flushGraphics();
     NSGraphicsContext::restoreGraphicsState_class();
 

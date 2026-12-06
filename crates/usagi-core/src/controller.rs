@@ -453,6 +453,8 @@ impl Controller {
                 "barMax": host.bar_range.map(|r| r.2),
                 // 위젯에 막대를 그릴지 (끄면 라벨과 값만)
                 "bars": st.pref_bool("bars", true),
+                // macOS 메뉴 막대 줄 수 ("one" | "two")
+                "menubarRows": st.pref_str("menubarRows", "two"),
                 "basis": st.pref_str("basis", "used"),
                 "refresh": engine::refresh_minutes(st),
                 "rabbit": st.pref_bool("rabbit", true),
@@ -787,6 +789,11 @@ impl Controller {
             }
             "mode" => {
                 if let Some(v) = one_of(&value, &["percent", "time"]) {
+                    st.set_pref(key, v);
+                }
+            }
+            "menubarRows" => {
+                if let Some(v) = one_of(&value, &["one", "two"]) {
                     st.set_pref(key, v);
                 }
             }
@@ -1316,7 +1323,7 @@ impl Controller {
     pub fn reset_scope(&mut self, scope: &str) -> Vec<Effect> {
         let previous = self.notices.state.clone();
         let keys: &[&str] = match scope {
-            "widget" => &["widget", "side", "monitor", "mode", "barPx", "bars"],
+            "widget" => &["widget", "side", "monitor", "mode", "barPx", "bars", "menubarRows"],
             // 예전 한도·로그인·리필권 알림 설정도 함께 (만료 알림 기본값이 그 값을 따르지 않게)
             "alerts" => &["notify", "usageNotify", "expiryNotify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
             "general" => &["theme", "locale", "logo", "refresh_minutes", "poll"],
@@ -1964,6 +1971,21 @@ mod tests {
         assert_eq!(crate::texts::meter_label("5시간"), "5시간");
         ipc(&mut c, json!({"cmd": "pref", "key": "locale", "value": "fr"}));
         assert_eq!(c.settings_state(&host)["prefs"]["locale"], "ko", "잘못된 값은 무시");
+    }
+
+    #[test]
+    fn menubar_rows_choice() {
+        let mut c = ctl("mac", None);
+        let host = HostInfo::default();
+        assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], "two", "기본은 2줄");
+        let fx = ipc(&mut c, json!({"cmd": "pref", "key": "menubarRows", "value": "one"}));
+        assert!(fx.contains(&Effect::Redraw) && fx.contains(&Effect::Push), "메뉴 막대를 다시 그림");
+        assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], "one");
+        ipc(&mut c, json!({"cmd": "pref", "key": "menubarRows", "value": "three"}));
+        assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], "one", "잘못된 값은 무시");
+        // 메뉴 막대 페이지 초기화로 되돌아옴
+        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "widget"}));
+        assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], "two");
     }
 
     #[test]

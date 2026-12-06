@@ -437,6 +437,7 @@ pub fn apply(view: &SettingsView, state: &Value) {
         bar_max: prefs["barMax"].as_f64().unwrap_or(240.0).round() as i32,
         bar_default: prefs["barDefault"].as_f64().unwrap_or(77.0).round() as i32,
         bars: prefs["bars"].as_bool().unwrap_or(true),
+        menubar_rows: if text(prefs, "menubarRows") == "one" { "one" } else { "two" }.into(),
         locale: match text(prefs, "locale") {
             "ko" | "en" => text(prefs, "locale"),
             _ => "system",

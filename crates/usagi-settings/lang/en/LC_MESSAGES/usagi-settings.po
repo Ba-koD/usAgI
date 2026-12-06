@@ -80,8 +80,8 @@ msgstr "Widget visibility, position, shown value and bar length go back to defau
 
 #: ui/settings.slint:147
 msgctxt "SettingsView"
-msgid "표시 값을 기본값으로 되돌림"
-msgstr "The shown value goes back to its default"
+msgid "표시 값, 줄 수를 기본값으로 되돌림"
+msgstr "The shown value and rows go back to defaults"
 
 #: ui/settings.slint:147
 msgctxt "SettingsView"
@@ -301,6 +301,26 @@ msgstr "Percent"
 msgctxt "SettingsView"
 msgid "남은 시간"
 msgstr "Time left"
+
+#: ui/settings.slint:288
+msgctxt "SettingsView"
+msgid "줄 수"
+msgstr "Rows"
+
+#: ui/settings.slint:288
+msgctxt "SettingsView"
+msgid "2줄은 그래프를 두 개씩 위아래로 쌓아 폭을 줄임"
+msgstr "2 rows stack the graphs in pairs to take less width"
+
+#: ui/settings.slint:289
+msgctxt "SettingsView"
+msgid "1줄"
+msgstr "1 row"
+
+#: ui/settings.slint:289
+msgctxt "SettingsView"
+msgid "2줄"
+msgstr "2 rows"
 
 #: ui/settings.slint:273
 msgctxt "SettingsView"

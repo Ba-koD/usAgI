@@ -1,7 +1,7 @@
 //! macOS 메뉴 막대 앱.
 //!
-//! - 메뉴 막대: [로고] 5h 53%  7d 64%  │  [로고] 7d 92% (토끼 없이, 공급자 로고만)
-//! - 누르면: 설정 열기, 새로고침, 보기 바꾸기, 종료
+//! - 메뉴 막대: 계정마다 [로고] 옆에 그래프. 기본은 5h·7d를 위아래 두 줄로, 설정에서 1줄도 가능 (토끼 없이, 공급자 로고만. title.rs)
+//! - 누르면: 설정 열기, 새로고침, 보기 바꾸기, 종료 (누른 자리 아래에 정해진 너비로. popup.rs)
 //! - 우클릭: 퍼센트 ↔ 남은 시간 (Windows 위젯 우클릭과 같음)
 //! - 설정 창: Windows와 같은 Slint 화면, 화면 상태와 명령 처리도 Windows와 같은
 //!   usagi-core 컨트롤러. 이 파일은 메뉴 막대·창·알림·로그인할 때 실행·업데이트 적용만 맡음.
@@ -25,6 +25,8 @@ use usagi_core::{b64, texts, time, ui};
 pub enum UserEvent {
     Snapshot,
     Menu(MenuEvent),
+    /// 메뉴 막대 항목 왼쪽 클릭 (버튼을 누를 때): 메뉴를 띄움. 누른 자리의 가로 위치 (화면 좌표, pt)
+    TrayClick(f64),
     /// 메뉴 막대 항목 우클릭 (버튼을 놓을 때)
     RightClick,
     SettingsInput,
@@ -41,6 +43,8 @@ pub enum UpdateEvent {
 struct App {
     proxy: EventLoopProxy<UserEvent>,
     tray: Option<TrayIcon>,
+    /// 메뉴 막대 항목을 누르면 여는 메뉴 (tray-icon에 넘기지 않고 직접 띄움: popup.rs)
+    menu: Menu,
     /// 사용량·계정·로그인·업데이트·설정 화면 처리 (Windows와 같은 usagi-core 코드)
     ctl: Controller,
     title_sig: String,
@@ -113,12 +117,18 @@ pub fn run() {
     }
     {
         // 메뉴 막대 항목을 만들기 전에 등록 (먼저 이벤트가 나면 등록이 무시됨).
-        // 처리기가 없으면 tray-icon이 마우스 이동·클릭을 아무도 읽지 않는 큐에 계속 쌓으므로, 우클릭만 넘기고 나머지는 버림
+        // 처리기가 없으면 tray-icon이 마우스 이동·클릭을 아무도 읽지 않는 큐에 계속 쌓으므로, 왼쪽 누름·우클릭만 넘기고 나머지는 버림
         let proxy = proxy.clone();
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            if let TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, .. } = e {
-                let _ = proxy.send_event(UserEvent::RightClick);
-            }
+            let event = match e {
+                // 누른 순간의 위치 (메뉴를 띄울 때는 마우스가 움직였을 수 있음). 이 처리기는 누를 때 메인 스레드에서 바로 불림
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Down, .. } => {
+                    UserEvent::TrayClick(objc2_app_kit::NSEvent::mouseLocation().x)
+                }
+                TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, .. } => UserEvent::RightClick,
+                _ => return,
+            };
+            let _ = proxy.send_event(event);
         }));
     }
     let latest: Arc<Mutex<Option<Snapshot>>> = Arc::new(Mutex::new(None));
@@ -137,6 +147,8 @@ pub fn run() {
         proxy,
         tray: None,
         ctl: Controller::new(engine, Platform { name: "mac", repo: crate::updater::REPO, managed_update }),
+        // 언어는 Controller::new가 정함 → 그다음에 만듦
+        menu: base_menu(),
         title_sig: String::new(),
         menu_sig: String::new(),
         settings: None,
@@ -171,6 +183,11 @@ pub fn run() {
                 }
             }
             Event::UserEvent(UserEvent::Menu(e)) => app.on_menu(e.id().0.as_str()),
+            Event::UserEvent(UserEvent::TrayClick(x)) => {
+                if let Some(t) = &app.tray {
+                    crate::popup::show(t, &app.menu, x);
+                }
+            }
             Event::UserEvent(UserEvent::RightClick) => app.on_right_click(),
             // 실행 중에 Finder·Launchpad에서 다시 열면 설정 창 (Windows에서 한 번 더 실행할 때와 같음)
             Event::Reopen { .. } | Event::UserEvent(UserEvent::OpenSettings) => app.open_settings(),
@@ -206,14 +223,9 @@ pub fn run() {
 
 impl App {
     fn create_tray(&mut self) {
-        // 토끼 아이콘 없이 글자만 (공급자 로고는 글자 안에). 메뉴는 왼쪽 클릭으로만, 우클릭은 보기 전환
-        match TrayIconBuilder::new()
-            .with_menu(Box::new(base_menu()))
-            .with_menu_on_right_click(false)
-            .with_title("usAgI")
-            .with_tooltip("usAgI")
-            .build()
-        {
+        // 토끼 아이콘 없이 글자만 (공급자 로고는 글자 안에).
+        // 메뉴는 tray-icon에 주지 않고 왼쪽 클릭 때 직접 띄움 (popup.rs: 메뉴가 항목 너비만큼 늘어나지 않게). 우클릭은 보기 전환
+        match TrayIconBuilder::new().with_title("usAgI").with_tooltip("usAgI").build() {
             Ok(t) => {
                 log("메뉴 막대 항목 만듦");
                 self.tray = Some(t);
@@ -237,9 +249,7 @@ impl App {
                 Effect::PlatformPref(key) if key == "locale" => {
                     self.menu_sig.clear();
                     if self.ctl.snap.is_none() {
-                        if let Some(t) = &self.tray {
-                            t.set_menu(Some(Box::new(base_menu())));
-                        }
+                        self.menu = base_menu();
                     }
                 }
                 // 위젯 위치·모니터·중요 알림은 Windows 전용
@@ -293,6 +303,11 @@ impl App {
     }
 
     // -------------------------------------------------------------- 메뉴 막대·메뉴
+
+    /// 메뉴 막대 줄 수 (설정 → 메뉴 막대 → 모양)
+    fn rows(&self) -> crate::title::Rows {
+        crate::title::Rows::from_pref(&self.ctl.state().pref_str("menubarRows", "two"))
+    }
 
     fn time_mode(&self) -> bool {
         self.ctl.time_mode()
@@ -357,11 +372,14 @@ impl App {
             return;
         }
         let parts = self.title_parts(time::now());
+        let rows = self.rows();
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
-        let sig = parts.iter().map(|p| format!("{:?}{:?}{:?}", p.provider, p.items, p.note)).collect::<Vec<_>>().join("|") + if dark { "D" } else { "L" };
+        let sig = parts.iter().map(|p| format!("{:?}{:?}{:?}", p.provider, p.items, p.note)).collect::<Vec<_>>().join("|")
+            + &format!("{rows:?}")
+            + if dark { "D" } else { "L" };
         if sig != self.title_sig {
             if let Some(t) = &self.tray {
-                crate::title::apply(t, &parts, dark);
+                crate::title::apply(t, &parts, rows, dark);
             }
             // 진단: 메뉴 막대에 보인 글자 (바뀔 때만)
             let text = parts
@@ -395,9 +413,7 @@ impl App {
         let _ = menu.append(&MenuItem::with_id("mode", mode, true, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id("quit", usagi_core::tr!("usAgI 종료", "Quit usAgI"), true, None));
-        if let Some(t) = &self.tray {
-            t.set_menu(Some(Box::new(menu)));
-        }
+        self.menu = menu;
     }
 
     /// 메뉴 누름
@@ -459,14 +475,15 @@ impl App {
             return None;
         }
         let parts = self.title_parts(time::now());
+        let rows = self.rows();
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         let mut h = DefaultHasher::new();
-        (parts.iter().map(|p| format!("{:?}{:?}{:?}", p.provider, p.items, p.note)).collect::<Vec<_>>(), dark, usagi_core::i18n::lang().code()).hash(&mut h);
+        (parts.iter().map(|p| format!("{:?}{:?}{:?}", p.provider, p.items, p.note)).collect::<Vec<_>>(), rows, dark, usagi_core::i18n::lang().code()).hash(&mut h);
         let key = h.finish() | 1;
         if self.preview_sent.get() == key {
             return Some(serde_json::json!({ "keep": true }));
         }
-        let p = crate::title::preview(&parts, dark)?;
+        let p = crate::title::preview(&parts, rows, dark)?;
         self.preview_sent.set(key);
         Some(serde_json::json!({ "w": p.w, "h": p.h, "scale": p.scale, "light": !dark, "rgba": b64::encode(&p.rgba) }))
     }
@@ -518,7 +535,7 @@ pub fn notify(title: &str, msg: &str) {
     }
 }
 
-/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, loggedout, antigravity)
+/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, loggedout, antigravity, one)
 #[cfg(debug_assertions)]
 pub fn write_menubar_preview(args: &[String]) {
     use crate::title::{Bar, Item, Part};
@@ -543,7 +560,8 @@ pub fn write_menubar_preview(args: &[String]) {
         parts.push(Part { provider: ProviderId::Antigravity, items: vec![item("5h", 0.21, 3.0 * 3600.0), item("7d", 0.09, 6.0 * 86400.0)], note: None });
         parts.push(Part { provider: ProviderId::Antigravity, items: vec![], note: Some(usagi_core::engine::Trouble::Connection.text().into()) });
     }
-    let Some(p) = crate::title::preview(&parts, !has("light")) else {
+    let rows = if has("one") { crate::title::Rows::One } else { crate::title::Rows::Two };
+    let Some(p) = crate::title::preview(&parts, rows, !has("light")) else {
         eprintln!("미리 보기 실패");
         return;
     };
