@@ -141,6 +141,25 @@ Windows 배포용 `dist/release/usagi.exe`는 포터블 패키지 스크립트�
 
 `USAGI_UPDATE_REPO=owner/name`을 지정하고 빌드하면 그 저장소에서 업데이트 수신 (릴리스 빌드는 자동 지정).
 
+## 리소스 측정
+
+```powershell
+python scripts\bench.py                  # 이 PC + MacBook(ssh)에 설치된 usAgI 측정 (약 6분)
+python scripts\bench.py --only mac       # 한쪽만 (windows · mac)
+python scripts\bench.py --app target\release\usagi.exe  # 로컬 빌드 측정 (기록하지 않음)
+python scripts\bench.py --compare 0.6.8  # 예전에 측정한 버전과 나란히 비교 (기록하지 않음)
+python scripts\bench.py --schedule       # 자동 측정 켜기 (끄기: --unschedule)
+```
+
+- 조건: 가짜 계정 2개와 로그 3,001개를 넣은 포터블 사본, 30초 대기 뒤 130초씩 두 번. 메모리는 1초 간격 중앙값, CPU는 ms/분, 두 번의 평균
+- 정기 사용량 조회(5분)는 측정 시간에 들어오지 않음. 시작 60초 뒤의 업데이트 확인 한 번은 들어감 (자동 설치는 끔)
+- CPU 시간은 그때의 PC 사용에 따라 흔들리므로 버전 차이는 `--compare`로 같은 시간에 나란히 측정. 예전 버전은 업데이트 확인 뒤 "새 버전" 알림을 띄워 값이 커지므로 비교할 때는 양쪽 다 업데이트 확인을 끔
+- 측정 파일은 설치된 앱의 사본. 앱이 업데이트 서명을 확인한 파일이라 릴리스 파일을 따로 받아 실행하지 않음
+- 실제 앱과 함께 실행되며 실제 계정·설정·자동 실행 등록은 건드리지 않음. Windows 알림 아이콘 등록은 측정 뒤 되돌림
+- 공식 수치는 배포 파일로 측정. 개발 빌드(`release`)는 최적화 설정이 달라 변경 전후 비교용
+- 결과: `dist/bench/results.md`([사용 안내](GUIDE.md#리소스-사용량) 표 형식과 기록), `dist/bench/results.json`
+- 자동 측정: 작업 스케줄러 `usAgI Bench`가 3시간마다 설치된 앱의 버전을 확인해 `x.y.z`의 `x`나 `y`가 마지막 측정보다 올랐을 때만 측정하고 Windows 알림으로 결과 표시. 화면 잠금·전체 화면 중이거나 MacBook에 연결되지 않으면 다음 확인 때 다시 시도. 같은 버전에서 세 번 실패하면 중단. 기록은 `dist/bench/auto.log`
+
 ## 릴리스 만들기
 
 ### 처음 한 번: 서명 키 만들기
@@ -249,7 +268,7 @@ crates/usagi-settings   Windows·macOS 공용 Slint 설정 화면과 호스트 �
 apps/usagi-win          Windows 앱 (작업 표시줄 위젯, 알림 영역, 받은 exe 바꾸기)
 apps/usagi-mac          macOS 앱 (메뉴 막대 로고 + 사용량 막대, 앱 자체 알림, 받은 .app 바꾸기)
 tools/usagi-sign        릴리스 서명 도구 (키 만들기, 서명, 확인)
-scripts                 포터블 패키지 · macOS 앱 묶기 · 설치 · 릴리스 · 서명 스크립트
+scripts                 포터블 패키지 · macOS 앱 묶기 · 설치 · 릴리스 · 서명 · 리소스 측정 스크립트
 packaging               업데이트 서명 공개 키, Homebrew Cask 틀
 ```
 
