@@ -4,6 +4,7 @@
   python scripts/bench.py --only windows    한쪽만 (windows · mac)
   python scripts/bench.py --app <경로>      이 기기에서 로컬 빌드 측정 (usagi.exe · usAgI.app, 기록하지 않음)
   python scripts/bench.py --compare 0.6.8   예전에 측정한 버전과 같은 시간에 나란히 비교 (기록하지 않음)
+  python scripts/bench.py --live            지금 쓰는 실제 usAgI의 메모리·CPU·전력량 (약 20초, 앱은 읽기만, 기록하지 않음)
   python scripts/bench.py --schedule        x.y.z의 x·y가 오르면 자동 측정 (작업 스케줄러 "usAgI Bench", 3시간마다 확인)
   python scripts/bench.py --unschedule      자동 측정 끄기
 
@@ -11,6 +12,11 @@
 중앙값, CPU는 ms/분, 두 번의 평균. 정기 사용량 조회(5분)는 측정 시간에 들어오지 않고, 시작 60초 뒤의 업데이트 확인
 한 번은 들어감 (자동 설치는 끔). CPU는 그때의 PC 사용에 따라 흔들리므로 버전 차이는 --compare로 확인: 예전 버전은
 업데이트 확인 뒤 "새 버전" 알림을 띄워 값이 커지므로 비교할 때는 양쪽 다 업데이트 확인을 끔.
+
+--live는 실제 계정·설정·사용 그대로라 정기 조회와 창 전환까지 들어간 값. CPU는 켠 뒤 전체의 평균 (절전 시간 제외).
+전력량은 usAgI가 한 시간 동안 CPU 코어로 쓰는 mWh: macOS는 시스템이 프로세스마다 기록한 에너지, Windows는 추정값
+(코어 하나를 잠깐 100%로 돌려 전력계로 잰 W × usAgI의 CPU 시간). 화면·GPU 등은 들어가지 않음.
+CPU·전력량은 본체 프로세스만: Windows에서 위젯이 오른쪽일 때 도는 작업 표시줄 도우미와 CLI는 들어가지 않음.
 
 측정 파일은 설치된 앱(앱이 업데이트 서명을 확인한 파일)의 사본. 내려받은 파일을 서명 확인 없이 실행하지 않음.
 실제 앱·계정·자동 실행 등록은 그대로. 결과: dist/bench/results.md, results.json
@@ -139,6 +145,15 @@ if WINDOWS:
     ENUM_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     kernel32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
     kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(ctypes.c_uint64)] * 4
+    kernel32.QueryProcessCycleTime.argtypes = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_uint64)]
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetCurrentThread.restype = wintypes.HANDLE
+    kernel32.SetThreadAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
+    user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.FindWindowW.restype = wintypes.HWND
     user32.EnumWindows.argtypes = [ENUM_PROC, wintypes.LPARAM]
     user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -149,6 +164,71 @@ if WINDOWS:
         _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD), ("peak", ctypes.c_size_t), ("resident", ctypes.c_size_t),
                     ("other", ctypes.c_size_t * 7), ("private", ctypes.c_size_t), ("shared_commit", ctypes.c_uint64)]
 
+    # 프로세스 사이클은 고정 기본 클럭으로 셈 → ms로 환산. GetProcessTimes는 15.6ms 단위라 대기 중인 앱에는 너무 거침
+    # (거의 같은 빌드를 네 번 측정: CPU 시간 59~140ms/분, 사이클 124~129ms/분)
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+        CYCLES_PER_MS = winreg.QueryValueEx(key, "~MHz")[0] * 1000
+
+    def usage(handle):
+        """(앱 메모리, 전체 상주, 누적 CPU ms)"""
+        memory, cycles = MemoryCounters(cb=ctypes.sizeof(MemoryCounters)), ctypes.c_uint64()
+        if not kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(memory), memory.cb) or not kernel32.QueryProcessCycleTime(handle, ctypes.byref(cycles)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return memory.private / MB, memory.resident / MB, cycles.value / CYCLES_PER_MS
+
+    def core_watts():
+        """코어 하나가 일할 때의 전력(W): 코어 세 개를 차례로 100%로 돌려 CPU 전력계(RAPL)로 잰 중앙값. 코어별 전력계가 없으면 None"""
+        script = r"(Get-Counter '\Energy Meter(*)\Power' -SampleInterval 2).CounterSamples | ForEach-Object { '{0} {1:0}' -f $_.InstanceName, $_.CookedValue }"
+        watts = []
+        for quarter in (1, 2, 3):
+            kernel32.SetThreadAffinityMask(kernel32.GetCurrentThread(), 1 << os.cpu_count() * quarter // 4)
+            meter = subprocess.Popen(["powershell", "-NoProfile", "-Command", script], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, **NO_WINDOW)
+            while meter.poll() is None:
+                for _ in range(1_000_000):
+                    pass
+            cores = re.findall(r"_core\d+_core (\d+)", meter.communicate()[0].lower())
+            if not cores:
+                return None
+            # 돌린 코어가 가장 높음 (mW)
+            watts.append(max(map(int, cores)) / 1000)
+        return statistics.median(watts)
+
+    def slept(since):
+        """그 시각(유닉스 초) 뒤의 절전 시간(초). Windows가 깨어날 때마다 남기는 기록 사용"""
+        script = ("$ErrorActionPreference='Stop'; try { Get-WinEvent -FilterHashtable @{LogName='System';"
+                  "ProviderName='Microsoft-Windows-Power-Troubleshooter';Id=1;StartTime=[DateTimeOffset]::FromUnixTimeSeconds(%d).LocalDateTime}"
+                  " | ForEach-Object { '{0} {1}' -f ([DateTimeOffset]$_.Properties[0].Value).ToUnixTimeSeconds(), ([DateTimeOffset]$_.Properties[1].Value).ToUnixTimeSeconds() } }"
+                  " catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw } }; exit 0") % since
+        done = run("powershell", "-NoProfile", "-Command", script)
+        if done.returncode:
+            raise RuntimeError(f"절전 기록을 읽지 못함: {done.stderr.strip()}")
+        spans = [tuple(map(int, line.split())) for line in done.stdout.split("\n") if line.strip()]
+        return sum(max(0, wake - max(sleep, since)) for sleep, wake in spans)
+
+    @contextmanager
+    def real_app():
+        """지금 쓰는 실제 usAgI. 반환: 앱 경로, 켜져 있던 분(절전 제외), 측정 함수, 전력 함수(분당 CPU ms → 평균 W, 모르면 None)"""
+        # 포터블·측정 사본과 개발 빌드는 창 제목 뒤에 표시가 붙음
+        window = user32.FindWindowW("usAgIHost", "usAgI")
+        owner = wintypes.DWORD()
+        if not window or not user32.GetWindowThreadProcessId(window, ctypes.byref(owner)):
+            raise RuntimeError("실행 중인 usAgI 없음")
+        handle = kernel32.OpenProcess(0x1000, False, owner.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            path, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+            created, *others = (ctypes.c_uint64() for _ in range(4))
+            if not kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)) or not kernel32.GetProcessTimes(
+                handle, ctypes.byref(created), *map(ctypes.byref, others)
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            started = created.value / 1e7 - 11644473600
+            minutes = (time.time() - started - slept(started)) / 60
+            yield Path(path.value), minutes, lambda: usage(handle), lambda cpu: (core_watts() or 0) * cpu / 60000 or None
+        finally:
+            kernel32.CloseHandle(handle)
+
     class App:
         def __init__(self, folder):
             self.process = subprocess.Popen([str(folder / APP_NAME)], cwd=folder)
@@ -158,13 +238,7 @@ if WINDOWS:
             """(앱 메모리, 전체 상주, 누적 CPU ms)"""
             if self.process.poll() is not None:
                 raise RuntimeError(f"측정 중 앱 종료 (코드 {self.process.returncode})")
-            memory = MemoryCounters(cb=ctypes.sizeof(MemoryCounters))
-            created, ended, kernel, user = (ctypes.c_uint64() for _ in range(4))
-            if not kernel32.K32GetProcessMemoryInfo(self.handle, ctypes.byref(memory), memory.cb) or not kernel32.GetProcessTimes(
-                self.handle, ctypes.byref(created), ctypes.byref(ended), ctypes.byref(kernel), ctypes.byref(user)
-            ):
-                raise ctypes.WinError(ctypes.get_last_error())
-            return memory.private / MB, memory.resident / MB, (kernel.value + user.value) / 1e4
+            return usage(self.handle)
 
         def close(self):
             # 강제 종료하면 알림 영역에 아이콘이 남으므로 창을 닫아 끝냄
@@ -212,6 +286,10 @@ else:
                     ("pageins", ctypes.c_uint64), ("wired", ctypes.c_uint64), ("resident", ctypes.c_uint64), ("footprint", ctypes.c_uint64),
                     ("started", ctypes.c_uint64), ("exited", ctypes.c_uint64)]
 
+    class EnergyUsage(ctypes.Structure):
+        """rusage_info_v6에서 ri_energy_nj만"""
+        _fields_ = [("before", ctypes.c_uint8 * 336), ("energy", ctypes.c_uint64), ("after", ctypes.c_uint64 * 15)]
+
     class Timebase(ctypes.Structure):
         _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
 
@@ -219,6 +297,46 @@ else:
     libc.mach_timebase_info(ctypes.byref(timebase))
     # CPU 시간은 mach 틱 단위 (Apple Silicon 125/3 ns, Intel 1 ns)
     TICK_MS = timebase.numer / timebase.denom / 1e6
+    libc.mach_absolute_time.restype = ctypes.c_uint64
+
+    def rusage(pid):
+        usage = Usage()
+        if libc.proc_pid_rusage(pid, 0, ctypes.byref(usage)) != 0:
+            raise RuntimeError("측정 중 앱 종료")
+        return usage
+
+    def usage(pid):
+        """(앱 메모리, 전체 상주, 누적 CPU ms)"""
+        now = rusage(pid)
+        return now.footprint / MB, now.resident / MB, (now.user + now.system) * TICK_MS
+
+    @contextmanager
+    def real_app():
+        """지금 쓰는 실제 usAgI. 반환: 앱 경로, 켜져 있던 분(절전 제외), 측정 함수, 전력 함수(분당 CPU ms → 평균 W, 모르면 None)"""
+        app = installed_app()
+        # 인자가 붙은 상태 표시줄 명령은 제외
+        found = run("pgrep", "-f", f"^{re.escape(str(app))}/Contents/MacOS/usAgI$").stdout.split()
+        if not found:
+            raise RuntimeError("실행 중인 usAgI 없음")
+        pid = int(found[0])
+        # mach 시각은 잠자는 동안 멈춤
+        minutes = (libc.mach_absolute_time() - rusage(pid).started) * TICK_MS / 60000
+
+        def watts(cpu):
+            # 예전 macOS(v6 없음)와 Intel Mac(0)은 모름
+            usage = EnergyUsage()
+            libc.proc_pid_rusage(pid, 6, ctypes.byref(usage))
+            return usage.energy / 1e9 / (minutes * 60) or None
+
+        yield app, minutes, lambda: usage(pid), watts
+
+    def battery_wh():
+        """지금 배터리를 가득 채웠을 때의 Wh (mAh × mV). 배터리가 없으면 None"""
+        found = subprocess.run(["ioreg", "-arn", "AppleSmartBattery"], capture_output=True).stdout
+        battery = plistlib.loads(found)[0] if found.strip() else {}
+        # 용량은 macOS 버전에 따라 BatteryData 안에 있음
+        capacity = battery.get("AppleRawMaxCapacity") or battery.get("BatteryData", {}).get("AppleRawMaxCapacity", 0)
+        return capacity * battery.get("Voltage", 0) / 1e6 or None
 
     class App:
         def __init__(self, folder):
@@ -235,10 +353,7 @@ else:
 
         def sample(self):
             """(앱 메모리, 전체 상주, 누적 CPU ms)"""
-            usage = Usage()
-            if libc.proc_pid_rusage(self.pid, 0, ctypes.byref(usage)) != 0:
-                raise RuntimeError("측정 중 앱 종료")
-            return usage.footprint / MB, usage.resident / MB, (usage.user + usage.system) * TICK_MS
+            return usage(self.pid)
 
         def close(self):
             try:
@@ -323,12 +438,24 @@ def measure_here(options):
     return [{"version": version, **today, **average} for version, average in averages.items()]
 
 
+def live_here(options):
+    """실제 usAgI: 메모리는 10초 동안의 중앙값, CPU·전력은 켠 뒤 전체의 평균"""
+    with real_app() as (app, minutes, sample, watts):
+        cpu = sample()[2] / minutes
+        memory, resident, _ = zip(*(time.sleep(1) or sample() for _ in range(10)))
+        return [{"version": app_version(app), "minutes": minutes, "cores": os.cpu_count(), "cpu": cpu, "watts": watts(cpu),
+                 "battery": None if WINDOWS else battery_wh(),
+                 "memory": statistics.median(memory), "resident": statistics.median(resident)}]
+
+
 def measure_mac(options):
     remote = ["/usr/bin/python3", "-", "--host", f"--rounds={options.rounds}", f"--seconds={options.seconds}", f"--warmup={options.warmup}"]
     if options.newer_than:
         remote.append(f"--newer-than={options.newer_than}")
     if options.compare:
         remote.append(f"--compare={options.compare}")
+    if options.live:
+        remote.append("--live")
     ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", MAC_HOST, " ".join(remote)]
     done = subprocess.run(ssh, input=Path(__file__).read_bytes(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, **NO_WINDOW)
     log = done.stderr.decode("utf-8", "replace").strip()
@@ -367,10 +494,33 @@ def save_results(folder, results):
     (folder / "results.md").write_text(report(results), encoding="utf-8")
 
 
+def core_share(cpu):
+    """분당 CPU ms → 코어 하나의 %"""
+    return cpu / 60000 * 100
+
+
 def table(rows):
-    return ["| 날짜 | 기기 | 버전 | 앱 메모리 | 전체 상주 | CPU |", "| --- | --- | --- | ---: | ---: | ---: |"] + [
-        f"| {row['date']} | {key} | {row['version']} | {row['memory']:.2f} MB | {row['resident']:.2f} MB | {row['cpu']:.2f} ms/분 |" for key, row in rows
+    return ["| 날짜 | 기기 | 버전 | 앱 메모리 | 전체 상주 | CPU | 코어 1개 기준 |", "| --- | --- | --- | ---: | ---: | ---: | ---: |"] + [
+        f"| {row['date']} | {key} | {row['version']} | {row['memory']:.2f} MB | {row['resident']:.2f} MB | {row['cpu']:.2f} ms/분 | {core_share(row['cpu']):.2f}% |"
+        for key, row in rows
     ]
+
+
+def live_table(rows):
+    notes = []
+    lines = ["| 기기 | 버전 | 앱 메모리 | 전체 상주 | CPU | 코어 1개 기준 | CPU 전체 기준 | 시간당 전력량 |", "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for key, row in rows:
+        share = core_share(row["cpu"])
+        power = f"{row['watts'] * 1000:.2g} mWh" if row["watts"] else "–"
+        if row["watts"] and row["battery"]:
+            power += f" (배터리의 {row['watts'] / row['battery'] * 100:.1g}%)"
+        lines.append(f"| {key} | {row['version']} | {row['memory']:.2f} MB | {row['resident']:.2f} MB"
+                     f" | {row['cpu']:.0f} ms/분 | {share:.2f}% | {share / row['cores']:.3f}% | {power} |")
+        if row["minutes"] < 60:
+            notes.append(f"{key}: 켠 지 {row['minutes']:.0f}분이라 시작할 때 쓴 CPU 비중이 커서 실제보다 높음 (1시간 뒤부터 정확)")
+    if notes:
+        lines += ["", *notes]
+    return lines
 
 
 def report(results):
@@ -445,6 +595,7 @@ def main():
     parser.add_argument("--only", choices=["windows", "mac"])
     parser.add_argument("--app")
     parser.add_argument("--compare", type=lambda text: text if re.fullmatch(r"\d+\.\d+\.\d+", text) else parser.error("--compare x.y.z"))
+    parser.add_argument("--live", action="store_true")
     parser.add_argument("--schedule", action="store_true")
     parser.add_argument("--unschedule", action="store_true")
     parser.add_argument("--rounds", type=int, default=2)
@@ -454,13 +605,16 @@ def main():
     parser.add_argument("--host", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--newer-than", help=argparse.SUPPRESS)
     options = parser.parse_args()
+    if options.live and (options.app or options.compare or options.auto):
+        parser.error("--live는 --only와만 같이 사용")
+    here = live_here if options.live else measure_here
 
     if options.host:
         # ssh가 끊겨도 측정 앱을 남기지 않음
         for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
             signal.signal(number, lambda *_: sys.exit("측정 중단"))
         signal.alarm(options.rounds * (options.warmup + options.seconds + 60))
-        print(json.dumps(measure_here(options)))
+        print(json.dumps(here(options)))
         return
     if options.schedule:
         return schedule()
@@ -489,7 +643,7 @@ def main():
     def work(key):
         mine = argparse.Namespace(**{**vars(options), "newer_than": last[key] if options.auto else None})
         try:
-            outcome[key] = (measure_here if key == HERE else measure_mac)(mine)
+            outcome[key] = (here if key == HERE else measure_mac)(mine)
         except Exception as error:
             traceback.print_exc()
             outcome[key] = error
@@ -500,8 +654,9 @@ def main():
     for thread in threads:
         thread.join()
 
-    if options.compare:
-        print("\n".join(table([(key, row) for key, rows in outcome.items() if not isinstance(rows, Exception) for row in rows])))
+    if options.compare or options.live:
+        show = live_table if options.live else table
+        print("\n".join(show([(key, row) for key in targets if not isinstance(outcome[key], Exception) for row in outcome[key]])))
         sys.exit(any(isinstance(rows, Exception) for rows in outcome.values()))
     summary = []
     for key, result in outcome.items():
