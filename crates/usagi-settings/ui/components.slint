@@ -56,7 +56,7 @@ export component Stepper inherits HorizontalLayout {
         background: Theme.field;
         input := TextInput {
             width: 100%; height: 100%;
-            text: root.value; single-line: true; input-type: number;
+            text: root.value; single-line: true; input-type: number; accessible-role: none;
             horizontal-alignment: center; vertical-alignment: center;
             color: Theme.ink; font-size: 14.5px;
             edited => {
@@ -240,6 +240,65 @@ export global Motion {
     in-out property <bool> live-clock;
 }
 
+// 계정 카드 순서 바꾸기. 끄는 동안에는 목록을 그대로 두고 카드를 그리는 위치만 옮기고, 놓은 카드가 자리에 들어간 뒤 실제 순서를 바꿈
+export global Reorder {
+    // 끌고 있는 계정 (없으면 "")과 원래 순번, 목록 안 원래 위치·높이
+    in-out property <string> id;
+    in-out property <int> from;
+    in-out property <length> top;
+    in-out property <length> size;
+    in-out property <length> list-height;
+    // 포인터 위치(창 기준)와 끌기 시작 때의 포인터·스크롤
+    in-out property <length> pointer;
+    in-out property <length> grab;
+    in-out property <length> scroll;
+    in-out property <length> scroll-start;
+    // 놓은 뒤 자리로 들어가는 중 (그동안 위치는 놓은 곳에 고정)
+    in-out property <bool> dropping;
+    in-out property <length> released;
+    // 비켜난 카드 수(아래로 끌면 +, 위로 끌면 -)와 놓을 자리까지의 거리
+    in-out property <int> passed;
+    in-out property <length> rest;
+    // 방금 순서를 바꿈: 이때 새로 만들어지는 카드는 나타나는 애니메이션 없이 바로 보임
+    in-out property <bool> placed;
+    out property <length> offset: self.dropping ? self.released
+        : clamp(self.pointer - self.grab - (self.scroll - self.scroll-start), -self.top, self.list-height - self.top - self.size);
+    out property <duration> slide: 200ms;
+    public function begin(id: string, from: int, top: length, size: length, list-height: length, grab: length) {
+        self.from = from; self.top = top; self.size = size; self.list-height = list-height;
+        self.grab = grab; self.pointer = grab; self.scroll-start = self.scroll;
+        self.passed = 0; self.rest = 0px;
+        self.id = id;
+    }
+    public function drop() { self.released = self.offset; self.dropping = true; }
+    // 끌기가 중간에 끊김: 원래 자리로
+    public function cancel() { self.released = 0px; self.dropping = true; }
+    public function reset() { self.id = ""; self.dropping = false; self.passed = 0; self.rest = 0px; }
+}
+
+// 목록의 한 자리. 안의 카드를 shift만큼 옮겨 그림 (자리 자체는 움직이지 않음)
+export component ReorderSlot inherits Rectangle {
+    in property <string> item; in property <int> index;
+    in property <length> gap;
+    out property <bool> held: Reorder.id != "" && Reorder.id == root.item;
+    // 끌고 있는 카드의 가장자리가 이 카드의 가운데를 넘으면 비켜남
+    private property <bool> aside: Reorder.id != "" && (root.index > Reorder.from
+        ? Reorder.top + Reorder.size + Reorder.offset > root.y + root.height / 2
+        : root.index < Reorder.from && Reorder.top + Reorder.offset < root.y + root.height / 2);
+    private property <length> given;
+    changed aside => {
+        if Reorder.id != "" {
+            if root.aside { root.given = root.height + root.gap; }
+            Reorder.passed += (root.aside ? 1 : -1) * (root.index > Reorder.from ? 1 : -1);
+            Reorder.rest += (root.aside ? 1 : -1) * (root.index > Reorder.from ? 1 : -1) * root.given;
+        }
+    }
+    out property <length> shift: root.held ? (Reorder.dropping ? Reorder.rest : Reorder.offset)
+        : !root.aside ? 0px : (root.index > Reorder.from ? -1 : 1) * (Reorder.size + root.gap);
+    animate shift { duration: Reorder.id == "" || (root.held && !Reorder.dropping) ? 0ms : Reorder.slide; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    z: root.held ? 1 : 0;
+}
+
 export global Actions {
     callback command(string);
     callback account(string, string, string);
@@ -264,8 +323,6 @@ export global Actions {
     in-out property <string> rule-summary;
     callback pref(string, string);
     callback widget-bar-preview(int, bool);
-    pure callback drag-payload(string) -> data-transfer;
-    pure callback dragged-account(data-transfer) -> string;
     pure callback has-threshold([int], int) -> bool;
     in-out property <string> confirm-cmd;
     in-out property <string> confirm-id;
@@ -300,7 +357,7 @@ export component Panel inherits Rectangle {
     in property <bool> smooth;
     // 지금은 적용되지 않는 설정 (예: 위젯을 끈 동안)
     in property <bool> dim;
-    private property <float> appear: 0;
+    private property <float> appear: Reorder.placed ? 1 : 0;
     background: Theme.card; border-radius: 12px; border-width: 1px; border-color: Theme.line;
     clip: true;
     // 나타날 때 서서히 (창 열기, 페이지 전환)
@@ -381,13 +438,13 @@ export component WidgetPreview inherits Rectangle {
     clip: true;
     accessible-role: none;
     // 크기가 바뀌면 처음 위치로 (밀어 둔 위치가 그림 밖에 남지 않게)
-    changed content-width => { flick.viewport-x = 0; }
-    changed width => { flick.viewport-x = 0; }
+    changed content-width => { flick.content-x = 0; }
+    changed width => { flick.content-x = 0; }
     flick := Flickable {
         width: 100%; height: 100%;
-        viewport-width: max(root.width, root.content-width); viewport-height: root.height;
+        content-width: max(root.width, root.content-width); content-height: root.height;
         if root.has: Image {
-            x: (flick.viewport-width - self.width) / 2; y: (root.height - self.height) / 2;
+            x: (flick.content-width - self.width) / 2; y: (root.height - self.height) / 2;
             width: root.natural-width; height: root.natural-height;
             source: root.source; image-fit: fill; image-rendering: smooth;
         }
@@ -396,13 +453,13 @@ export component WidgetPreview inherits Rectangle {
     Rectangle {
         x: 1px; y: 1px; width: 32px; height: parent.height - 2px;
         background: @linear-gradient(90deg, root.strip 0%, root.strip.with-alpha(0) 100%);
-        opacity: flick.viewport-x < -0.5px ? 1 : 0;
+        opacity: flick.content-x < -0.5px ? 1 : 0;
         animate opacity { duration: 140ms; easing: ease-out; }
     }
     Rectangle {
         x: parent.width - self.width - 1px; y: 1px; width: 32px; height: parent.height - 2px;
         background: @linear-gradient(90deg, root.strip.with-alpha(0) 0%, root.strip 100%);
-        opacity: flick.viewport-x + flick.viewport-width > root.width + 0.5px ? 1 : 0;
+        opacity: flick.content-x + flick.content-width > root.width + 0.5px ? 1 : 0;
         animate opacity { duration: 140ms; easing: ease-out; }
     }
     if !root.has: Text {
@@ -628,7 +685,7 @@ component AlertChip inherits Rectangle {
     private property <int> shown: root.item.kind == 0 && root.meter.left ? 100 - root.item.value : root.item.value;
     private property <string> dbg: Debug.open;
     changed dbg => { if root.dbg == "edit:" + root.meter.key + ":" + root.item.kind + ":" + root.item.value { root.open-editor(); } }
-    private property <float> appear: 0;
+    private property <float> appear: Reorder.placed ? 1 : 0;
     init => { root.appear = 1; }
     animate appear { duration: 200ms; easing: ease-out; }
     opacity: root.appear;
@@ -1262,9 +1319,18 @@ export component AccountCard inherits Panel {
     in property <bool> usage-global: true; in property <bool> expiry-global: true;
     in property <bool> first; in property <bool> last; in property <int> position;
     in property <length> room;
+    // 순서 바꾸기: 목록 안 자리와 목록 높이, 지금 끌고 있는지
+    in property <length> slot-y; in property <length> list-height; in property <bool> held;
+    // 들린 카드: 강조색 테두리와 그림자. 놓으면 자리로 들어가는 동안 서서히 사라짐
+    private property <bool> lifted: root.held && !Reorder.dropping;
+    border-color: root.lifted ? Theme.accent : Theme.line;
+    drop-shadow-blur: root.held ? 24px : 0px; drop-shadow-offset-y: root.held ? 8px : 0px;
+    drop-shadow-color: root.lifted ? #00000066 : #00000000;
+    animate border-color, drop-shadow-color { duration: root.held ? 160ms : 0ms; easing: ease-out; }
     // 카드가 나타나고 잠시 뒤부터는 그래프를 새로 만들어도 0에서 차오르지 않음
     private property <bool> settled;
     settle := Timer { interval: 1200ms; running: !root.settled; triggered => { root.settled = true; } }
+    init => { if Reorder.placed { root.settled = true; } }
     private property <length> meter-gap: Theme.gap-m;
     private property <length> meter-min-width: 240px;
     private property <bool> meters-in-row: root.room >= 2 * root.inset
@@ -1327,14 +1393,37 @@ export component AccountCard inherits Panel {
     }
     HorizontalLayout {
         spacing: Theme.gap-m; height: root.head-height(root.extra-lines);
-        if root.has-drag: DropArea {
+        if root.has-drag: Rectangle {
             width: 16px;
-            can-drop(e) => { return Actions.dragged-account(e.data) != "" ? DragAction.move : DragAction.none; }
-            dropped(e) => { Actions.account("move", Actions.dragged-account(e.data), root.position); return DragAction.move; }
-            DragArea {
-                allow-move: true; data: Actions.drag-payload(root.entry.id);
-                Text { width: 100%; height: 100%; text: "⠿"; font-size: Theme.size-section; color: Theme.faint;
-                    horizontal-alignment: center; vertical-alignment: center; accessible-label: @tr("끌어서 계정 순서 변경"); }
+            Text { width: 100%; height: 100%; text: "⠿"; font-size: Theme.size-section;
+                color: root.lifted ? Theme.accent : grip.has-hover ? Theme.ink : Theme.faint;
+                horizontal-alignment: center; vertical-alignment: center; accessible-label: @tr("끌어서 계정 순서 변경"); }
+            // 손잡이 글자보다 넓게 받음 (카드 왼쪽 끝부터)
+            grip := TouchArea {
+                x: -root.inset; width: root.inset + parent.width + Theme.gap-m / 2;
+                mouse-cursor: root.held ? MouseCursor.grabbing : MouseCursor.grab;
+                property <bool> armed;
+                property <length> start;
+                // 카드와 함께 움직이므로 창 기준 위치로 잼
+                function at() -> length { return self.absolute-position.y + self.mouse-y; }
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                        FocusOut.release();
+                        self.armed = true; self.start = self.at();
+                    } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                        self.armed = false;
+                        if root.held && !Reorder.dropping {
+                            if e.kind == PointerEventKind.up { Reorder.drop(); } else { Reorder.cancel(); }
+                        }
+                    }
+                }
+                moved => {
+                    if self.armed && Reorder.id == "" && abs(self.at() - self.start) > 3px {
+                        RouteTip.id = "";
+                        Reorder.begin(root.entry.id, root.position, root.slot-y, root.height, root.list-height, self.start);
+                    }
+                    if self.armed && root.held && !Reorder.dropping { Reorder.pointer = self.at(); }
+                }
             }
         }
         // 로고: 원래 크기, 글자 칸 전체 높이의 세로 가운데
@@ -1494,7 +1583,7 @@ export component Dropdown inherits ClickTarget {
             dismiss => { menu.close(); }
             list := ScrollView {
                 x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
-                viewport-width: self.visible-width;
+                content-width: self.visible-width;
                 horizontal-scrollbar-policy: always-off;
                 options := VerticalLayout {
                     width: list.visible-width; height: self.preferred-height; spacing: 2px;

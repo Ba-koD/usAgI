@@ -18,16 +18,6 @@ fn wire_actions(view: &SettingsView) {
     view.on_preview_visibility(|visible| send(json!({"cmd":"widgetPreview","visible":visible})));
     let actions = view.global::<Actions>();
     actions.on_has_threshold(|values, threshold| values.iter().any(|v| v == threshold));
-    actions.on_drag_payload(|id| {
-        let mut data = slint::DataTransfer::default();
-        data.set_user_data(std::rc::Rc::new(id));
-        data
-    });
-    actions.on_dragged_account(|data| {
-        data.user_data()
-            .and_then(|v| v.downcast_ref::<slint::SharedString>().cloned())
-            .unwrap_or_default()
-    });
     actions.on_command(|cmd| send(json!({"cmd":cmd.as_str()})));
     actions.on_reset_page(|scope| send(json!({"cmd":"resetPrefs","scope":scope.as_str()})));
     actions.on_widget_bar_preview(|px, active| send(json!({"cmd":"widgetBarLength","value":active.then_some(px)})));
@@ -60,27 +50,18 @@ fn wire_actions(view: &SettingsView) {
             "label" => json!({"cmd":"account","id":id,"field":cmd,"value":value}),
             "show" => json!({"cmd":"account","id":id,"field":cmd,"value":value=="true"}),
             "collapse" => json!({"cmd":cmd,"id":id,"value":value=="true"}),
-            "up" | "down" | "move" => {
+            // 본체의 답을 기다리지 않고 목록을 바로 옮김. 줄을 빼서 넣으므로 나머지 카드는 그대로 남음
+            "move" => {
                 let Some(view) = weak.upgrade() else { return };
-                let mut ids: Vec<_> = view
-                    .get_accounts()
-                    .iter()
-                    .map(|a| a.id.to_string())
-                    .collect();
-                let Some(from) = ids.iter().position(|a| a == id) else {
+                let accounts = view.get_accounts();
+                let Some(rows) = accounts.as_any().downcast_ref::<VecModel<Account>>() else { return };
+                let (Some(from), Ok(to)) = (rows.iter().position(|a| a.id == id), value.parse::<usize>()) else { return };
+                if to >= rows.row_count() {
                     return;
-                };
-                let to = match cmd {
-                    "up" => from.saturating_sub(1),
-                    "down" => (from + 1).min(ids.len() - 1),
-                    _ => match value.parse::<usize>() {
-                        Ok(i) if i < ids.len() => i,
-                        _ => return,
-                    },
-                };
-                let moved = ids.remove(from);
-                ids.insert(to, moved);
-                json!({"cmd":"reorder","ids":ids})
+                }
+                let moved = rows.remove(from);
+                rows.insert(to, moved);
+                json!({"cmd":"reorder","ids":rows.iter().map(|a| a.id.to_string()).collect::<Vec<_>>()})
             }
             _ => json!({"cmd":cmd,"id":id}),
         };
@@ -221,6 +202,22 @@ fn wire_rule_editor(view: &SettingsView) {
     });
 }
 
+/// 개발용 마우스 입력: "<down|move|up|exit>:x:y" (창 안 논리 픽셀)
+fn pointer_event(text: &str) -> Option<slint::platform::WindowEvent> {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let mut parts = text.split(':');
+    let kind = parts.next()?;
+    let position = slint::LogicalPosition::new(parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    let button = PointerEventButton::Left;
+    Some(match kind {
+        "down" => WindowEvent::PointerPressed { position, button },
+        "move" => WindowEvent::PointerMoved { position },
+        "up" => WindowEvent::PointerReleased { position, button },
+        "exit" => WindowEvent::PointerExited,
+        _ => return None,
+    })
+}
+
 pub fn run() -> Result<(), slint::PlatformError> {
     // 작업 표시줄: 본체(시작 메뉴 바로 가기)와 다른 앱 ID를 줘서, 바로 가기 아이콘 대신 창 아이콘(로고 색 설정)을 쓰게 함
     #[cfg(windows)]
@@ -262,7 +259,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
                         }
                         view_state::apply(&view, &message);
                     } else if cfg!(debug_assertions) {
-                        // 개발용 화면 캡처: "page:N" 페이지 전환, "sidebar" 사이드바 펼치기·접기, "confirm" 확인 창
+                        // 개발용 화면 캡처: "page:N" 페이지 전환, "sidebar" 사이드바 펼치기·접기, "confirm" 확인 창,
+                        // "pointer:<down|move|up|exit>:x:y" 실제 마우스를 쓰지 않는 왼쪽 단추 입력
                         match message.as_str().unwrap_or_default() {
                             "sidebar" => view.set_sidebar_flipped(!view.get_sidebar_flipped()),
                             // "open:<이름>": 조건부 팝업 열기 (add:<키>, add-reset:<키>, edit:<키>:<종류>:<값>, basis:<키>, providers)
@@ -299,6 +297,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                     view.set_page(n);
                                 } else if let Some(px) = other.strip_prefix("scroll:").and_then(|n| n.parse::<f32>().ok()) {
                                     view.set_debug_scroll(px);
+                                } else if let Some(event) = other.strip_prefix("pointer:").and_then(pointer_event) {
+                                    let _ = view.window().dispatch_event_with_result(event);
                                 }
                             }
                         }
@@ -319,7 +319,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
 #[cfg(all(target_os = "macos", feature = "external-fonts"))]
 fn load_bundled_fonts(window: &slint::Window) -> Result<(), slint::PlatformError> {
-    // Slint 1.17 exposes dynamic font registration through its renderer.
+    // Slint exposes dynamic font registration through its renderer.
     use slint::private_unstable_api::re_exports::WindowInner;
 
     let exe = std::env::current_exe().map_err(|e| slint::PlatformError::Other(e.to_string()))?;

@@ -1,7 +1,7 @@
 import { FocusOut, Theme, CenterItem, NavItem, UiButton, Segments, Toggle } from "style.slint";
 import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import { RuleEditor } from "rule-editor.slint";
-import { Account, AccountCard, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, WidgetPreview, Dropdown, Motion, IntervalInput, BarLength, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
+import { Account, AccountCard, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, WidgetPreview, Dropdown, Motion, Reorder, ReorderSlot, IntervalInput, BarLength, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
 export { Account, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Motion } from "components.slint";
 
 export struct Preferences {
@@ -64,10 +64,34 @@ export component SettingsView inherits Window {
     in property <bool> can-install;
     in-out property <int> page;
     callback preview-visibility(bool);
-    changed page => { scroll.viewport-y = 0px; root.preview-visibility(root.page == 1); }
+    changed page => { Reorder.reset(); scroll.content-y = 0px; root.preview-visibility(root.page == 1); }
+    // 계정 순서 바꾸기: 끄는 중에 계정이 늘거나 줄면 처음부터 (계속 누르고 있으면 바뀐 목록 기준으로 다시 끌림)
+    private property <int> account-count: root.accounts.length;
+    changed account-count => { Reorder.reset(); }
+    // 놓은 카드가 자리에 들어가면 실제 순서를 바꿈 (같은 순간에 옮겨 그린 위치도 되돌려 화면은 그대로)
+    Timer {
+        interval: Reorder.slide + 20ms; running: Reorder.dropping;
+        triggered => {
+            if Reorder.passed != 0 {
+                Reorder.placed = true;
+                Actions.account("move", Reorder.id, Reorder.from + Reorder.passed);
+            }
+            Reorder.reset();
+        }
+    }
+    Timer { interval: 100ms; running: Reorder.placed; triggered => { Reorder.placed = false; } }
+    // 끌면서 위아래 끝에 가까이 가면 스크롤 (끝에 가까울수록 빠르게)
+    private property <length> scroll-top: scroll.absolute-position.y;
+    private property <length> drag-edge: Reorder.id == "" || Reorder.dropping ? 0px
+        : Reorder.pointer < root.scroll-top + 56px ? root.scroll-top + 56px - Reorder.pointer
+        : Reorder.pointer > root.scroll-top + scroll.visible-height - 56px ? root.scroll-top + scroll.visible-height - 56px - Reorder.pointer : 0px;
+    Timer {
+        interval: 16ms; running: root.drag-edge != 0px;
+        triggered => { scroll.content-y = clamp(scroll.content-y + clamp(root.drag-edge / 4, -14px, 14px), min(0px, scroll.visible-height - scroll.content-height), 0px); }
+    }
     // 개발용 화면 캡처: 내용을 이만큼 내린 상태로
     in-out property <length> debug-scroll;
-    changed debug-scroll => { scroll.viewport-y = -root.debug-scroll; }
+    changed debug-scroll => { scroll.content-y = -root.debug-scroll; }
     private property <bool> show-font-license;
     private property <bool> show-notes;
     private property <float> notes-k: root.show-notes ? 1 : 0;
@@ -189,7 +213,8 @@ export component SettingsView inherits Window {
             }
             scroll := ScrollView {
                 vertical-stretch: 1;
-                viewport-width: self.visible-width;
+                content-width: self.visible-width;
+                content-y <=> Reorder.scroll;
                 // 여백을 스크롤 안쪽에 두어 스크롤 막대가 카드와 겹치지 않음
                 HorizontalLayout {
                     padding-left: root.gutter; padding-right: root.gutter; padding-top: Theme.gap-l; padding-bottom: 32px;
@@ -272,12 +297,16 @@ export component SettingsView inherits Window {
                                 Hint { text: @tr("그래프별 사용량·한도 도달(100%)·리셋 전 알림과 계정별 만료 알림"); vertical-alignment: center;
                                     horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
                             }
-                            VerticalLayout {
+                            list := VerticalLayout {
                                 spacing: Theme.gap-l;
-                                for acc[i] in root.accounts: AccountCard {
-                                    entry: acc; position: i; alerts-page: root.page == 2; first: i == 0; last: i + 1 == root.accounts.length;
-                                    usage-global: root.prefs.notify && root.prefs.usage; expiry-global: root.prefs.notify && root.prefs.expiry;
-                                    room: root.pane-width - 2 * root.gutter;
+                                for acc[i] in root.accounts: slot := ReorderSlot {
+                                    item: acc.id; index: i; gap: Theme.gap-l; height: account.height;
+                                    account := AccountCard {
+                                        y: slot.shift; width: parent.width; slot-y: slot.y; list-height: list.height; held: slot.held;
+                                        entry: acc; position: i; alerts-page: root.page == 2; first: i == 0; last: i + 1 == root.accounts.length;
+                                        usage-global: root.prefs.notify && root.prefs.usage; expiry-global: root.prefs.notify && root.prefs.expiry;
+                                        room: root.pane-width - 2 * root.gutter;
+                                    }
                                 }
                             }
                         }
