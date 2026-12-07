@@ -159,7 +159,8 @@ fn start() -> SyncSender<()> {
 /// 그리고 작업 표시줄에 버튼이 생기는 창 목록. 이 값이 같으면 버튼 끝·알림 영역 위치도 같다고 봄 (도우미 실행 생략)
 fn fingerprint(targets: &[isize]) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::core::BOOL;
     use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -261,7 +262,7 @@ unsafe fn probe(uia: &IUIAutomation, cache: Option<&IUIAutomationCacheRequest>, 
             for i in 0..all.Length().ok()? {
                 let Ok(e) = all.GetElement(i) else { continue };
                 let Ok(r) = e.CachedBoundingRectangle() else { continue };
-                note(r, e.CachedClassName().map(|b| b.to_string()).unwrap_or_default());
+                note(r, e.CachedClassName().map(|b| String::from_utf16_lossy(&b)).unwrap_or_default());
             }
         }
         None => {
@@ -269,7 +270,7 @@ unsafe fn probe(uia: &IUIAutomation, cache: Option<&IUIAutomationCacheRequest>, 
             for i in 0..all.Length().ok()? {
                 let Ok(e) = all.GetElement(i) else { continue };
                 let Ok(r) = e.CurrentBoundingRectangle() else { continue };
-                note(r, e.CurrentClassName().map(|b| b.to_string()).unwrap_or_default());
+                note(r, e.CurrentClassName().map(|b| String::from_utf16_lossy(&b)).unwrap_or_default());
             }
         }
     }

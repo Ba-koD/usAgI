@@ -21,7 +21,7 @@ export component RuleEditor inherits Rectangle {
         }
         ScrollView {
             height: min(condition-list.preferred-height, max(96px, root.height - 324px));
-            viewport-width: self.visible-width;
+            content-width: self.visible-width;
             horizontal-scrollbar-policy: always-off;
             condition-list := VerticalLayout {
                 width: parent.width; height: self.preferred-height; spacing: 8px;

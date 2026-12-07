@@ -14,8 +14,8 @@ path = "src/main.rs"
 usagi-core = { path = "../../crates/usagi-core" }
 serde_json = { version = "1", features = ["preserve_order"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "png-format"] }
-tao = "0.37"
-tray-icon = "0.26"
+tao = "0.38"
+tray-icon = "0.28"
 # 메뉴 막대 글자 꾸미기 (tray-icon과 같은 objc2 버전)
 objc2 = "0.6"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }

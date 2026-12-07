@@ -62,7 +62,7 @@ pub fn local(ts: f64) -> Parts {
 
 pub fn parts_in(ts: f64, tz: &TimeZone) -> Parts {
     let t = Timestamp::from_second(ts.floor() as i64).unwrap_or(Timestamp::UNIX_EPOCH);
-    let z = t.to_zoned(tz.clone());
+    let z = t.to_zoned_datetime(tz.clone());
     Parts {
         year: z.year() as i32,
         month: z.month() as u32,
@@ -80,7 +80,7 @@ pub fn local_to_ts(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> Option<f64> {
 
 pub fn to_ts_in(y: i32, mo: u32, d: u32, h: u32, mi: u32, tz: &TimeZone) -> Option<f64> {
     let dt = civil::DateTime::new(y as i16, mo as i8, d as i8, h as i8, mi as i8, 0, 0).ok()?;
-    let z = dt.to_zoned(tz.clone()).ok()?;
+    let z = dt.to_zoned_datetime(tz.clone()).ok()?;
     Some(z.timestamp().as_second() as f64)
 }
 

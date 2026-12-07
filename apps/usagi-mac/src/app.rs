@@ -111,9 +111,9 @@ pub fn run() {
     let proxy = event_loop.create_proxy();
     {
         let proxy = proxy.clone();
-        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
             let _ = proxy.send_event(UserEvent::Menu(e));
-        }));
+        })));
     }
     {
         // 메뉴 막대 항목을 만들기 전에 등록 (먼저 이벤트가 나면 등록이 무시됨).

@@ -122,7 +122,7 @@ fn task_target() -> Option<PathBuf> {
                 if kind == TASK_ACTION_EXEC {
                     let mut path = BSTR::new();
                     action.cast::<IExecAction>()?.Path(&mut path)?;
-                    let path = path.to_string();
+                    let path = String::from_utf16_lossy(&path);
                     let path = path.trim().trim_matches('"');
                     return Ok((!path.is_empty()).then(|| PathBuf::from(path)));
                 }

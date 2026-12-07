@@ -54,12 +54,12 @@ pub(crate) fn record(event: fmt::Arguments<'_>) {
         return;
     }
     let account = ACCOUNT.with(|current| current.borrow().clone());
-    let line = line(&jiff::Zoned::now(), account.as_deref(), event);
+    let line = line(&jiff::ZonedDateTime::now(), account.as_deref(), event);
     let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     append(&crate::config::config_dir(), &line);
 }
 
-fn line(at: &jiff::Zoned, account: Option<&str>, event: fmt::Arguments<'_>) -> String {
+fn line(at: &jiff::ZonedDateTime, account: Option<&str>, event: fmt::Arguments<'_>) -> String {
     format!("{} {} {event}\n", at.strftime("%Y-%m-%d %H:%M:%S%:z"), account.unwrap_or("-"))
 }
 
@@ -99,7 +99,7 @@ pub fn record_panic(info: &std::panic::PanicHookInfo<'_>) {
     let payload = info.payload();
     let message = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("");
     let account = ACCOUNT.try_with(|current| current.try_borrow().ok().and_then(|a| a.clone())).ok().flatten();
-    let line = line(&jiff::Zoned::now(), account.as_deref(), format_args!("panic {at} {}", masked_message(message)));
+    let line = line(&jiff::ZonedDateTime::now(), account.as_deref(), format_args!("panic {at} {}", masked_message(message)));
     // 기록하던 중의 패닉이어도 멈추지 않게 잠금을 기다리지 않음
     let _guard = WRITE.try_lock().ok();
     append(&crate::config::config_dir(), &line);
@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn lines_carry_only_time_account_and_event() {
-        let at: jiff::Zoned = "2026-12-03T22:49:42+09:00[Asia/Seoul]".parse().unwrap();
+        let at: jiff::ZonedDateTime = "2026-12-03T22:49:42+09:00[Asia/Seoul]".parse().unwrap();
         assert_eq!(
             line(&at, Some("claude-1"), format_args!("http claude-usage 429")),
             "2026-12-03 22:49:42+09:00 claude-1 http claude-usage 429\n"

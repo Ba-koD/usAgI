@@ -43,7 +43,7 @@ fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
         return Some(Duration::from_secs(seconds));
     }
     let when = jiff::fmt::rfc2822::parse(value).ok()?.timestamp();
-    SystemTime::from(when).duration_since(now).ok()
+    SystemTime::try_from(when).ok()?.duration_since(now).ok()
 }
 
 pub(crate) fn get_json(
@@ -121,7 +121,8 @@ mod tests {
         let now: SystemTime = "2015-10-21T07:27:00Z"
             .parse::<jiff::Timestamp>()
             .unwrap()
-            .into();
+            .try_into()
+            .unwrap();
         assert_eq!(retry_after("120", now), Some(Duration::from_secs(120)));
         assert_eq!(
             retry_after("Wed, 21 Oct 2015 07:28:00 GMT", now),
