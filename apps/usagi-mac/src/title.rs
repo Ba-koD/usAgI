@@ -37,13 +37,22 @@ pub struct Part {
     pub ink: Option<(u8, u8, u8)>,
 }
 
-/// 그래프 하나: 짧은 라벨, 막대 (막대 표시를 끄면 없음), 값, 둘 다 볼 때 뒤에 붙는 값
+impl Part {
+    /// 보이는 내용이 바뀌었는지 비교할 글자
+    pub fn sig(&self) -> String {
+        format!("{:?}{:?}{:?}{:?}", self.provider, self.items, self.note, self.ink)
+    }
+}
+
+/// 그래프 하나: 라벨, 막대 (막대 표시를 끄면 없음), 값, 둘 다 볼 때 뒤에 붙는 값
 #[derive(Debug)]
 pub struct Item {
     pub label: String,
     pub bar: Option<Bar>,
     pub value: String,
     pub second: Option<String>,
+    /// 앞의 값이 남은 시간인지 (화면 위젯의 값 칸 너비)
+    pub time_first: bool,
 }
 
 /// 메뉴 막대 줄 수 (설정 값 "menubarRows": "one" | "two", 기본 2줄)
@@ -89,13 +98,13 @@ const GAP_PART: f64 = 7.0;
 const NAME_PT: f64 = 13.0;
 
 /// 줄 수마다 다른 크기 (pt): 라벨·값·뒤의 값·로그인 필요 글자, 막대
-struct Size {
-    label: f64,
-    value: f64,
-    second: f64,
-    note: f64,
-    bar_w: f64,
-    bar_h: f64,
+pub struct Size {
+    pub label: f64,
+    pub value: f64,
+    pub second: f64,
+    pub note: f64,
+    pub bar_w: f64,
+    pub bar_h: f64,
 }
 
 /// 1줄: 메뉴 막대 높이를 한 줄이 다 씀
@@ -114,12 +123,12 @@ pub fn short_label(label: &str) -> String {
 
 /// 글자 색. 메뉴 막대는 시스템 색 (막대 밝기에 맞춰 바뀜), 미리 보기 그림은 정해진 색.
 /// 설정에서 계정 글자 색을 골랐으면 라벨·값은 그 색
-struct Ink {
-    label: Retained<NSColor>,
-    value: Retained<NSColor>,
+pub struct Ink {
+    pub label: Retained<NSColor>,
+    pub value: Retained<NSColor>,
     divider: Retained<NSColor>,
     /// 로그인 필요 (Windows 위젯·설정 창과 같은 빨강)
-    alert: Retained<NSColor>,
+    pub alert: Retained<NSColor>,
 }
 
 impl Ink {
@@ -133,7 +142,7 @@ impl Ink {
     }
 
     /// 시스템 색과 같은 밝기 (어두우면 흰색, 밝으면 검은색에 투명도)
-    fn fixed(dark: bool) -> Self {
+    pub fn fixed(dark: bool) -> Self {
         let w = if dark { 1.0 } else { 0.0 };
         Ink {
             label: NSColor::colorWithWhite_alpha(w, if dark { 0.55 } else { 0.5 }),
@@ -147,7 +156,7 @@ impl Ink {
 /// 고른 글자 색: 라벨과 뒤의 값은 같은 색을 옅게
 const DIM_ALPHA: f64 = 0.8;
 
-fn text_colors(part: &Part, ink: &Ink) -> (Retained<NSColor>, Retained<NSColor>) {
+pub fn text_colors(part: &Part, ink: &Ink) -> (Retained<NSColor>, Retained<NSColor>) {
     let Some((r, g, b)) = part.ink else { return (ink.label.clone(), ink.value.clone()) };
     let color = |alpha| NSColor::colorWithSRGBRed_green_blue_alpha(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0, alpha);
     (color(DIM_ALPHA), color(1.0))
@@ -179,8 +188,8 @@ fn image(pm: &Pixmap, w: f64, h: f64) -> Option<Retained<NSImage>> {
 }
 
 /// 공급자 로고 (Claude는 브랜드 색, OpenAI는 메뉴 막대 글자색)
-fn logo(provider: ProviderId, dark: bool) -> Option<Retained<NSImage>> {
-    let px = (LOGO * SCALE) as u32;
+pub fn logo(provider: ProviderId, dark: bool, pt: f64) -> Option<Retained<NSImage>> {
+    let px = (pt * SCALE).round() as u32;
     let mask = logos::render(provider, px);
     let (r, g, b) = logos::brand_color(provider).unwrap_or(if dark { (245, 245, 245) } else { (25, 25, 25) });
     let mut rgba = Vec::with_capacity((px * px * 4) as usize);
@@ -189,11 +198,11 @@ fn logo(provider: ProviderId, dark: bool) -> Option<Retained<NSImage>> {
         rgba.extend_from_slice(&[(r as u32 * a32 / 255) as u8, (g as u32 * a32 / 255) as u8, (b as u32 * a32 / 255) as u8, a]);
     }
     let pm = Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(px, px)?)?;
-    image(&pm, LOGO, LOGO)
+    image(&pm, pt, pt)
 }
 
 /// 둥근 막대 그림 (바탕 + 채운 만큼 단계 색), 크기는 pt
-fn bar(b: Bar, size: &Size, dark: bool) -> Option<Retained<NSImage>> {
+pub fn bar(b: Bar, size: &Size, dark: bool) -> Option<Retained<NSImage>> {
     let (w, h) = ((size.bar_w * SCALE) as u32, (size.bar_h * SCALE) as u32);
     let mut pm = Pixmap::new(w, h)?;
     let r = h as f32 / 2.0;
@@ -219,7 +228,7 @@ fn bar(b: Bar, size: &Size, dark: bool) -> Option<Retained<NSImage>> {
 }
 
 /// 그릴 것 하나 (pt, 그림 왼쪽 아래가 0,0)
-enum Mark {
+pub enum Mark {
     /// 글자: 기준선의 왼쪽 끝
     Text(Retained<NSAttributedString>, CGPoint),
     Image(Retained<NSImage>, CGRect),
@@ -227,15 +236,15 @@ enum Mark {
     Rule(Retained<NSColor>, CGRect),
 }
 
-/// 메뉴 막대 그림 전체의 배치 (높이는 HEIGHT)
-struct Layout {
-    marks: Vec<Mark>,
-    width: f64,
+/// 그림 전체의 배치 (메뉴 막대 그림의 높이는 HEIGHT)
+pub struct Layout {
+    pub marks: Vec<Mark>,
+    pub width: f64,
 }
 
 impl Layout {
     /// 지금 그래픽 맥락에 그림 (뒤집히지 않은 좌표, 왼쪽 아래를 dx, dy로 옮겨서)
-    fn draw(&self, dx: f64, dy: f64) {
+    pub fn draw(&self, dx: f64, dy: f64) {
         let at = |r: &CGRect| CGRect::new(CGPoint::new(r.origin.x + dx, r.origin.y + dy), r.size);
         for mark in &self.marks {
             match mark {
@@ -252,11 +261,11 @@ impl Layout {
 }
 
 /// 글자를 놓음: 대문자 높이의 가운데를 `center` 높이에 맞춤
-fn put(marks: &mut Vec<Mark>, text: Retained<NSAttributedString>, font: &NSFont, x: f64, center: f64) {
+pub fn put(marks: &mut Vec<Mark>, text: Retained<NSAttributedString>, font: &NSFont, x: f64, center: f64) {
     marks.push(Mark::Text(text, CGPoint::new(x, center - font.capHeight() / 2.0)));
 }
 
-fn measured(text: &str, font: &NSFont, color: &NSColor) -> (Retained<NSAttributedString>, f64) {
+pub fn measured(text: &str, font: &NSFont, color: &NSColor) -> (Retained<NSAttributedString>, f64) {
     let s = styled(text, font, color);
     let w = s.size().width;
     (s, w)
@@ -283,7 +292,7 @@ fn layout(parts: &[Part], rows: Rows, dark: bool, ink: &Ink) -> Layout {
             marks.push(Mark::Rule(ink.divider.clone(), CGRect::new(CGPoint::new(x, mid - RULE_H / 2.0), CGSize::new(1.0, RULE_H))));
             x += 1.0 + GAP_PART;
         }
-        if let Some(img) = logo(part.provider, dark) {
+        if let Some(img) = logo(part.provider, dark, LOGO) {
             marks.push(Mark::Image(img, CGRect::new(CGPoint::new(x, mid - LOGO / 2.0), CGSize::new(LOGO, LOGO))));
             x += LOGO + GAP_LOGO;
         }
@@ -430,13 +439,18 @@ pub fn preview(parts: &[Part], rows: Rows, dark: bool) -> Option<Preview> {
     MainThreadMarker::new()?;
     let layout = layout(parts, rows, dark, &Ink::fixed(dark));
     let size = CGSize::new((layout.width + 2.0 * STRIP_PAD).ceil(), STRIP_H);
+    rasterize(size, if dark { [32, 32, 32] } else { [238, 238, 238] }, || layout.draw(STRIP_PAD, (STRIP_H - HEIGHT) / 2.0))
+}
+
+/// `draw`가 그리는 것을 바탕색 `bg` 위에 얹은 비트맵 (2배율)
+pub fn rasterize(size: CGSize, bg: [u32; 3], draw: impl Fn()) -> Option<Preview> {
     let (w, h) = ((size.width * SCALE) as isize, (size.height * SCALE) as isize);
     let rep = rgba_bitmap(w, h, 0)?;
     rep.setSize(size);
     let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
     NSGraphicsContext::saveGraphicsState_class();
     NSGraphicsContext::setCurrentContext(Some(&ctx));
-    layout.draw(STRIP_PAD, (STRIP_H - HEIGHT) / 2.0);
+    draw();
     ctx.flushGraphics();
     NSGraphicsContext::restoreGraphicsState_class();
 
@@ -447,7 +461,6 @@ pub fn preview(parts: &[Part], rows: Rows, dark: bool) -> Option<Preview> {
     }
     let stride = rep.bytesPerRow() as usize;
     let (w, h) = (rep.pixelsWide() as usize, rep.pixelsHigh() as usize);
-    let bg: [u32; 3] = if dark { [32, 32, 32] } else { [238, 238, 238] };
     let mut rgba = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         let row = unsafe { std::slice::from_raw_parts(data.add(y * stride), w * 4) };

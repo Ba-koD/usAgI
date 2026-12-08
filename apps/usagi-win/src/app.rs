@@ -4,6 +4,7 @@
 //! 메뉴처럼 메시지 루프를 도는 호출 중에는 APP이 빌려져 있으므로
 //! 그 사이 들어온 메시지는 기본 처리로 넘어갑니다 (타이머/스냅숏은 곧 다시 옴).
 
+use crate::screen_widget::ScreenWidget;
 use crate::settings::{self, SettingsWindow, WM_IPC};
 use crate::tray::{Tray, WM_TRAY};
 use crate::widget::{Content, Row, Section, Show, Side, Squeeze, Widget};
@@ -88,6 +89,8 @@ struct App {
     host: HWND,
     tray: Tray,
     widgets: Vec<Widget>,
+    /// 다른 창 위에 떠 있는 카드 (켰을 때만)
+    screen: Option<ScreenWidget>,
     settings: Option<SettingsWindow>,
     /// 사용량·계정·로그인·업데이트·설정 화면 처리 (macOS와 같은 usagi-core 코드)
     ctl: Controller,
@@ -201,6 +204,23 @@ impl App {
         self.push_squeeze();
     }
 
+    /// 화면 위젯을 켜고 끔
+    fn sync_screen_widget(&mut self) {
+        let on = usagi_core::screen_widget::enabled(self.ctl.state());
+        if !on {
+            if let Some(w) = self.screen.take() {
+                unsafe { DestroyWindow(w.hwnd) };
+            }
+        } else if self.screen.is_none() {
+            let hwnd = create_popup("usAgI screen widget");
+            self.screen = (!hwnd.is_null()).then(|| ScreenWidget::new(hwnd));
+            self.widget_dirty = true;
+        }
+        if let Some(w) = &mut self.screen {
+            w.replace();
+        }
+    }
+
     fn reposition_widgets(&mut self) {
         for w in &mut self.widgets {
             w.reposition();
@@ -274,12 +294,8 @@ impl App {
                                 let time = texts::meter_value(m, ValueMode::Remaining, now);
                                 let (value, second) = if percent { (usage, time) } else { (time, usage) };
                                 let second = (m.exact && matches!(show, Show::Both { .. })).then_some(second);
-                                // "Fable 주간" → "Fable" (위젯 라벨 칸이 좁음). 나머지는 언어에 맞춘 화면 이름 (m.label은 저장 키 그대로 key로)
-                                // 묶음별 한도(Antigravity "Claude·GPT 주간")는 5시간과 구분해야 해서 이름만 줄임 ("C/G 주간")
-                                let label = match m.label.strip_suffix(" 주간") {
-                                    Some(model) if p.id == usagi_core::engine::ProviderId::Claude => model.to_string(),
-                                    _ => texts::widget_meter_label(&m.label),
-                                };
+                                // 언어에 맞춘 화면 이름 (m.label은 저장 키 그대로 key로)
+                                let label = texts::widget_row_label(p.id, &m.label);
                                 let short = (show != Show::Percent)
                                     .then(|| m.resets_at.filter(|&r| m.exact && r > now).map(|r| texts::fmt_hm_short(r - now)))
                                     .flatten();
@@ -340,7 +356,7 @@ impl App {
             self.schedule_retry();
         }
         // 위젯: 값이 차오르는 중이거나 내용이 바뀌었을 때만 매 틱 다시 계산, 평소엔 1초에 한 번 (남은 시간 글자)
-        let enabled = self.widgets.iter().any(|w| w.enabled);
+        let enabled = self.screen.is_some() || self.widgets.iter().any(|w| w.enabled);
         let animating = self.widgets.iter().any(|w| w.enabled && w.animating());
         if enabled && (self.widget_dirty || animating || now - self.last_widget >= 1.0) {
             self.widget_dirty = false;
@@ -349,6 +365,9 @@ impl App {
             let content = Content { sections, rabbit: None, ink, show: self.show() };
             for w in self.widgets.iter_mut().filter(|w| w.enabled) {
                 w.update(content.clone());
+            }
+            if let Some(w) = &mut self.screen {
+                w.update(&content, self.ctl.state(), win::taskbar_is_light());
             }
             self.push_squeeze();
         }
@@ -408,6 +427,9 @@ impl App {
                         self.sync_bar_length();
                     } else if matches!(key.as_str(), "widget" | "side" | "monitor" | "bars") {
                         self.sync_widgets();
+                    }
+                    if matches!(key.as_str(), "widget" | "screenWidget") {
+                        self.sync_screen_widget(); // "widget"은 설정 초기화 때도 옴
                     }
                     if key == "logo" {
                         // 알림 영역 토끼·풍선·알림 아이콘을 바로 새 색으로 (다음 틱을 기다리지 않음)
@@ -504,6 +526,7 @@ impl App {
             crate::toast::refresh_icon(); // 라이트·다크 모드가 바뀌면 알림 아이콘 색도
         }
         self.sync_widgets();
+        self.sync_screen_widget();
         crate::uia::poke_layout(); // 화면 구성·배율·테마가 바뀜: 작업 표시줄 좌표를 꼭 다시 잼
         self.redraw();
         self.push_settings();
@@ -576,23 +599,26 @@ impl App {
 
     // -------------------------------------------------------------- 트레이 메뉴
 
-    /// 누를 때마다 새로 만듦 (언어를 바꿔도 다음에 열 때 바로 반영)
+    /// 누를 때마다 새로 만듦 (언어를 바꿔도 다음에 열 때 바로 반영). 화면 위젯을 우클릭해도 같은 메뉴
     fn tray_menu(&mut self) {
         let items = [
             (1u32, usagi_core::tr!("설정 열기", "Open settings")),
             (4, usagi_core::tr!("작업 표시줄 위젯 표시", "Show taskbar widget")),
+            (5, usagi_core::tr!("화면 위젯 표시", "Show on-screen widget")),
+            (6, self.ctl.toggle_mode_label()),
             (2, usagi_core::tr!("지금 새로고침", "Refresh now")),
             (0, ""),
             (3, usagi_core::tr!("usAgI 종료", "Quit usAgI")),
         ];
         let widget_on = self.widget_on();
+        let screen_on = usagi_core::screen_widget::enabled(self.ctl.state());
         let cmd = unsafe {
             let menu = CreatePopupMenu();
             for (id, text) in items {
                 if id == 0 {
                     AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 } else {
-                    let checked = if id == 4 && widget_on { MF_CHECKED } else { MF_UNCHECKED };
+                    let checked = if (id == 4 && widget_on) || (id == 5 && screen_on) { MF_CHECKED } else { MF_UNCHECKED };
                     AppendMenuW(menu, MF_STRING | checked, id as usize, wide(text).as_ptr());
                 }
             }
@@ -611,9 +637,38 @@ impl App {
                 let fx = self.ctl.set_pref("widget", json!(!widget_on));
                 self.run(fx);
             }
+            6 => {
+                let fx = self.ctl.toggle_mode();
+                self.run(fx);
+            }
+            5 => {
+                let fx = self.ctl.set_pref("screenWidget", json!(!screen_on));
+                self.run(fx);
+            }
             3 => self.quit(),
             _ => {}
         }
+    }
+
+    fn handle_screen_widget(&mut self, msg: u32) -> Option<LRESULT> {
+        let w = self.screen.as_mut()?;
+        match msg {
+            WM_MOUSEACTIVATE => return Some(MA_NOACTIVATE as LRESULT),
+            WM_LBUTTONDOWN => w.drag_start(),
+            WM_MOUSEMOVE => w.drag_move(),
+            // 놓았거나, 다른 창이 마우스를 가져가서 끌기가 끊김
+            WM_LBUTTONUP | WM_CAPTURECHANGED => {
+                if let Some(spot) = w.drag_end() {
+                    self.ctl.move_screen_widget(&spot);
+                    self.redraw();
+                }
+            }
+            WM_LBUTTONDBLCLK => self.open_settings(),
+            WM_RBUTTONUP => self.tray_menu(),
+            WM_RBUTTONDOWN | WM_CONTEXTMENU => {}
+            _ => return None,
+        }
+        Some(0)
     }
 
     // -------------------------------------------------------------- 메시지
@@ -635,6 +690,9 @@ impl App {
                 WM_RBUTTONDOWN | WM_CONTEXTMENU => Some(0),
                 _ => None,
             };
+        }
+        if self.screen.as_ref().is_some_and(|w| w.hwnd == hwnd) {
+            return self.handle_screen_widget(msg);
         }
         if hwnd != self.host {
             return None;
@@ -749,8 +807,8 @@ impl Drop for App {
         if !self.taskbar_layout_hook.is_null() {
             unsafe { UnhookWinEvent(self.taskbar_layout_hook) };
         }
-        for w in &self.widgets {
-            unsafe { DestroyWindow(w.hwnd) };
+        for hwnd in self.widgets.iter().map(|w| w.hwnd).chain(self.screen.iter().map(|w| w.hwnd)) {
+            unsafe { DestroyWindow(hwnd) };
         }
     }
 }
@@ -841,28 +899,23 @@ fn instance_suffix() -> String {
 ///
 /// WS_EX_NOPARENTNOTIFY: 만들고 없앨 때 탐색기에 동기 메시지를 보내지 않음 (탐색기가 멈춰 있어도 기다리지 않게)
 fn create_widget_window(taskbar: HWND) -> Option<(HWND, bool)> {
-    let create = |ex: u32, style: u32, parent: HWND| unsafe {
-        CreateWindowExW(
-            ex,
-            wide(WIDGET_CLASS).as_ptr(),
-            wide("usAgI widget").as_ptr(),
-            style,
-            0,
-            0,
-            1,
-            1,
-            parent,
-            null_mut(),
-            GetModuleHandleW(null()),
-            null(),
-        )
-    };
-    let child = create(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY, WS_CHILD | WS_CLIPSIBLINGS, taskbar);
+    let child = create_layered("usAgI widget", WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY, WS_CHILD | WS_CLIPSIBLINGS, taskbar);
     if !child.is_null() {
         return Some((child, true));
     }
-    let popup = create(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP, null_mut());
+    let popup = create_popup("usAgI widget");
     (!popup.is_null()).then_some((popup, false))
+}
+
+/// 항상 위에 있고 포커스를 가져가지 않는 창 (작업 표시줄 단추·Alt+Tab에 없음)
+fn create_popup(title: &str) -> HWND {
+    create_layered(title, WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP, null_mut())
+}
+
+fn create_layered(title: &str, ex: u32, style: u32, parent: HWND) -> HWND {
+    unsafe {
+        CreateWindowExW(WS_EX_LAYERED | ex, wide(WIDGET_CLASS).as_ptr(), wide(title).as_ptr(), style, 0, 0, 1, 1, parent, null_mut(), GetModuleHandleW(null()), null())
+    }
 }
 
 // ------------------------------------------------------------------ 도우미
@@ -963,6 +1016,7 @@ pub fn run(start: Start) {
         host,
         tray,
         widgets: Vec::new(),
+        screen: None,
         settings: None,
         preview_sent: std::cell::Cell::new(0),
         squeeze_sent: std::cell::Cell::default(),
@@ -984,6 +1038,7 @@ pub fn run(start: Start) {
         if let Some(app) = cell.borrow_mut().as_mut() {
             app.tray.set_tip(usagi_core::tr!("usAgI · 불러오는 중…", "usAgI · Loading…"));
             app.sync_widgets();
+            app.sync_screen_widget();
             app.frame();
             // 시작 메뉴 바로 가기를 맞추고, 자동 실행이 켜져 있으면 지금 위치로 로그온 작업을 맞춤 (예전 Run 등록은 옮김).
             // 테스트 빌드는 실제 앱의 등록을 건드리지 않음

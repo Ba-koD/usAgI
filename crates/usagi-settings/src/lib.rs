@@ -52,13 +52,13 @@ fn wire_actions(view: &SettingsView) {
     actions.on_pref(move |key, value| {
         let key = key.as_str();
         let value = match key {
-            // 갱신 주기(분): 미리 정한 값이나 직접 입력한 값
-            "refresh" => value.parse::<f64>().ok().filter(|m| m.is_finite()).map(|m| json!(m)),
+            // 갱신 주기(분): 미리 정한 값이나 직접 입력한 값. 화면 위젯 불투명도(%)
+            "refresh" | "screenWidgetOpacity" => value.parse::<f64>().ok().filter(|m| m.is_finite()).map(|m| json!(m)),
             "monitor" => weak
                 .upgrade()
                 .and_then(|v| v.get_monitor_ids().row_data(value.parse().ok()?))
                 .map(|id| json!(id.as_str())),
-            "side" | "mode" | "valueOrder" | "basis" | "theme" | "logo" | "locale" | "menubarRows" | "menubarInk" => Some(json!(value.as_str())),
+            "side" | "mode" | "valueOrder" | "basis" | "theme" | "logo" | "locale" | "menubarRows" | "menubarInk" | "screenWidgetSize" => Some(json!(value.as_str())),
             // 막대 길이(px). "default"면 기본으로
             "barPx" => Some(value.parse::<f64>().ok().filter(|v| v.is_finite()).map_or(Value::Null, |v| json!(v))),
             _ => value.parse::<bool>().ok().map(Value::Bool),

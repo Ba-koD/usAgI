@@ -5,13 +5,21 @@
 
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
-use objc2_app_kit::NSMenu;
+use objc2_app_kit::{NSEvent, NSMenu};
 use objc2_foundation::NSPoint;
 use tray_icon::menu::{ContextMenu, Menu};
 use tray_icon::TrayIcon;
 
 /// 메뉴 너비 (pt). 항목 글자가 바뀌어도(퍼센트 ↔ 남은 시간, 언어) 같은 너비
 const WIDTH: f64 = 220.0;
+
+/// 화면 위젯 우클릭: 마우스 자리에 같은 메뉴
+pub fn show_at_mouse(menu: &Menu) {
+    // muda가 만든 NSMenu. `menu`가 이 함수 동안 살아 있으므로 항목도 그대로임
+    let Some(ns_menu) = (unsafe { Retained::retain(menu.ns_menu().cast::<NSMenu>()) }) else { return };
+    ns_menu.setMinimumWidth(WIDTH);
+    ns_menu.popUpMenuPositioningItem_atLocation_inView(None, NSEvent::mouseLocation(), None);
+}
 
 /// 누른 자리(`click_x`: 누른 순간의 화면 가로 위치) 아래에 메뉴를 띄우고 닫힐 때까지 기다림.
 /// tao 콜백 안에서 부름: 메뉴가 열린 동안 오는 이벤트는 tao가 쌓아 뒀다가 닫힌 뒤에 넘김

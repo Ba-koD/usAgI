@@ -56,16 +56,16 @@ pub fn bar_range() -> (f32, f32, f32) {
 const LABEL_GAP: f32 = 8.0;
 
 /// 값 칸 너비를 정하는 가장 긴 글자들 (남은 시간 "n시간 n분" / "n일 n시간", 퍼센트). 언어마다 글자가 달라 그때 만듦
-fn widest_values() -> [String; 3] {
+pub(crate) fn widest_values() -> [String; 3] {
     [texts::fmt_hm(23.0 * 3600.0 + 59.0 * 60.0), texts::fmt_hm(6.0 * 86400.0 + 23.0 * 3600.0), "100%".into()]
 }
 /// 막대와 값 글자 사이
 const VALUE_GAP: f32 = 11.0;
 /// 값 글자 크기. 둘 다 볼 때 뒤의 값은 작고 옅게, 앞의 값과 띄움
-const VALUE_PX: f32 = 13.0;
-const SECOND_PX: f32 = 11.0;
-const SECOND_GAP: f32 = 7.0;
-const SECOND_ALPHA: u8 = 200;
+pub(crate) const VALUE_PX: f32 = 13.0;
+pub(crate) const SECOND_PX: f32 = 11.0;
+pub(crate) const SECOND_GAP: f32 = 7.0;
+pub(crate) const SECOND_ALPHA: u8 = 200;
 /// 칸 = 로고 + 열(두 줄씩). 세 번째 줄(예: Fable)부터는 같은 칸 안의 다음 열로
 const LOGO_COL: f32 = 30.0;
 const COL_GAP: f32 = 18.0;
@@ -100,7 +100,7 @@ fn label_span(label: f32) -> f32 {
 const DIVIDER_W: f32 = 19.0;
 const MARGIN: f32 = 6.0;
 
-const BAR_COLORS: [Rgb; 3] = [(52, 199, 89), (255, 176, 32), (255, 69, 58)]; // 여유/주의/위험
+pub(crate) const BAR_COLORS: [Rgb; 3] = [(52, 199, 89), (255, 176, 32), (255, 69, 58)]; // 여유/주의/위험
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -668,7 +668,7 @@ impl Widget {
             img.blend_mask(x, (place.h - size as i32) / 2, mask, size, size, content.ink, 255);
         }
         // 자식 창은 위치를 SetWindowPos로만 정함 (여기서는 그림만 바꿈)
-        win::blit_layered(self.hwnd, (!self.child).then_some((place.x, place.y)), &img);
+        win::blit_layered(self.hwnd, (!self.child).then_some((place.x, place.y)), &img, 255);
         self.last_key = Some(key);
     }
 
@@ -868,14 +868,17 @@ pub fn preview_bar(content: &Content, scale: f32, height: i32, level: u8, tr: Op
 /// 작업 표시줄 색은 설정 창이 칠함 (위젯을 꺼 흐리게 보일 때 그림 배경이 겹쳐 진해지지 않게). {w, h, scale, light, rgba}
 pub fn preview_json(content: &Content, bars: bool, bar_px: Option<f32>, scale: f32, light: bool) -> serde_json::Value {
     let height = (48.0 * scale).round() as i32;
-    let img = preview_bar(content, scale, height, if bars { 0 } else { 1 }, None, bar_px);
+    image_json(&preview_bar(content, scale, height, if bars { 0 } else { 1 }, None, bar_px), scale, light)
+}
+
+pub fn image_json(img: &Image, scale: f32, light: bool) -> serde_json::Value {
     let rgba: Vec<u8> = img.px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
     serde_json::json!({ "w": img.w, "h": img.h, "scale": scale, "light": light, "rgba": usagi_core::b64::encode(&rgba) })
 }
 
 /// 값 글꼴: 숫자·%는 Segoe UI, 한글이 섞인 남은 시간(6일 23시간)은 라벨과 같은 맑은 고딕 굵게
 /// (Segoe UI로 그리면 한글만 가는 대체 글꼴로 나와 굵기가 섞여 보임)
-fn value_font(text: &str, px: i32) -> FontSpec {
+pub(crate) fn value_font(text: &str, px: i32) -> FontSpec {
     if text.is_ascii() {
         FontSpec::value(px)
     } else {
@@ -884,7 +887,7 @@ fn value_font(text: &str, px: i32) -> FontSpec {
 }
 
 /// 둥근 끝 막대 마스크 (w x h 캔버스에 왼쪽부터 fill_w 만큼)
-fn bar_mask(w: u32, h: u32, fill_w: u32) -> Vec<u8> {
+pub(crate) fn bar_mask(w: u32, h: u32, fill_w: u32) -> Vec<u8> {
     let Some(mut pm) = Pixmap::new(w.max(1), h.max(1)) else { return vec![0; (w * h) as usize] };
     let r = h as f32 / 2.0;
     let mut pb = PathBuilder::new();

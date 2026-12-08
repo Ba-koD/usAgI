@@ -13,6 +13,7 @@ mod app;
 mod autostart;
 mod install;
 mod registration;
+mod screen_widget;
 mod settings;
 mod toast;
 mod tray;
@@ -163,7 +164,7 @@ fn install_panic_log() {
     std::panic::set_hook(Box::new(usagi_core::event_log::record_panic));
 }
 
-/// 디자인 확인용: 예시 값으로 그린 위젯 미리 보기 자료(JSON) 출력. 인자: nobars · time · both · timefirst · brand · light · spent · loggedout · antigravity · bar=<px>
+/// 디자인 확인용: 예시 값으로 그린 위젯 미리 보기 자료(JSON) 출력. 인자: nobars · time · both · timefirst · brand · light · spent · loggedout · antigravity · bar=<px> · screen(화면 위젯) · scale=<배율>
 fn widget_preview_json(flags: &[String]) {
     use usagi_core::engine::ProviderId;
     use widget::{Content, Row, Section, Show};
@@ -201,6 +202,11 @@ fn widget_preview_json(flags: &[String]) {
         // 긴 라벨이 있는 계정
         let rows = vec![row("5시간", "5시간", 0.41, 5000.0), row("주간", "주간", 0.26, 520000.0), row("Claude·GPT 5시간", "C/G 5시간", 0.68, 13000.0), row("Claude·GPT 주간", "C/G 주간", 0.36, 520000.0)];
         content.sections.push(Section { id: ProviderId::Antigravity, key: "antigravity-1".into(), rows, note: None, ink: ink(ProviderId::Antigravity) });
+    }
+    if has("screen") {
+        let scale = flags.iter().find_map(|a| a.strip_prefix("scale=")).and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        println!("{}", widget::image_json(&screen_widget::preview(&content, !has("nobars"), scale, light), scale, light));
+        return;
     }
     println!("{}", widget::preview_json(&content, !has("nobars"), bar_px, 1.0, light));
 }

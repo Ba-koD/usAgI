@@ -48,6 +48,15 @@ pub fn widget_meter_label(label: &str) -> String {
     }
 }
 
+/// 위젯 한 줄의 라벨: Claude 모델별 한도는 모델 이름만 ("Fable 주간" → "Fable"), 나머지는 [`widget_meter_label`]
+/// (묶음별 한도는 5시간과 주간이 모두 있어서 창 이름을 남김)
+pub fn widget_row_label(provider: crate::engine::ProviderId, label: &str) -> String {
+    match label.strip_suffix(" 주간") {
+        Some(model) if provider == crate::engine::ProviderId::Claude => model.to_string(),
+        _ => widget_meter_label(label),
+    }
+}
+
 /// 아주 좁은 자리(위젯·메뉴 막대)의 짧은 라벨: 5시간 → 5h, 주간 → 7d, 3시간 → 3h, 2일 → 2d,
 /// 모델별 주간(Fable 주간) → F7d, 묶음별(Claude·GPT 5시간) → C/G 5h. 저장된 그래프 이름으로 고름
 pub fn short_meter_label(label: &str) -> String {

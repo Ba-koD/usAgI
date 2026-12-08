@@ -7,6 +7,8 @@ mod notify;
 #[cfg(target_os = "macos")]
 mod popup;
 #[cfg(target_os = "macos")]
+mod screen_widget;
+#[cfg(target_os = "macos")]
 mod title;
 #[cfg(target_os = "macos")]
 mod updater;

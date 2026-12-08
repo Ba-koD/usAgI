@@ -444,8 +444,8 @@ msgstr "Bar length"
 
 #: ui/settings.slint:278
 msgctxt "SettingsView"
-msgid "남은 시간이 보일 때 적용 · 기본 {}px"
-msgstr "Length when showing time left · default {}px"
+msgid "작업 표시줄 위젯에서 남은 시간이 보일 때 적용. 기본 {}px"
+msgstr "Taskbar widget length when showing time left. Default {}px"
 
 #: ui/settings.slint:288
 msgctxt "SettingsView"
@@ -1456,3 +1456,39 @@ msgstr "The taskbar has no room, so the widget is hidden. Fewer graphs bring it 
 msgctxt "SettingsView"
 msgid "일부 모니터: {}"
 msgstr "On some monitors: {}"
+
+msgctxt "SettingsView"
+msgid "화면 위젯"
+msgstr "On-screen widget"
+
+msgctxt "SettingsView"
+msgid "화면 위젯 표시"
+msgstr "Show on-screen widget"
+
+msgctxt "SettingsView"
+msgid "다른 창 위에 항상 표시. 끌어서 이동, 더블클릭하면 설정, 우클릭하면 메뉴"
+msgstr "Always on top of other windows. Drag to move, double-click for settings, right-click for the menu"
+
+msgctxt "SettingsView"
+msgid "크기"
+msgstr "Size"
+
+msgctxt "SettingsView"
+msgid "작게"
+msgstr "Small"
+
+msgctxt "SettingsView"
+msgid "보통"
+msgstr "Medium"
+
+msgctxt "SettingsView"
+msgid "크게"
+msgstr "Large"
+
+msgctxt "SettingsView"
+msgid "불투명도"
+msgstr "Opacity"
+
+msgctxt "SettingsView"
+msgid "낮을수록 뒤의 창이 비쳐 보임"
+msgstr "Lower values let the windows behind show through"

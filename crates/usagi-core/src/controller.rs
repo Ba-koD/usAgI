@@ -443,6 +443,16 @@ impl Controller {
         self.set_pref("mode", json!(next))
     }
 
+    /// [`Self::toggle_mode`] 메뉴 항목의 글자
+    pub fn toggle_mode_label(&self) -> &'static str {
+        match (self.both_mode(), self.time_first(), self.time_mode()) {
+            (true, true, _) => crate::tr!("퍼센트를 앞에 보기", "Show percent first"),
+            (true, false, _) => crate::tr!("남은 시간을 앞에 보기", "Show remaining time first"),
+            (false, _, true) => crate::tr!("퍼센트로 보기", "Show percent"),
+            (false, _, false) => crate::tr!("남은 시간으로 보기", "Show remaining time"),
+        }
+    }
+
     // -------------------------------------------------------------- 설정 화면 상태
 
     pub fn settings_state(&self, host: &HostInfo) -> Value {
@@ -479,6 +489,10 @@ impl Controller {
                 "barMax": host.bar_range.map(|r| r.2),
                 // 위젯에 막대를 그릴지 (끄면 라벨과 값만)
                 "bars": st.pref_bool("bars", true),
+                // 다른 창 위에 떠 있는 화면 위젯
+                "screenWidget": crate::screen_widget::enabled(st),
+                "screenWidgetSize": st.pref_str("screenWidgetSize", "medium"),
+                "screenWidgetOpacity": (crate::screen_widget::opacity(st) * 100.0).round(),
                 // macOS 메뉴 막대 줄 수 ("one" | "two")
                 "menubarRows": st.pref_str("menubarRows", "two"),
                 "menubarInk": st.pref_str("menubarInk", "plain"),
@@ -747,6 +761,13 @@ impl Controller {
         fx
     }
 
+    /// 화면 위젯을 끌어다 놓은 자리 저장
+    pub fn move_screen_widget(&mut self, spot: &crate::screen_widget::Spot) {
+        let previous = self.notices.state.clone();
+        self.notices.state.set_pref("screenWidgetAt", spot.json());
+        self.save_settings(previous);
+    }
+
     /// 설정 하나 바꾸기 (값 확인 후 저장)
     pub fn set_pref(&mut self, key: &str, value: Value) -> Vec<Effect> {
         let had_bar_draft = key == "barPx" && self.widget_bar_draft.take().is_some();
@@ -852,10 +873,20 @@ impl Controller {
                 }
             }
             // 플랫폼 전용 (Windows 위젯 위치·모니터, 중요 알림)
-            "widget" | "urgent" | "bars" => {
+            "widget" | "urgent" | "bars" | "screenWidget" => {
                 if let Some(v) = value.as_bool() {
                     st.set_pref(key, json!(v));
                     return vec![Effect::PlatformPref(key.into()), Effect::Redraw, Effect::Push];
+                }
+            }
+            "screenWidgetSize" => {
+                if let Some(v) = one_of(&value, &["small", "medium", "large"]) {
+                    st.set_pref(key, v);
+                }
+            }
+            "screenWidgetOpacity" => {
+                if let Some(v) = value.as_f64().filter(|v| v.is_finite()) {
+                    st.set_pref(key, json!(crate::screen_widget::opacity_percent(v)));
                 }
             }
             "side" | "monitor" => {
@@ -1355,13 +1386,13 @@ impl Controller {
     }
 
     /// 한 페이지 설정만 기본값으로. 계정·로그인, 다른 페이지 설정, 시작 시 실행(시스템 등록)은 그대로
-    /// - widget: 위젯 표시·위치·모니터·표시 값·막대 길이
+    /// - widget: 위젯 표시·위치·모니터·표시 값·막대 길이, 화면 위젯
     /// - alerts: 알림 켜기·끄기, 사용량·만료 알림(계정별 만료 설정 포함), 그래프별 알림 기준
     /// - general: 화면 테마·언어·로고 색·갱신 주기
     pub fn reset_scope(&mut self, scope: &str) -> Vec<Effect> {
         let previous = self.notices.state.clone();
         let keys: &[&str] = match scope {
-            "widget" => &["widget", "side", "monitor", "mode", "valueOrder", "barPx", "bars", "menubarRows", "menubarInk", "ink_accounts"],
+            "widget" => &["widget", "side", "monitor", "mode", "valueOrder", "barPx", "bars", "menubarRows", "menubarInk", "ink_accounts", "screenWidget", "screenWidgetSize", "screenWidgetOpacity", "screenWidgetAt"],
             // 예전 한도·로그인·리필권 알림 설정도 함께 (만료 알림 기본값이 그 값을 따르지 않게)
             "alerts" => &["notify", "usageNotify", "expiryNotify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
             "general" => &["theme", "locale", "logo", "refresh_minutes", "poll"],
@@ -2126,6 +2157,25 @@ mod tests {
         ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "widget"}));
         assert_eq!(text_ink(c.state(), "claude-1"), TextInk::Plain);
         assert!(c.state().0["prefs"].get("ink_accounts").is_none());
+    }
+
+    #[test]
+    fn screen_widget_settings_are_checked_and_reset() {
+        let mut c = ctl("windows", None);
+        let host = HostInfo::default();
+        assert_eq!(c.settings_state(&host)["prefs"]["screenWidget"], false, "기본은 꺼짐");
+        let fx = c.set_pref("screenWidget", json!(true));
+        assert!(fx.contains(&Effect::PlatformPref("screenWidget".into())) && fx.contains(&Effect::Redraw));
+        c.set_pref("screenWidgetSize", json!("large"));
+        c.set_pref("screenWidgetSize", json!("huge"));
+        c.set_pref("screenWidgetOpacity", json!(5));
+        let prefs = c.settings_state(&host)["prefs"].clone();
+        assert_eq!((&prefs["screenWidget"], &prefs["screenWidgetSize"], &prefs["screenWidgetOpacity"]), (&json!(true), &json!("large"), &json!(30.0)));
+        c.move_screen_widget(&crate::screen_widget::Spot { screen: "A".into(), right: true, bottom: false, dx: 1.0, dy: 2.0 });
+        assert_eq!(c.state().0["prefs"]["screenWidgetAt"]["screen"], "A");
+        c.reset_scope("widget");
+        assert!(!crate::screen_widget::enabled(c.state()));
+        assert!(c.state().0["prefs"].get("screenWidgetAt").is_none());
     }
 
     #[test]

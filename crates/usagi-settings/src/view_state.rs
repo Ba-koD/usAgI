@@ -431,6 +431,9 @@ pub fn apply(view: &SettingsView, state: &Value) {
     view.set_monitors(rows(view.get_monitors(), monitor_names));
     view.set_prefs(Preferences {
         widget: flag(prefs, "widget"),
+        screen_widget: flag(prefs, "screenWidget"),
+        screen_size: text(prefs, "screenWidgetSize").into(),
+        screen_opacity: prefs["screenWidgetOpacity"].as_f64().unwrap_or(100.0).round() as i32,
         monitor_index,
         side: text(prefs, "side").into(),
         mode: text(prefs, "mode").into(),

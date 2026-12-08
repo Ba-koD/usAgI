@@ -350,7 +350,7 @@ unsafe fn dib_with(w: u32, h: u32, bgra: &[u8]) -> HBITMAP {
 
 /// 레이어드 창에 프리멀티 이미지를 그림 (per-pixel alpha)
 /// 투명 창에 그림을 올림. `at`: 화면 좌표로 옮길 위치 (None이면 지금 위치 그대로 — 자식 창은 SetWindowPos로 옮김)
-pub fn blit_layered(hwnd: HWND, at: Option<(i32, i32)>, img: &Image) {
+pub fn blit_layered(hwnd: HWND, at: Option<(i32, i32)>, img: &Image, opacity: u8) {
     unsafe {
         let screen = GetDC(null_mut());
         let mem = CreateCompatibleDC(screen);
@@ -362,7 +362,7 @@ pub fn blit_layered(hwnd: HWND, at: Option<(i32, i32)>, img: &Image) {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: opacity,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let dst_ptr = dst.as_ref().map_or(null(), |p| p as *const POINT);
@@ -606,6 +606,29 @@ pub fn monitors() -> Vec<Monitor> {
     // 주 모니터 먼저, 그다음 왼쪽→오른쪽
     out.sort_by_key(|m| (!m.primary, m.rect.left, m.rect.top));
     out
+}
+
+/// 화면 위젯을 놓을 모니터들과 배율. 좌표는 그 모니터의 배율로 나눈 값 (이름을 찾지 않아 자주 불러도 가벼움)
+pub fn screens() -> Vec<(usagi_core::screen_widget::Screen, f32)> {
+    let mut handles: Vec<HMONITOR> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(null_mut(), null(), Some(collect_monitor), &mut handles as *mut Vec<HMONITOR> as LPARAM);
+    }
+    let screen = |hmon| {
+        let (id, full, primary) = monitor_info(hmon)?;
+        let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let work = if unsafe { GetMonitorInfoW(hmon, &mut mi) } != 0 { mi.rcWork } else { full };
+        let (mut dpi, mut dpi_y) = (96, 96);
+        unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) };
+        let scale = dpi.max(96) as f32 / 96.0;
+        let rect = |r: RECT| {
+            let px = |v: i32| v as f64 / scale as f64;
+            usagi_core::screen_widget::Rect { x: px(r.left), y: px(r.top), w: px(r.right - r.left), h: px(r.bottom - r.top) }
+        };
+        Some((usagi_core::screen_widget::Screen { id, full: rect(full), work: rect(work), primary }, scale))
+    };
+    handles.into_iter().filter_map(screen).collect()
 }
 
 pub fn monitor_device_of(hwnd: HWND) -> Option<(String, bool)> {

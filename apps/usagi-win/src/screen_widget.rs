@@ -1,0 +1,314 @@
+//! 화면 위젯: 다른 창 위에 항상 떠 있는 사용량 카드.
+//!
+//!   ╭────────────────────────────╮
+//!   │ [Claude] 5시간 ▬▬▭▭   62%  │
+//!   │          주간  ▬▭▭▭   38%  │
+//!   ├────────────────────────────┤
+//!   │ [OpenAI] 5시간 ▬▬▭▭   47%  │
+//!   ╰────────────────────────────╯
+//!
+//! - 내용은 작업 표시줄 위젯과 같음 (계정·그래프·표시 값·글자 색·막대 표시)
+//! - 끌어서 이동, 더블클릭: 설정 창, 우클릭: 메뉴. 포커스는 가져가지 않음
+//! - 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위)
+
+use crate::widget::{self, Content, Show, BAR_COLORS, SECOND_ALPHA, SECOND_GAP, SECOND_PX, VALUE_PX};
+use crate::win::{self, Align, FontSpec, Image, TextRenderer};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
+use usagi_core::config::State;
+use usagi_core::screen_widget::{self, Rect, Spot};
+use usagi_core::{logos, texts};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+// 논리 크기 (96 DPI, 보통 크기 기준 px)
+const PAD_X: f32 = 12.0;
+const PAD_Y: f32 = 9.0;
+const ROW_H: f32 = 21.0;
+const LOGO: f32 = 18.0;
+const LOGO_GAP: f32 = 10.0;
+const LABEL_GAP: f32 = 10.0;
+const BAR_W: f32 = 84.0;
+const BAR_H: f32 = 5.0;
+const VALUE_GAP: f32 = 12.0;
+/// 계정 사이 (가운데에 구분선)
+const SECTION_GAP: f32 = 13.0;
+const RADIUS: f32 = 10.0;
+const LABEL: FontSpec = FontSpec { px: 12, weight: 700, face: "Malgun Gothic" };
+
+/// 끌기 시작할 때의 마우스와 창 위치
+struct Drag {
+    cursor: POINT,
+    window: POINT,
+    moved: bool,
+}
+
+pub struct ScreenWidget {
+    pub hwnd: HWND,
+    text: TextRenderer,
+    /// 그려 둔 내용과 설정 (같으면 1초마다 불려도 아무것도 하지 않음). 자리를 다시 잡아야 하면 None
+    drawn: Option<u64>,
+    at: (i32, i32),
+    size: (i32, i32),
+    shown: bool,
+    drag: Option<Drag>,
+}
+
+impl ScreenWidget {
+    pub fn new(hwnd: HWND) -> Self {
+        Self { hwnd, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), shown: false, drag: None }
+    }
+
+    /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 바뀐 것이 없으면 아무것도 하지 않음.
+    /// 끄는 동안에는 건드리지 않음 (놓을 때 다시 불림)
+    pub fn update(&mut self, content: &Content, state: &State, light: bool) {
+        if self.drag.is_some() {
+            return;
+        }
+        if content.sections.is_empty() {
+            return self.hide();
+        }
+        let (bars, zoom, opacity) = (state.pref_bool("bars", true), screen_widget::zoom(state) as f32, (screen_widget::opacity(state) * 255.0).round() as u8);
+        let mut h = DefaultHasher::new();
+        (format!("{content:?}"), bars, (zoom * 100.0) as u32, opacity, light, usagi_core::i18n::is_en()).hash(&mut h);
+        let key = h.finish();
+        if self.shown && self.drawn == Some(key) {
+            return;
+        }
+        let screens = win::screens();
+        let list: Vec<_> = screens.iter().map(|(s, _)| s.clone()).collect();
+        // 자리는 96 DPI 단위로 계산하고 그 모니터의 배율로 되돌림
+        let sizes: Vec<Layout> = screens.iter().map(|(_, dpi)| Layout::new(&mut self.text, content, bars, dpi * zoom)).collect();
+        let Some((i, rect)) = screen_widget::place(state, &list, |i| (sizes[i].w as f64 / screens[i].1 as f64, sizes[i].h as f64 / screens[i].1 as f64)) else {
+            return self.hide();
+        };
+        let dpi = screens[i].1 as f64;
+        let (at, layout) = (((rect.x * dpi).round() as i32, (rect.y * dpi).round() as i32), &sizes[i]);
+        let img = draw(&mut self.text, content, layout, light);
+        win::blit_layered(self.hwnd, Some(at), &img, opacity);
+        (self.drawn, self.at, self.size) = (Some(key), at, (layout.w, layout.h));
+        if !self.shown {
+            unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+            self.shown = true;
+        }
+    }
+
+    /// 모니터 구성·배율이 바뀌었거나 저장된 자리를 지움: 다음 update 때 다시 놓음
+    pub fn replace(&mut self) {
+        self.drawn = None;
+    }
+
+    fn hide(&mut self) {
+        if self.shown {
+            unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+            self.shown = false;
+        }
+    }
+
+    // -------------------------------------------------------------- 끌기
+
+    pub fn drag_start(&mut self) {
+        let mut cursor = POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut cursor);
+            SetCapture(self.hwnd);
+        }
+        self.drag = Some(Drag { cursor, window: POINT { x: self.at.0, y: self.at.1 }, moved: false });
+    }
+
+    pub fn drag_move(&mut self) {
+        let Some(drag) = &mut self.drag else { return };
+        let mut cursor = POINT { x: 0, y: 0 };
+        unsafe { GetCursorPos(&mut cursor) };
+        let (dx, dy) = (cursor.x - drag.cursor.x, cursor.y - drag.cursor.y);
+        // 누르다 살짝 흔들린 것은 이동이 아님
+        let slack = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+        drag.moved |= dx.abs() > slack.0 || dy.abs() > slack.1;
+        if drag.moved {
+            self.at = (drag.window.x + dx, drag.window.y + dy);
+            unsafe { SetWindowPos(self.hwnd, std::ptr::null_mut(), self.at.0, self.at.1, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+        }
+    }
+
+    /// 놓음: 옮겼으면 기억할 자리
+    pub fn drag_end(&mut self) -> Option<Spot> {
+        let drag = self.drag.take()?;
+        unsafe { ReleaseCapture() };
+        if !drag.moved {
+            return None;
+        }
+        self.drawn = None; // 화면 밖으로 나갔거나 배율이 다른 모니터면 다시 놓음
+        let device = win::monitor_device_of(self.hwnd)?.0;
+        let (screen, dpi) = win::screens().into_iter().find(|(s, _)| s.id == device)?;
+        let px = |v: i32| v as f64 / dpi as f64;
+        Some(Spot::of(Rect { x: px(self.at.0), y: px(self.at.1), w: px(self.size.0), h: px(self.size.1) }, &screen))
+    }
+}
+
+/// 칸 너비와 전체 크기 (실제 px)
+struct Layout {
+    scale: f32,
+    bars: bool,
+    label: i32,
+    /// 뒤의 값 칸 (둘 다 볼 때만)
+    second: i32,
+    w: i32,
+    h: i32,
+}
+
+impl Layout {
+    fn new(text: &mut TextRenderer, content: &Content, bars: bool, scale: f32) -> Self {
+        let px = |v: f32| (v * scale).round() as i32;
+        let mut widest = |values: &[String], size: f32| values.iter().map(|v| text.measure(v, widget::value_font(v, px(size))).0).max().unwrap_or(0);
+        // 값이 바뀌어도 카드 너비가 흔들리지 않게 가장 긴 글자 기준
+        let percents = ["100%".to_string(), texts::fmt_usage(1.0, false)];
+        let [hours, days, _] = widget::widest_values();
+        let times = [hours, days];
+        let (first, second) = match content.show {
+            Show::Percent => (widest(&percents, VALUE_PX), 0),
+            Show::Time => (widest(&times, VALUE_PX), 0),
+            Show::Both { time_first: false } => (widest(&percents, VALUE_PX), widest(&times, SECOND_PX)),
+            Show::Both { time_first: true } => (widest(&times, VALUE_PX), widest(&percents, SECOND_PX)),
+        };
+        let spec = FontSpec { px: px(LABEL.px as f32), ..LABEL };
+        let mut measure = |t: &String| text.measure(t, spec).0;
+        let label = content.sections.iter().flat_map(|s| &s.rows).map(|r| measure(&r.label)).max().unwrap_or(0);
+        let note = content.sections.iter().filter_map(|s| s.note.as_ref()).map(&mut measure).max().unwrap_or(0);
+        let graphs = if label == 0 {
+            0
+        } else {
+            label + px(LABEL_GAP) + if bars { px(BAR_W) + px(VALUE_GAP) } else { 0 } + first + if second > 0 { px(SECOND_GAP) + second } else { 0 }
+        };
+        let rows: usize = content.sections.iter().map(|s| s.rows.len().max(1)).sum();
+        let gaps = content.sections.len().saturating_sub(1) as i32;
+        Layout {
+            scale,
+            bars,
+            label,
+            second,
+            w: 2 * px(PAD_X) + px(LOGO) + px(LOGO_GAP) + graphs.max(note),
+            h: 2 * px(PAD_Y) + rows as i32 * px(ROW_H) + gaps * px(SECTION_GAP),
+        }
+    }
+}
+
+/// 둥근 사각형 마스크. `inset`만큼 안쪽으로
+fn rounded(w: u32, h: u32, radius: f32, inset: f32) -> Vec<u8> {
+    let Some(mut pm) = Pixmap::new(w, h) else { return vec![0; (w * h) as usize] };
+    let (l, t, r, b, c) = (inset, inset, w as f32 - inset, h as f32 - inset, radius - inset);
+    // 원에 가까운 3차 곡선 모서리
+    let k = c * 0.4477;
+    let mut p = PathBuilder::new();
+    p.move_to(l + c, t);
+    p.line_to(r - c, t);
+    p.cubic_to(r - k, t, r, t + k, r, t + c);
+    p.line_to(r, b - c);
+    p.cubic_to(r, b - k, r - k, b, r - c, b);
+    p.line_to(l + c, b);
+    p.cubic_to(l + k, b, l, b - k, l, b - c);
+    p.line_to(l, t + c);
+    p.cubic_to(l, t + k, l + k, t, l + c, t);
+    p.close();
+    if let Some(path) = p.finish() {
+        let mut paint = Paint { anti_alias: true, ..Paint::default() };
+        paint.set_color_rgba8(255, 255, 255, 255);
+        pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+    pm.data().chunks_exact(4).map(|p| p[3]).collect()
+}
+
+fn draw(text: &mut TextRenderer, content: &Content, l: &Layout, light: bool) -> Image {
+    let px = |v: f32| (v * l.scale).round() as i32;
+    let (w, h) = (l.w as u32, l.h as u32);
+    let mut img = Image::new(w, h);
+    // 테두리: 바탕색에 글자색을 조금 섞은 카드 위에 1px 안쪽으로 바탕색 카드
+    let bg = screen_widget::background(light);
+    let mix = |a: u8, b: u8| ((a as u32 * 78 + b as u32 * 22) / 100) as u8;
+    let edge = (mix(bg.0, content.ink.0), mix(bg.1, content.ink.1), mix(bg.2, content.ink.2));
+    img.blend_mask(0, 0, &rounded(w, h, RADIUS * l.scale, 0.0), w, h, edge, 255);
+    img.blend_mask(0, 0, &rounded(w, h, RADIUS * l.scale, px(1.0).max(1) as f32), w, h, bg, 255);
+
+    let label_font = FontSpec { px: px(LABEL.px as f32), ..LABEL };
+    let (left, right) = (px(PAD_X) + px(LOGO) + px(LOGO_GAP), l.w - px(PAD_X));
+    let mut y = px(PAD_Y);
+    for (i, sec) in content.sections.iter().enumerate() {
+        if i > 0 {
+            let line = px(1.0).max(1);
+            let len = right - px(PAD_X);
+            img.blend_mask(px(PAD_X), y + (px(SECTION_GAP) - line) / 2, &vec![255; (len * line) as usize], len as u32, line as u32, content.ink, 36);
+            y += px(SECTION_GAP);
+        }
+        let row_h = px(ROW_H);
+        // 로고는 첫 줄에 맞춤
+        let logo = px(LOGO) as u32;
+        img.blend_mask(px(PAD_X), y + (row_h - logo as i32) / 2, &logos::render(sec.id, logo), logo, logo, logos::brand_color(sec.id).unwrap_or(content.ink), 255);
+        if let Some(note) = &sec.note {
+            text.draw(&mut img, left, y + row_h / 2, note, label_font, BAR_COLORS[2], 255, Align::Left);
+            y += row_h;
+            continue;
+        }
+        let ink = sec.ink.unwrap_or(content.ink);
+        for row in &sec.rows {
+            let mid = y + row_h / 2;
+            text.draw(&mut img, left, mid, &row.label, label_font, ink, 235, Align::Left);
+            if l.bars {
+                let (bw, bh, bx) = (px(BAR_W) as u32, px(BAR_H).max(4) as u32, left + l.label + px(LABEL_GAP));
+                let top = mid - bh as i32 / 2;
+                img.blend_mask(bx, top, &widget::bar_mask(bw, bh, bw), bw, bh, content.ink, 55);
+                let shown = if row.left { (1.0 - row.ratio).max(0.0) } else { row.ratio };
+                if row.known && shown > 0.0 {
+                    let fill = ((bw as f64 * shown.min(1.0)).round() as u32).max(bh);
+                    img.blend_mask(bx, top, &widget::bar_mask(bw, bh, fill), bw, bh, BAR_COLORS[texts::level(row.ratio) as usize], 255);
+                }
+            }
+            let first_right = if l.second > 0 { right - l.second - px(SECOND_GAP) } else { right };
+            text.draw(&mut img, first_right, mid, &row.value, widget::value_font(&row.value, px(VALUE_PX)), ink, 255, Align::Right);
+            if let Some(second) = &row.second {
+                text.draw(&mut img, right, mid, second, widget::value_font(second, px(SECOND_PX)), ink, SECOND_ALPHA, Align::Right);
+            }
+            y += row_h;
+        }
+    }
+    img
+}
+
+/// 디자인 확인용: 창 없이 카드 그림
+pub fn preview(content: &Content, bars: bool, scale: f32, light: bool) -> Image {
+    let mut text = TextRenderer::new();
+    let layout = Layout::new(&mut text, content, bars, scale);
+    draw(&mut text, content, &layout, light)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::widget::{Row, Section};
+    use usagi_core::engine::ProviderId;
+
+    fn content(value: &str, rows: usize, note: Option<&str>) -> Content {
+        let row = Row { key: "5시간".into(), label: "5시간".into(), value: value.into(), ratio: 0.4, known: true, left: false, percent: false, second: None, short: None };
+        let section = |rows, note: Option<&str>| Section { id: ProviderId::Claude, key: "c".into(), rows, note: note.map(Into::into), ink: None };
+        let mut sections = vec![section(vec![row; rows], None)];
+        sections.extend(note.map(|n| section(Vec::new(), Some(n))));
+        Content { sections, rabbit: None, ink: win::INK_ON_DARK, show: Show::Time }
+    }
+
+    #[test]
+    fn card_width_stays_put_while_the_time_counts_down() {
+        let size = |c: &Content| { let i = preview(c, true, 1.0, false); (i.w, i.h) };
+        assert_eq!(size(&content("23시간 59분", 2, None)), size(&content("5분", 2, None)));
+        let (one, two) = (size(&content("5분", 1, None)), size(&content("5분", 2, None)));
+        assert_eq!((two.0, two.1 - one.1), (one.0, ROW_H as u32), "그래프마다 한 줄");
+        assert!(size(&content("5분", 1, Some("로그인 필요"))).1 > one.1);
+        assert!(preview(&content("5분", 1, None), false, 1.0, false).w < one.0, "막대를 끄면 좁아짐");
+    }
+
+    #[test]
+    fn card_corners_are_clear_and_the_inside_is_solid() {
+        let img = preview(&content("5분", 1, None), true, 1.5, false);
+        let alpha = |x: u32, y: u32| img.px[((y * img.w + x) * 4 + 3) as usize];
+        assert_eq!((alpha(0, 0), alpha(img.w - 1, img.h - 1)), (0, 0));
+        assert_eq!((alpha(img.w / 2, 0), alpha(img.w / 2, img.h / 2)), (255, 255));
+    }
+}
