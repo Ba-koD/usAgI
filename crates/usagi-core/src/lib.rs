@@ -58,6 +58,7 @@ pub mod usage_cmd;
 mod usage_http;
 mod usage_retry;
 pub mod version;
+pub mod widget_graphs;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CODENAME: &str = "Lop";

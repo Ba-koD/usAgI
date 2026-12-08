@@ -1469,13 +1469,69 @@ msgid "메뉴 막대와 다른 창 위에 사용량 표시"
 msgstr "Usage in the menu bar and on top of other windows"
 
 msgctxt "SettingsView"
+msgid "작업 표시줄 위젯을 우클릭해도 전환 가능"
+msgstr "Right-clicking the taskbar widget also switches"
+
+msgctxt "MeterCard"
+msgid "화면만"
+msgstr "Screen only"
+
+msgctxt "MeterCard"
+msgid "작업 표시줄만"
+msgstr "Taskbar only"
+
+msgctxt "MeterCard"
+msgid "메뉴 막대만"
+msgstr "Menu bar only"
+
+msgctxt "GraphPicks"
+msgid "{} 그래프 접기"
+msgstr "Collapse {} graphs"
+
+msgctxt "GraphPicks"
+msgid "{} 그래프 펼치기"
+msgstr "Expand {} graphs"
+
+msgctxt "GraphPicks"
+msgid "{} {} 표시"
+msgstr "Show {} in {}"
+
+msgctxt "GraphPicks"
+msgid "{} 화면 위젯 표시"
+msgstr "Show {} in the on-screen widget"
+
+msgctxt "GraphPicks"
+msgid "다시 표시"
+msgstr "Show again"
+
+msgctxt "GraphPicks"
+msgid "{} 다시 표시"
+msgstr "Show {} again"
+
+msgctxt "SettingsView"
+msgid "표시할 그래프"
+msgstr "Graphs to show"
+
+msgctxt "SettingsView"
+msgid "새 계정과 그래프는 모든 위젯에 자동 표시"
+msgstr "New accounts and graphs appear in every widget"
+
+msgctxt "SettingsView"
+msgid "작업 표시줄"
+msgstr "Taskbar"
+
+msgctxt "SettingsView"
+msgid "작업 표시줄 위젯, 화면 위젯, 표시할 그래프, 모양, 글자 색을 기본값으로 되돌림"
+msgstr "Resets the taskbar widget, on-screen widget, graphs to show, appearance and text colors to defaults"
+
+msgctxt "SettingsView"
+msgid "메뉴 막대, 화면 위젯, 표시할 그래프, 모양, 글자 색을 기본값으로 되돌림"
+msgstr "Resets the menu bar, on-screen widget, graphs to show, appearance and text colors to defaults"
+
+msgctxt "SettingsView"
 msgid "작업 표시줄 위젯, 화면 위젯, 모양, 글자 색을 기본값으로 되돌림"
 msgstr "Resets the taskbar widget, on-screen widget, appearance and text colors to defaults"
 
 msgctxt "SettingsView"
 msgid "메뉴 막대, 화면 위젯, 모양, 글자 색을 기본값으로 되돌림"
 msgstr "Resets the menu bar, on-screen widget, appearance and text colors to defaults"
-
-msgctxt "SettingsView"
-msgid "작업 표시줄 위젯을 우클릭해도 전환 가능"
-msgstr "Right-clicking the taskbar widget also switches"

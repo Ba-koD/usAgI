@@ -210,7 +210,9 @@ export struct CompoundRule {
 export struct NoteLine { kind: int, level: int, text: string }
 export struct Meter {
     key: string, label: string, percent: int, level: int, exact: bool, detail: string, reset: string,
-    left: bool, own-basis: bool, widget: bool, alert-on: bool,
+    left: bool, own-basis: bool, alert-on: bool,
+    // 작업 표시줄 위젯(메뉴 막대)과 화면 위젯에 표시하는지
+    bar: bool, screen: bool,
     reset-lead-max: int, reset-lead-label: string,
     // 다 썼음 (숫자 대신 "소진")
     spent: bool,
@@ -235,6 +237,8 @@ export struct Account {
     // 이 계정의 만료 알림 종류 (계정 종류에 맞는 것만), 하나라도 켜져 있는지
     expiry: [ExpiryItem], expiry-on: bool,
     show-widget: bool, collapsed: bool, meters: [Meter],
+    // 위젯별로 표시하는 그래프(0 없음, 1 일부, 2 전부)와 그래프 수 설명
+    bar: int, screen: int, graph-note: string,
     // 위젯·메뉴 막대 글자 색: "default"(전체 설정) | "plain" | "brand" | "#RRGGBB", 직접 입력한 색
     ink: string, ink-color: color,
     route-head: string, routes: [RouteLine],
@@ -242,6 +246,12 @@ export struct Account {
 // 개발용 화면 캡처: 조건부로 열리는 팝업을 열 때 쓰는 신호 (개발 빌드에서만 바뀜)
 export global Debug {
     in-out property <string> open;
+}
+
+// 지금 켜진 위젯 (macOS 메뉴 막대는 항상 켜짐)
+export global Widgets {
+    in-out property <bool> bar: true;
+    in-out property <bool> screen;
 }
 
 // 창 크기를 바꾸는 중인지 (그동안은 높이 애니메이션 없이 바로 맞춤)
@@ -314,6 +324,8 @@ export global Actions {
     callback command(string);
     callback account(string, string, string);
     callback meter(string, string, int, int);
+    // 위젯에 넣고 빼기: 위젯(bar | screen, ""은 모두), 그래프 키("계정:"은 계정 전체), 표시
+    callback graph(string, string, bool);
     // 그래프 알림 하나: add | replace | delete | toggle, 그래프 키, 종류(0 % / 1 리셋 전), 이전 값, 새 값(toggle은 1 켜기 0 끄기)
     callback alert(string, string, int, int, int);
     // 계정 만료 알림 한 종류: 계정, 종류, 켜짐, 며칠 전
@@ -1147,6 +1159,9 @@ component MeterCard inherits Rectangle {
     private property <length> chip-gap: 6px;
     private property <length> chips-room: root.width - 2 * Theme.gap-l;
     // 칸에 놓는 것: 알림 칩들, 복합 규칙이 없으면 [알림 추가]까지. 복합 규칙은 한 줄씩 그 아래, 그다음 [알림 추가]
+    // 위젯 단추: 켜진 위젯 기준. 둘 다 켜져 있고 한쪽에만 표시하면 그 위젯 이름, 누르면 모든 위젯에 표시
+    private property <bool> one-widget: Widgets.bar && Widgets.screen && root.meter.bar != root.meter.screen;
+    private property <bool> in-widget: root.one-widget || (Widgets.screen && !Widgets.bar ? root.meter.screen : root.meter.bar);
     private property <bool> add-in-grid: root.meter.compound.length == 0;
     private property <[length]> text-widths: [0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px];
     private property <[int]> chip-starts: Actions.chip-rows(root.text-widths, root.meter.alerts.length, alert-measure.preferred-width,
@@ -1201,8 +1216,8 @@ component MeterCard inherits Rectangle {
                     text: !root.compact-controls || meter-header.control-room >= controls.spacing + basis-button.preferred-width
                         + widget-label.preferred-width + root.compact-button-extra ? widget-label.text : "";
                     label: widget-label.text; icon: @image-url("icons/eye.svg"); small: true; pill: true;
-                    flush: root.compact-controls; active: root.meter.widget;
-                    clicked => { Actions.meter("widget", root.meter.key, !root.meter.widget ? 1 : 0, 0); }
+                    flush: root.compact-controls; active: root.in-widget;
+                    clicked => { Actions.graph("", root.meter.key, root.one-widget || !root.in-widget); }
                 }
                 basis-button := UiButton {
                     enabled: !root.folded && root.k >= 0.95;
@@ -1213,7 +1228,9 @@ component MeterCard inherits Rectangle {
                 }
             }
             widget-label := Text {
-                text: root.windows ? @tr("위젯") : @tr("메뉴 막대"); font-size: Theme.size-small; font-weight: 500;
+                text: root.one-widget ? (!root.meter.bar ? @tr("화면만") : root.windows ? @tr("작업 표시줄만") : @tr("메뉴 막대만"))
+                    : root.windows ? @tr("위젯") : @tr("메뉴 막대");
+                font-size: Theme.size-small; font-weight: 500;
                 visible: false; accessible-role: none;
             }
             basis-label := Text {
@@ -1783,6 +1800,83 @@ export component AccountInk inherits HorizontalLayout {
         model: [@tr("전체와 같게"), @tr("기본"), @tr("자동"), @tr("직접 입력")]; current: root.mode;
         selected(i) => { if i != root.mode { Actions.account("accountInk", root.entry.id, i == 0 ? "default" : i == 1 ? "plain" : i == 2 ? "brand" : root.first-color); } }
     } }
+}
+
+// 표의 체크 칸: 0 제외, 1 일부, 2 표시. 칸 전체를 누를 수 있음
+component CheckCell inherits ClickTarget {
+    in property <int> value;
+    // 이 위젯이 꺼져 있어 흐리게
+    in property <bool> faded;
+    accessible-role: checkbox; accessible-checkable: true; accessible-checked: root.value == 2;
+    width: 84px; opacity: root.faded ? 0.45 : 1;
+    Rectangle {
+        width: 18px; height: 18px; border-radius: 5px;
+        border-width: root.value > 0 && !root.focused ? 0px : 1px;
+        border-color: root.focused ? Theme.ink : root.hovered && root.enabled ? Theme.accent : Theme.faint;
+        background: root.value == 0 ? transparent : root.enabled ? Theme.accent : Theme.faint;
+        animate background { duration: 120ms; }
+        if root.value > 0: Image { width: 14px; height: 14px; colorize: #fff;
+            source: root.value == 1 ? @image-url("icons/minus.svg") : @image-url("icons/check.svg"); }
+    }
+}
+
+// 계정 하나의 위젯별 표시: [펼치기] [로고] 이름 [작업 표시줄] [화면]. 펼치면 그래프마다 같은 칸.
+// 체크는 기본으로 모두 켜져 있고, 뺀 것만 저장됨
+export component GraphPicks inherits VerticalLayout {
+    in property <Account> entry;
+    in property <string> bar-name;
+    // 위젯이 모두 꺼져 표 전체가 이미 흐림
+    in property <bool> dim;
+    in-out property <bool> open;
+    private property <bool> several: root.entry.show-widget && root.entry.meters.length > 1;
+    private property <float> k: root.open && root.several ? 1 : 0;
+    animate k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    private property <string> dbg: Debug.open;
+    changed dbg => { if root.dbg == "graphs:" + root.entry.id { root.open = true; } }
+    HorizontalLayout { height: 40px;
+        head := ClickTarget {
+            horizontal-stretch: 1; min-width: 0px; enabled: root.several;
+            clicked => { root.open = !root.open; }
+            label: root.open ? @tr("{} 그래프 접기", root.entry.title) : @tr("{} 그래프 펼치기", root.entry.title);
+            HorizontalLayout {
+                Rectangle { width: 24px;
+                    if root.several: Image { x: 0; width: 16px; height: 16px;
+                        colorize: head.focused ? Theme.accent : head.hovered ? Theme.ink : Theme.faint;
+                        source: root.open ? @image-url("icons/fold.svg") : @image-url("icons/fold-right.svg"); } }
+                CenterItem { Image {
+                    width: 20px; height: 20px; opacity: root.entry.show-widget ? 1 : 0.45;
+                    source: root.entry.provider == "claude" ? @image-url("icons/claude.svg")
+                        : root.entry.provider == "antigravity" ? @image-url("icons/antigravity.svg") : @image-url("icons/codex.svg");
+                    colorize: root.entry.provider == "claude" ? #d97757 : root.entry.provider == "antigravity" ? #4285f4 : Theme.ink;
+                } }
+                VerticalLayout { alignment: center; horizontal-stretch: 1; min-width: 0px; spacing: 1px; padding-left: Theme.gap-m;
+                    Caption { text: root.entry.title; color: root.entry.show-widget ? Theme.ink : Theme.faint; font-size: Theme.size-body; min-width: 0px; wrap: no-wrap; overflow: elide; }
+                    Hint { text: root.entry.graph-note; min-width: 0px; wrap: no-wrap; overflow: elide; }
+                }
+            }
+        }
+        if root.entry.show-widget: CheckCell { value: root.entry.bar; label: @tr("{} {} 표시", root.entry.title, root.bar-name);
+            enabled: Widgets.bar; faded: !self.enabled && !root.dim;
+            clicked => { Actions.graph("bar", root.entry.id + ":", self.value != 2); } }
+        if root.entry.show-widget: CheckCell { value: root.entry.screen; label: @tr("{} 화면 위젯 표시", root.entry.title);
+            enabled: Widgets.screen; faded: !self.enabled && !root.dim;
+            clicked => { Actions.graph("screen", root.entry.id + ":", self.value != 2); } }
+        // 사용량 페이지에서 계정 표시를 끈 상태
+        if !root.entry.show-widget: HorizontalLayout { width: 168px; alignment: center;
+            CenterItem { UiButton { text: @tr("다시 표시"); label: @tr("{} 다시 표시", root.entry.title); small: true; enabled: !root.dim;
+                clicked => { Actions.account("show", root.entry.id, "true"); } } } }
+    }
+    if root.k > 0: Fold { k: root.k; gap: 4px;
+        for m in root.entry.meters: HorizontalLayout { height: 32px; padding-left: 44px + Theme.gap-m;
+            Caption { text: m.label; color: Theme.sub; horizontal-stretch: 1; min-width: 0px; wrap: no-wrap; overflow: elide; }
+            CheckCell { value: m.bar ? 2 : 0; label: @tr("{} {} 표시", m.label, root.bar-name);
+                enabled: Widgets.bar; faded: !self.enabled && !root.dim;
+                clicked => { Actions.graph("bar", m.key, !m.bar); } }
+            CheckCell { value: m.screen ? 2 : 0; label: @tr("{} 화면 위젯 표시", m.label);
+                enabled: Widgets.screen; faded: !self.enabled && !root.dim;
+                clicked => { Actions.graph("screen", m.key, !m.screen); } }
+        }
+    }
 }
 
 // 계정 추가 단추와 공급자 고르기 메뉴

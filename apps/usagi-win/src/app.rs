@@ -23,6 +23,7 @@ use usagi_core::engine::{Engine, Snapshot};
 use usagi_core::texts::{self, ValueMode};
 use usagi_core::ui::TextInk;
 use usagi_core::update::Release;
+use usagi_core::widget_graphs::{account_shown, graph_shown, Shown, Target};
 use usagi_core::{rabbit, time};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -127,11 +128,6 @@ impl App {
     /// 그래프별 기준 (따로 정하지 않았으면 전체 기준)
     fn meter_left(&self, key: &str) -> bool {
         usagi_core::ui::meter_left(self.ctl.state(), key)
-    }
-
-    /// 이 그래프를 위젯에 표시할지 (기본 켜짐, 그래프마다 끌 수 있음)
-    fn meter_in_widget(&self, key: &str) -> bool {
-        usagi_core::ui::meter_in_widget(self.ctl.state(), key)
     }
 
     fn widget_on(&self) -> bool {
@@ -254,8 +250,8 @@ impl App {
 
     // -------------------------------------------------------------- 그리기
 
-    /// 위젯에 보일 내용: 계정마다 켜 둔 그래프의 라벨·값·비율
-    fn widget_sections(&self, now: f64) -> Vec<Section> {
+    /// 위젯에 보일 내용: 계정마다 이 위젯에 넣은 그래프의 라벨·값·비율
+    fn widget_sections(&self, target: Target, now: f64) -> Vec<Section> {
         self
             .ctl
             .snap
@@ -263,6 +259,8 @@ impl App {
             .map(|s| {
                 s.visible()
                     .filter(|p| !p.meters.is_empty() || s.logged_out(&p.account_id) || p.trouble.is_some())
+                    // 이 위젯에서 그래프를 모두 뺀 계정은 로그인 필요·연결 오류도 표시하지 않음
+                    .filter(|p| account_shown(self.ctl.state(), target, &p.account_id, p.meters.iter().map(|m| m.label.as_str())) != Shown::None)
                     .map(|p| {
                         // 글자 색. Codex 대표 색은 흑백 로고라 작업 표시줄 밝기에 맞춘 색 (기본과 같음)
                         let ink = match usagi_core::ui::text_ink(self.ctl.state(), &p.account_id) {
@@ -274,17 +272,14 @@ impl App {
                         if s.logged_out(&p.account_id) {
                             return Section { id: p.id, key: p.account_id.clone(), rows: Vec::new(), note: Some(texts::login_needed().into()), ink };
                         }
-                        // 마지막 확인 실패: 예전 값 대신 "연결 오류" 등. 위젯 그래프를 모두 끈 계정은 그대로 빠짐
+                        // 마지막 확인 실패: 예전 값 대신 "연결 오류" 등
                         if let Some(trouble) = p.trouble {
-                            let shown = p.meters.is_empty()
-                                || p.meters.iter().any(|m| self.meter_in_widget(&usagi_core::engine::alert_key(&p.account_id, &m.label)));
-                            let note = shown.then(|| trouble.text().to_string());
-                            return Section { id: p.id, key: p.account_id.clone(), rows: Vec::new(), note, ink };
+                            return Section { id: p.id, key: p.account_id.clone(), rows: Vec::new(), note: Some(trouble.text().into()), ink };
                         }
                         let rows: Vec<Row> = p
                             .meters
                             .iter()
-                            .filter(|m| self.meter_in_widget(&usagi_core::engine::alert_key(&p.account_id, &m.label)))
+                            .filter(|m| graph_shown(self.ctl.state(), target, &usagi_core::engine::alert_key(&p.account_id, &m.label)))
                             .map(|m| {
                                 let left = self.meter_left(&usagi_core::engine::alert_key(&p.account_id, &m.label));
                                 let show = self.show();
@@ -304,7 +299,6 @@ impl App {
                             .collect();
                         Section { id: p.id, key: p.account_id.clone(), rows, note: None, ink }
                     })
-                    .filter(|s| !s.rows.is_empty() || s.note.is_some()) // 그래프를 모두 끈 계정은 위젯에서 빠짐
                     .collect()
             })
             .unwrap_or_default()
@@ -327,7 +321,7 @@ impl App {
             self.preview_sent.set(0);
             return None;
         }
-        let sections = self.widget_sections(time::now());
+        let sections = self.widget_sections(Target::Bar, time::now());
         if sections.is_empty() {
             self.preview_sent.set(0);
             return None;
@@ -356,17 +350,21 @@ impl App {
             self.schedule_retry();
         }
         // 위젯: 값이 차오르는 중이거나 내용이 바뀌었을 때만 매 틱 다시 계산, 평소엔 1초에 한 번 (남은 시간 글자)
-        let enabled = self.screen.is_some() || self.widgets.iter().any(|w| w.enabled);
+        let bar_on = self.widgets.iter().any(|w| w.enabled);
+        let enabled = self.screen.is_some() || bar_on;
         let animating = self.widgets.iter().any(|w| w.enabled && w.animating());
         if enabled && (self.widget_dirty || animating || now - self.last_widget >= 1.0) {
             self.widget_dirty = false;
             self.last_widget = now;
-            let sections = self.widget_sections(now);
-            let content = Content { sections, rabbit: None, ink, show: self.show() };
-            for w in self.widgets.iter_mut().filter(|w| w.enabled) {
-                w.update(content.clone());
+            let content = |target| Content { sections: self.widget_sections(target, now), rabbit: None, ink, show: self.show() };
+            let bar = bar_on.then(|| content(Target::Bar));
+            let card = self.screen.is_some().then(|| content(Target::Screen));
+            if let Some(content) = bar {
+                for w in self.widgets.iter_mut().filter(|w| w.enabled) {
+                    w.update(content.clone());
+                }
             }
-            if let Some(w) = &mut self.screen {
+            if let (Some(w), Some(content)) = (&mut self.screen, card) {
                 w.update(&content, self.ctl.state(), self.ctl.screen_widget_opacity(), win::taskbar_is_light());
             }
             self.push_squeeze();

@@ -1,8 +1,8 @@
 import { FocusOut, Theme, CenterItem, NavItem, UiButton, Segments, Toggle } from "style.slint";
 import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import { RuleEditor } from "rule-editor.slint";
-import { Account, AccountCard, AccountInk, ColorInput, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, WidgetPreview, WidgetTile, Dropdown, Motion, Reorder, ReorderSlot, IntervalInput, SliderInput, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
-export { Account, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Motion } from "components.slint";
+import { Account, AccountCard, AccountInk, GraphPicks, Widgets, ColorInput, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, WidgetPreview, WidgetTile, Dropdown, Motion, Reorder, ReorderSlot, IntervalInput, SliderInput, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
+export { Account, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Motion, Widgets } from "components.slint";
 
 export struct Preferences {
     // 다른 창 위에 떠 있는 화면 위젯
@@ -219,7 +219,7 @@ export component SettingsView inherits Window {
                             text: root.small ? "" : @tr("초기화"); icon: @image-url("icons/reset.svg"); danger: true; label: @tr("{} 설정 초기화", root.pages[root.page]);
                             clicked => {
                                 Actions.ask("resetPage", root.page == 1 ? "widget" : root.page == 2 ? "alerts" : "general", @tr("{} 설정 초기화", root.pages[root.page]),
-                                    root.page == 1 ? (root.windows ? @tr("작업 표시줄 위젯, 화면 위젯, 모양, 글자 색을 기본값으로 되돌림") : @tr("메뉴 막대, 화면 위젯, 모양, 글자 색을 기본값으로 되돌림")) : root.page == 2 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지")));
+                                    root.page == 1 ? (root.windows ? @tr("작업 표시줄 위젯, 화면 위젯, 표시할 그래프, 모양, 글자 색을 기본값으로 되돌림") : @tr("메뉴 막대, 화면 위젯, 표시할 그래프, 모양, 글자 색을 기본값으로 되돌림")) : root.page == 2 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지")));
                             }
                         } }
                     }
@@ -349,6 +349,19 @@ export component SettingsView inherits Window {
                                     light: root.preview-light; has: root.has-preview; windows: root.windows; dim: !root.widget-live;
                                     opacity: self.dim ? 0.5 : 1;
                                 }
+                            }
+                        }
+                        // 기본은 모든 위젯에 표시. 뺄 것만 체크 해제
+                        if root.page == 1 && root.accounts.length > 0: Group {
+                            title: @tr("표시할 그래프"); dim: !root.look-live;
+                            HorizontalLayout {
+                                Hint { text: @tr("새 계정과 그래프는 모든 위젯에 자동 표시"); horizontal-stretch: 1; min-width: 0px; }
+                                Hint { text: root.windows ? @tr("작업 표시줄") : @tr("메뉴 막대"); width: 84px; horizontal-alignment: center; opacity: root.widget-live || !root.look-live ? 1 : 0.45; }
+                                Hint { text: @tr("화면 위젯"); width: 84px; horizontal-alignment: center; opacity: root.prefs.screen-widget || !root.look-live ? 1 : 0.45; }
+                            }
+                            for a in root.accounts: VerticalLayout { spacing: 12px;
+                                Rule {}
+                                GraphPicks { entry: a; bar-name: root.windows ? @tr("작업 표시줄") : @tr("메뉴 막대"); dim: !root.look-live; }
                             }
                         }
                         if root.page == 1: Group {

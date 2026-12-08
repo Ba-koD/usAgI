@@ -21,6 +21,7 @@ use usagi_core::config;
 use usagi_core::controller::{Controller, Effect, HostInfo, Platform};
 use usagi_core::engine::{alert_key, Engine, Meter, ProviderView, Snapshot};
 use usagi_core::update::Release;
+use usagi_core::widget_graphs::{account_shown, graph_shown, Shown, Target};
 use usagi_core::{b64, texts, time, ui};
 
 pub enum UserEvent {
@@ -353,14 +354,19 @@ impl App {
     }
 
     /// 메뉴 막대 칸: [로고] 5h ▬▬ 53%  7d ▬▬ 64%  │  [로고] 7d ▬▬ 92% (사용량을 받기 전엔 빈 목록).
-    /// `long`이면 화면 위젯용으로 라벨과 시간을 전체 이름으로
-    fn title_parts(&self, long: bool, now: f64) -> Vec<crate::title::Part> {
+    /// 화면 위젯은 라벨과 시간을 전체 이름으로
+    fn title_parts(&self, target: Target, now: f64) -> Vec<crate::title::Part> {
+        let long = target == Target::Screen;
         let Some(snap) = &self.ctl.snap else { return Vec::new() };
         let state = self.ctl.state();
         let bars = state.pref_bool("bars", true);
         let mut parts = Vec::new();
         for acc in accounts::load(state).iter().filter(|a| a.show) {
             let Some(v) = view(snap, acc) else { continue };
+            // 이 위젯에서 그래프를 모두 뺀 계정은 로그인 필요·연결 오류도 표시하지 않음
+            if account_shown(state, target, &acc.id, v.meters.iter().map(|m| m.label.as_str())) == Shown::None {
+                continue;
+            }
             // Codex 대표 색은 흑백 로고라 메뉴 막대 밝기에 맞춘 색 (기본과 같음)
             let ink = match ui::text_ink(state, &acc.id) {
                 ui::TextInk::Plain => None,
@@ -372,17 +378,15 @@ impl App {
                 parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(texts::login_needed().into()), ink });
                 continue;
             }
-            // 마지막 확인 실패: 예전 값 대신 "연결 오류" 등. 메뉴 막대 그래프를 모두 끈 계정은 그대로 빠짐
+            // 마지막 확인 실패: 예전 값 대신 "연결 오류" 등
             if let Some(trouble) = v.trouble {
-                if v.meters.is_empty() || v.meters.iter().any(|m| ui::meter_in_widget(state, &alert_key(&acc.id, &m.label))) {
-                    parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(trouble.text().into()), ink });
-                }
+                parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(trouble.text().into()), ink });
                 continue;
             }
             let items: Vec<crate::title::Item> = v
                 .meters
                 .iter()
-                .filter(|m| ui::meter_in_widget(state, &alert_key(&acc.id, &m.label)))
+                .filter(|m| graph_shown(state, target, &alert_key(&acc.id, &m.label)))
                 .map(|m| {
                     let left = ui::meter_left(state, &alert_key(&acc.id, &m.label));
                     // 남은 양 기준이면 줄어드는 막대 (색은 사용량 기준 그대로, Windows 위젯과 같음)
@@ -409,7 +413,7 @@ impl App {
             return;
         }
         self.refresh_screen_widget();
-        let parts = self.title_parts(false, time::now());
+        let parts = self.title_parts(Target::Bar, time::now());
         let rows = self.rows();
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         let sig = parts.iter().map(crate::title::Part::sig).collect::<Vec<_>>().join("|")
@@ -464,7 +468,7 @@ impl App {
                 let _ = proxy.send_event(UserEvent::ScreenWidget(action));
             });
         }
-        let parts = self.title_parts(true, time::now());
+        let parts = self.title_parts(Target::Screen, time::now());
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         if let Some(w) = &mut self.screen {
             w.update(&parts, self.ctl.state(), self.ctl.screen_widget_opacity(), dark);
@@ -534,7 +538,7 @@ impl App {
             self.preview_sent.set(0);
             return None;
         }
-        let parts = self.title_parts(false, time::now());
+        let parts = self.title_parts(Target::Bar, time::now());
         let rows = self.rows();
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         let mut h = DefaultHasher::new();

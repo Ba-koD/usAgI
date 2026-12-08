@@ -116,11 +116,18 @@ fn wire_actions(view: &SettingsView) {
     actions.on_expiry(|id, kind, on, days| {
         send(json!({"cmd":"expiry","id":id.as_str(),"kind":kind.as_str(),"on":on,"days":days}));
     });
+    // 위젯에 넣고 빼기. 그 계정의 모든 그래프를 같이 보내 모두 같아지면 계정 전체로 저장되게 함
+    let weak = view.as_weak();
+    actions.on_graph(move |target, key, on| {
+        let Some(view) = weak.upgrade() else { return };
+        let graphs = view.get_accounts().iter().map(|a| a.meters.iter().map(|m| m.key.to_string()).collect::<Vec<_>>())
+            .find(|keys| keys.iter().any(|k| key == k.as_str())).unwrap_or_default();
+        send(json!({"cmd":"meterWidget","key":key.as_str(),"target":target.as_str(),"value":on,"graphs":graphs}));
+    });
     actions.on_meter(|op, key, old, new| {
         let key = key.as_str();
         let message = match op.as_str() {
             "basis" => json!({"cmd":"meterBasis","key":key,"value":match old {1=>"used",2=>"left",_=>"default"}}),
-            "widget" => json!({"cmd":"meterWidget","key":key,"value":old!=0}),
             "enabled" => json!({"cmd":"alert","key":key,"on":old!=0}),
             _ => json!({"cmd":"threshold","key":key,"op":op.as_str(),"old":old,"new":new}),
         };

@@ -1426,7 +1426,7 @@ impl Controller {
     pub fn reset_scope(&mut self, scope: &str) -> Vec<Effect> {
         let previous = self.notices.state.clone();
         let keys: &[&str] = match scope {
-            "widget" => &["widget", "side", "monitor", "mode", "valueOrder", "barPx", "bars", "menubarRows", "menubarInk", "ink_accounts", "screenWidget", "screenWidgetSize", "screenWidgetOpacity", "screenWidgetAt"],
+            "widget" => &["widget", "side", "monitor", "mode", "valueOrder", "barPx", "bars", "menubarRows", "menubarInk", "ink_accounts", "widget_meters", "screen_meters", "screenWidget", "screenWidgetSize", "screenWidgetOpacity", "screenWidgetAt"],
             // 예전 한도·로그인·리필권 알림 설정도 함께 (만료 알림 기본값이 그 값을 따르지 않게)
             "alerts" => &["notify", "usageNotify", "expiryNotify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
             "general" => &["theme", "locale", "logo", "refresh_minutes", "poll"],
@@ -1991,12 +1991,16 @@ mod tests {
         ipc(&mut c, json!({"cmd": "pref", "key": "theme", "value": "dark"}));
         ipc(&mut c, json!({"cmd": "pref", "key": "usageNotify", "value": false}));
         ipc(&mut c, json!({"cmd": "expiry", "id": "codex-1", "kind": "login", "on": false, "days": 7}));
+        ipc(&mut c, json!({"cmd": "meterWidget", "key": "claude-1:", "target": "screen", "value": false}));
+        let shown = |c: &Controller| c.settings_state(&HostInfo::default())["accounts"][0]["screen"].clone();
+        assert_eq!(shown(&c), 0);
         c.notices.state.0.insert("alerts".into(), json!({"claude-1:5시간": {"on": true, "at": [80]}}));
-        // 위젯: 표시 값·막대 길이만
+        // 위젯: 표시 값·막대 길이·표시할 그래프만
         let fx = ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "widget"}));
         assert!(fx.contains(&Effect::PlatformPref("widget".into())) && fx.contains(&Effect::Push));
         assert!(!c.time_mode());
         assert_eq!(c.state().pref_f64("barPx"), None);
+        assert_eq!(shown(&c), 2, "모든 위젯에 다시 표시");
         assert_eq!(c.state().pref_str("theme", "system"), "dark", "일반 설정은 그대로");
         assert!(c.state().0.get("alerts").is_some(), "알림 기준은 그대로");
         // 알림: 알림 켜기·끄기와 그래프별 기준

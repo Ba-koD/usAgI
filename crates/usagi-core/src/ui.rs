@@ -5,6 +5,7 @@ use crate::accounts::{self, Account};
 use crate::config::State;
 use crate::engine::{alert_key, alert_set, lead_in_range, pct_in_range, reset_lead_max, AlertSet, Snapshot};
 use crate::login::LoginSession;
+use crate::widget_graphs::{account_shown, graph_shown, Target};
 use crate::{codex, texts};
 use serde_json::{json, Value};
 
@@ -18,17 +19,6 @@ pub fn meter_left(state: &State, key: &str) -> bool {
         .and_then(|v| v.as_str())
         .map(|v| v == "left")
         .unwrap_or_else(|| state.pref_str("basis", "used") == "left")
-}
-
-/// 그래프를 위젯(메뉴 막대)에 보일지 (기본 켜짐)
-pub fn meter_in_widget(state: &State, key: &str) -> bool {
-    state
-        .0
-        .get("prefs")
-        .and_then(|p| p.get("widget_meters"))
-        .and_then(|m| m.get(key))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true)
 }
 
 /// 위젯·메뉴 막대 글자 색
@@ -174,7 +164,9 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
                                 "before": alert.before,
                                 "beforeOff": alert.before_off,
                                 "left": meter_left(state, &key),
-                                "widget": meter_in_widget(state, &key),
+                                // 작업 표시줄 위젯(메뉴 막대)과 화면 위젯에 표시하는지
+                                "bar": graph_shown(state, Target::Bar, &key),
+                                "screen": graph_shown(state, Target::Screen, &key),
                                 "hasOwnBasis": state.0.get("prefs").and_then(|p| p.get("basis_meters")).and_then(|m| m.get(&key)).is_some(),
                                 "label": texts::meter_label(&m.label),
                                 "ratio": m.ratio,
@@ -191,8 +183,12 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
                         .collect()
                 })
                 .unwrap_or_default();
+            // 위젯별로 표시하는 그래프: 0 없음, 1 일부, 2 전부
+            let [bar, screen] = Target::BOTH
+                .map(|t| account_shown(state, t, &a.id, view.into_iter().flat_map(|v| &v.meters).map(|m| m.label.as_str())) as u8);
             json!({
                 "id": a.id, "provider": a.provider, "dir": a.dir, "label": a.label, "show": a.show,
+                "bar": bar, "screen": screen,
                 // 위젯·메뉴 막대 글자 색 ("default"면 전체 설정을 따름)
                 "ink": own_ink(state, &a.id).unwrap_or("default"),
                 "email": email, "plan": view.and_then(|v| v.plan.as_deref())
@@ -441,14 +437,11 @@ pub fn apply_meter_ipc(state: &mut State, cmd: &str, msg: &Value) -> bool {
                 }
             }
         }
-        "meterBasis" | "meterWidget" => {
-            let (field, value) = if cmd == "meterBasis" {
-                ("basis_meters", msg.get("value").and_then(|v| v.as_str()).map(|s| json!(s)))
-            } else {
-                ("widget_meters", msg.get("value").and_then(|v| v.as_bool()).map(|b| json!(b)))
-            };
+        "meterWidget" => crate::widget_graphs::apply(state, msg),
+        "meterBasis" => {
+            let value = msg.get("value").and_then(|v| v.as_str()).map(|s| json!(s));
             let prefs = state.0.entry("prefs").or_insert_with(|| json!({}));
-            if let Some(m) = prefs.as_object_mut().map(|p| p.entry(field).or_insert_with(|| json!({}))).and_then(|m| m.as_object_mut()) {
+            if let Some(m) = prefs.as_object_mut().map(|p| p.entry("basis_meters").or_insert_with(|| json!({}))).and_then(|m| m.as_object_mut()) {
                 match value {
                     // "default" = 전체 설정을 따라감
                     Some(v) if v != json!("default") => {
@@ -514,6 +507,7 @@ pub fn forget_account_settings(state: &mut State, a: &Account) {
         state.0.remove(&format!("{kind}:{}", a.id));
     }
     crate::expiry::forget(state, &a.id);
+    crate::widget_graphs::forget(state, &a.id);
     state.0.retain(|k, _| !["soon:", "tired:"].iter().any(|p| k.strip_prefix(p).is_some_and(|rest| rest.starts_with(&prefix))));
     if let Some(rules) = state.0.get_mut("refill_rules").and_then(Value::as_object_mut) {
         rules.remove(&a.id);
@@ -522,10 +516,8 @@ pub fn forget_account_settings(state: &mut State, a: &Account) {
         map.retain(|k, _| !k.starts_with(&prefix));
     }
     if let Some(prefs) = state.0.get_mut("prefs").and_then(|p| p.as_object_mut()) {
-        for field in ["basis_meters", "widget_meters"] {
-            if let Some(map) = prefs.get_mut(field).and_then(|v| v.as_object_mut()) {
-                map.retain(|k, _| !k.starts_with(&prefix));
-            }
+        if let Some(map) = prefs.get_mut("basis_meters").and_then(|v| v.as_object_mut()) {
+            map.retain(|k, _| !k.starts_with(&prefix));
         }
         if let Some(map) = prefs.get_mut("ink_accounts").and_then(|v| v.as_object_mut()) {
             map.remove(&a.id);

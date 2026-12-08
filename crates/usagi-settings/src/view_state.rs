@@ -1,6 +1,6 @@
-use super::{Account, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Meter, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, UpdateInfo};
+use super::{Account, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Meter, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, UpdateInfo, Widgets};
 use serde_json::Value;
-use slint::{Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use usagi_core::tr;
 use usagi_core::alert_rules::{Comparison, Logic, Metric, Rule};
 
@@ -124,7 +124,8 @@ fn meter(v: &Value, previous: Option<Meter>) -> Meter {
         left,
         detail: detail.into(),
         reset: reset.into(),
-        widget: flag(v, "widget"),
+        bar: flag(v, "bar"),
+        screen: flag(v, "screen"),
         own_basis: flag(v, "hasOwnBasis"),
         alert_on: flag(v, "alertOn"),
         reset_lead_max: reset_lead_max as i32,
@@ -268,6 +269,7 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
     let expiry: Vec<ExpiryItem> = list(&v["expiry"]).iter().filter_map(expiry_item).collect();
     let old_expiry = previous.as_ref().map(|a| a.expiry.clone()).unwrap_or_default();
     let old_meters = previous.map(|a| a.meters).unwrap_or_default();
+    let [bar, screen] = ["bar", "screen"].map(|k| v[k].as_i64().map_or(2, |n| n.clamp(0, 2) as i32));
     let meters = list(&v["meters"])
         .iter()
         .enumerate()
@@ -311,11 +313,33 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
         trouble_detail: text(probe, "error").into(),
         collapsed: flag(v, "collapsed"),
         show_widget: flag(v, "show"),
+        bar,
+        screen,
+        graph_note: graph_note(v, bar, screen).into(),
         ink: text(v, "ink").into(),
         ink_color: ink_color(text(v, "ink")),
         meters: rows(old_meters, meters),
         route_head: text(route, "head").into(),
         routes: rows(old_routes, route_lines),
+    }
+}
+
+/// 위젯별 표시 표에서 계정 이름 아래 글자: 그래프 수와 뺀 정도 (하나뿐이면 그래프 이름)
+fn graph_note(v: &Value, bar: i32, screen: i32) -> String {
+    let meters = list(&v["meters"]);
+    match (flag(v, "show"), meters) {
+        (false, _) => tr!("모든 위젯에서 숨김", "Hidden from all widgets").into(),
+        (_, []) => tr!("그래프 없음", "No graphs yet").into(),
+        (_, [one]) => text(one, "label").into(),
+        (_, all) => {
+            let n = all.len();
+            let left_out = match bar + screen {
+                0 => tr!(" · 모두 제외", " · all left out"),
+                4 => "",
+                _ => tr!(" · 일부 제외", " · some left out"),
+            };
+            tr!(format!("그래프 {n}개{left_out}"), format!("{n} graphs{left_out}"))
+        }
     }
 }
 
@@ -429,6 +453,10 @@ pub fn apply(view: &SettingsView, state: &Value) {
         .unwrap_or(0) as i32;
     view.set_monitor_ids(rows(view.get_monitor_ids(), monitor_ids));
     view.set_monitors(rows(view.get_monitors(), monitor_names));
+    // macOS 메뉴 막대는 끄는 설정이 없음
+    let widgets = view.global::<Widgets>();
+    widgets.set_bar(text(state, "platform") != "windows" || flag(prefs, "widget"));
+    widgets.set_screen(flag(prefs, "screenWidget"));
     view.set_prefs(Preferences {
         widget: flag(prefs, "widget"),
         screen_widget: flag(prefs, "screenWidget"),
