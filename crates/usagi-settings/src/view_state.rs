@@ -520,7 +520,7 @@ pub fn apply(view: &SettingsView, state: &Value) {
             ..widget_look(&prefs["bar"])
         },
         screen_look: Look {
-            rows: prefs["screenWidgetRows"].as_i64().unwrap_or(6) as i32,
+            rows: prefs["screenWidgetRows"].as_i64().unwrap_or(4) as i32,
             bar_px: px(&prefs["screenWidgetBarPx"], CARD_BAR),
             ..widget_look(&prefs["screen"])
         },

@@ -163,12 +163,12 @@ pub(crate) fn turn(state: &mut State, target: Target, ids: &[String]) -> bool {
 /// 고를 수 있는 가장 많은 줄 수
 pub const MAX_LINES: usize = 6;
 
-/// 그래프를 위아래로 쌓는 줄 수 (1~6). 기본은 작업 표시줄 위젯·메뉴 막대 2줄, 화면 위젯 6줄. 0.7.0까지는 "one" | "two"로 저장
+/// 그래프를 위아래로 쌓는 줄 수 (1~6). 기본은 작업 표시줄 위젯·메뉴 막대 2줄, 화면 위젯 4줄. 0.7.0까지는 "one" | "two"로 저장
 pub fn lines(state: &State, target: Target) -> usize {
     let key = target.keys().rows;
     match state.pref_f64(key) {
         Some(n) => (n as usize).clamp(1, MAX_LINES),
-        None if target == Target::Screen => MAX_LINES,
+        None if target == Target::Screen => 4,
         None if state.pref_str(key, "two") == "one" => 1,
         None => 2,
     }

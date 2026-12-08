@@ -2141,13 +2141,13 @@ mod tests {
             ipc(&mut c, json!({"cmd": "pref", "key": "menubarRows", "value": wrong}));
             assert_eq!(crate::widget_graphs::lines(c.state(), Target::Bar), 5, "잘못된 값은 무시");
         }
-        // 화면 위젯은 따로, 기본은 한 열
-        assert_eq!(c.settings_state(&host)["prefs"]["screenWidgetRows"], 6);
+        // 화면 위젯은 따로
+        assert_eq!(c.settings_state(&host)["prefs"]["screenWidgetRows"], 4);
         ipc(&mut c, json!({"cmd": "pref", "key": "screenWidgetRows", "value": 3}));
         let rows = |c: &Controller| [Target::Bar, Target::Screen].map(|t| crate::widget_look::account(c.state(), t, "claude-1").lines);
         assert_eq!(rows(&c), [5, 3]);
         ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "screen"}));
-        assert_eq!(rows(&c), [5, 6]);
+        assert_eq!(rows(&c), [5, 4]);
         // 메뉴 막대 페이지 초기화로 되돌아옴
         ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "bar"}));
         assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], 2);
