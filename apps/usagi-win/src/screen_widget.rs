@@ -8,9 +8,9 @@
 //!   ╰────────────────────────────╯
 //!
 //! - 작업 표시줄 위젯과 같은 사용량. 그래프·표시 값·글자 색·막대는 따로 정함 (usagi-core widget_graphs)
-//! - 끌어서 이동, 더블클릭: 설정 창, 우클릭: 메뉴. 포커스는 가져가지 않음
+//! - 끌어서 이동, 톱니바퀴나 더블클릭: 설정 창, 우클릭: 표시 값 전환 (작업 표시줄 위젯과 같음). 포커스는 가져가지 않음
 //! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정. 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
-//! - 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위)
+//! - 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위). 설정 창을 쓰는 동안만 설정 창 바로 뒤로
 
 use crate::widget::{self, Content, Show, BAR_COLORS, SECOND_ALPHA, SECOND_GAP, SECOND_PX, VALUE_PX};
 use crate::win::{self, Align, FontSpec, Image, TextRenderer};
@@ -24,24 +24,26 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 // 논리 크기 (96 DPI, 보통 크기 기준 px)
-const PAD_X: f32 = 12.0;
-const PAD_Y: f32 = 9.0;
-const ROW_H: f32 = 21.0;
-const LOGO: f32 = 18.0;
-const LOGO_GAP: f32 = 10.0;
-const LABEL_GAP: f32 = 10.0;
-const BAR_W: f32 = 84.0;
+const PAD_X: f32 = 10.0;
+const PAD_Y: f32 = 7.0;
+const ROW_H: f32 = 18.0;
+const LOGO: f32 = 16.0;
+const LOGO_GAP: f32 = 8.0;
+const LABEL_GAP: f32 = 8.0;
+const BAR_W: f32 = 60.0;
 const BAR_H: f32 = 5.0;
-const VALUE_GAP: f32 = 12.0;
+const VALUE_GAP: f32 = 8.0;
 /// 계정 사이 (가운데에 구분선)
-const SECTION_GAP: f32 = 13.0;
-const RADIUS: f32 = 10.0;
+const SECTION_GAP: f32 = 9.0;
+const RADIUS: f32 = 9.0;
 /// 하나씩 볼 때 아래쪽 계정 아이콘 줄 (위 여백 포함)
-const ICONS_H: f32 = 24.0;
+const ICONS_H: f32 = 22.0;
 const ICON: f32 = 14.0;
 const ICON_GAP: f32 = 14.0;
 /// 지금 계정 바탕이 아이콘보다 넓은 만큼 (가로, 세로)
 const ICON_PAD: (f32, f32) = (6.0, 3.0);
+/// 설정 단추(톱니바퀴)를 누를 수 있는 자리가 그림보다 넓은 만큼
+const GEAR_PAD: f32 = 5.0;
 const NAME_GAP: f32 = 5.0;
 const NAME_PX: f32 = 11.0;
 const LABEL: FontSpec = FontSpec { px: 12, weight: 700, face: "Malgun Gothic" };
@@ -51,12 +53,14 @@ struct Drag {
     cursor: POINT,
     window: POINT,
     moved: bool,
+    gear: bool,
 }
 
 /// 마우스를 놓았을 때 한 일
 pub enum Release {
     Moved(Spot),
     Click,
+    Settings,
 }
 
 pub struct ScreenWidget {
@@ -66,13 +70,17 @@ pub struct ScreenWidget {
     drawn: Option<u64>,
     at: (i32, i32),
     size: (i32, i32),
+    /// 설정 단추를 누를 수 있는 자리 (창 안 좌표)
+    gear: RECT,
     shown: bool,
     drag: Option<Drag>,
+    /// 바로 뒤에 놓일 설정 창. 없으면(null) 항상 위
+    under: HWND,
 }
 
 impl ScreenWidget {
     pub fn new(hwnd: HWND) -> Self {
-        Self { hwnd, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), shown: false, drag: None }
+        Self { hwnd, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), gear: unsafe { std::mem::zeroed() }, shown: false, drag: None, under: std::ptr::null_mut() }
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 바뀐 것이 없으면 아무것도 하지 않음.
@@ -103,10 +111,33 @@ impl ScreenWidget {
         let img = draw(&mut self.text, content, layout, light);
         win::blit_layered(self.hwnd, Some(at), &img, opacity);
         (self.drawn, self.at, self.size) = (Some(key), at, (layout.w, layout.h));
+        let ((x, y), icon, pad) = (layout.gear, layout.px(ICON), layout.px(GEAR_PAD));
+        self.gear = RECT { left: x - pad, top: y - pad, right: x + icon + pad, bottom: y + icon + pad };
         if !self.shown {
-            unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
             self.shown = true;
+            self.stack(SWP_SHOWWINDOW);
         }
+    }
+
+    /// 설정 창을 쓰는 동안에는 그 창(`settings`)을 가리지 않게 바로 뒤로. null이면 다시 항상 위
+    pub fn set_under(&mut self, settings: HWND) {
+        if settings != self.under {
+            self.under = settings;
+            if self.shown {
+                self.stack(0);
+            }
+        }
+    }
+
+    fn stack(&self, flags: SET_WINDOW_POS_FLAGS) {
+        let after = if self.under.is_null() { HWND_TOPMOST } else { self.under };
+        unsafe { SetWindowPos(self.hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | flags) };
+    }
+
+    /// 창 안 좌표가 설정 단추인지
+    pub fn over_gear(&self, (x, y): (i32, i32)) -> bool {
+        let g = self.gear;
+        (g.left..g.right).contains(&x) && (g.top..g.bottom).contains(&y)
     }
 
     /// 모니터 구성·배율이 바뀌었거나 저장된 자리를 지움: 다음 update 때 다시 놓음
@@ -123,13 +154,14 @@ impl ScreenWidget {
 
     // -------------------------------------------------------------- 끌기
 
-    pub fn drag_start(&mut self) {
+    /// `at`은 누른 자리 (창 안 좌표)
+    pub fn drag_start(&mut self, at: (i32, i32)) {
         let mut cursor = POINT { x: 0, y: 0 };
         unsafe {
             GetCursorPos(&mut cursor);
             SetCapture(self.hwnd);
         }
-        self.drag = Some(Drag { cursor, window: POINT { x: self.at.0, y: self.at.1 }, moved: false });
+        self.drag = Some(Drag { cursor, window: POINT { x: self.at.0, y: self.at.1 }, moved: false, gear: self.over_gear(at) });
     }
 
     pub fn drag_move(&mut self) {
@@ -151,7 +183,7 @@ impl ScreenWidget {
         let drag = self.drag.take()?;
         unsafe { ReleaseCapture() };
         if !drag.moved {
-            return released.then_some(Release::Click);
+            return released.then_some(if drag.gear { Release::Settings } else { Release::Click });
         }
         self.drawn = None; // 화면 밖으로 나갔거나 배율이 다른 모니터면 다시 놓음
         let device = win::monitor_device_of(self.hwnd)?.0;
@@ -172,9 +204,15 @@ struct Layout {
     rows: usize,
     w: i32,
     h: i32,
+    /// 설정 단추의 왼쪽 위
+    gear: (i32, i32),
 }
 
 impl Layout {
+    fn px(&self, v: f32) -> i32 {
+        (v * self.scale).round() as i32
+    }
+
     fn new(text: &mut TextRenderer, content: &Content, bars: bool, scale: f32) -> Self {
         let px = |v: f32| (v * scale).round() as i32;
         let mut widest = |values: &[String], size: f32| values.iter().map(|v| text.measure(v, widget::value_font(v, px(size))).0).max().unwrap_or(0);
@@ -200,7 +238,18 @@ impl Layout {
         let lines = content.sections.iter().map(|s| s.rows.len().max(1));
         let (rows, gaps, icons) = match content.pages {
             Some(_) => (lines.max().unwrap_or(1), 0, px(ICONS_H)),
-            None => (lines.sum(), content.sections.len().saturating_sub(1) as i32, 0),
+            // 설정 단추는 마지막 계정 로고 아래 빈자리에. 그래프가 하나뿐이면 자리가 없어 한 줄 더
+            None => {
+                let gear = if content.sections.last().is_some_and(|s| s.rows.len() > 1) { 0 } else { px(ROW_H) };
+                (lines.sum(), content.sections.len().saturating_sub(1) as i32, gear)
+            }
+        };
+        let w = 2 * px(PAD_X) + px(LOGO) + px(LOGO_GAP) + graphs.max(note);
+        let h = 2 * px(PAD_Y) + rows as i32 * px(ROW_H) + gaps * px(SECTION_GAP) + icons;
+        // 하나씩 볼 때는 아이콘 줄 오른쪽 끝
+        let gear = match content.pages {
+            Some(_) => (w - px(PAD_X) - px(ICON), h - px(PAD_Y) - px(ICON)),
+            None => (px(PAD_X) + (px(LOGO) - px(ICON)) / 2, h - px(PAD_Y) - (px(ROW_H) + px(ICON)) / 2),
         };
         Layout {
             scale,
@@ -208,8 +257,9 @@ impl Layout {
             label,
             second,
             rows,
-            w: 2 * px(PAD_X) + px(LOGO) + px(LOGO_GAP) + graphs.max(note),
-            h: 2 * px(PAD_Y) + rows as i32 * px(ROW_H) + gaps * px(SECTION_GAP) + icons,
+            w,
+            h,
+            gear,
         }
     }
 }
@@ -263,6 +313,8 @@ fn draw(text: &mut TextRenderer, content: &Content, l: &Layout, light: bool) -> 
 
     let label_font = FontSpec { px: px(LABEL.px as f32), ..LABEL };
     let (left, right) = (px(PAD_X) + px(LOGO) + px(LOGO_GAP), l.w - px(PAD_X));
+    let icon = px(ICON) as u32;
+    img.blend_mask(l.gear.0, l.gear.1, &logos::gear(icon), icon, icon, content.ink, 120);
     let mut y = px(PAD_Y);
     let mut shown = &content.sections[..];
     if let Some(pages) = &content.pages {
@@ -272,11 +324,12 @@ fn draw(text: &mut TextRenderer, content: &Content, l: &Layout, light: bool) -> 
         // 계정 아이콘 줄: 지금 계정은 옅은 바탕 위에 진하게. 다른 계정은 옅게, 50% 이상 썼으면 막대 색 점
         let font = FontSpec { px: px(NAME_PX), ..LABEL };
         let wanted = text.measure(&pages.name, font).0 as f32 / l.scale;
-        let room = l.w as f32 / l.scale - 2.0 * PAD_X;
+        // 오른쪽 끝의 설정 단추를 뺀 자리의 가운데에
+        let room = l.w as f32 / l.scale - 2.0 * PAD_X - ICON - ICON_GAP;
         let (at, name, total) = pages.icons(ICON as f64, ICON_GAP as f64, NAME_GAP as f64, wanted as f64, room as f64);
-        let (icon, top) = (px(ICON) as u32, l.h - px(PAD_Y) - px(ICON));
+        let top = l.h - px(PAD_Y) - px(ICON);
         for (i, sec) in content.sections.iter().enumerate() {
-            let (x, current) = (l.w / 2 + px((at[i] - total / 2.0) as f32), i == pages.current);
+            let (x, current) = (px(PAD_X + (room - total as f32) / 2.0 + at[i] as f32), i == pages.current);
             let name = if current { fit(text, &pages.name, font, px(name as f32) + 1) } else { String::new() };
             if current {
                 let label = if name.is_empty() { 0 } else { px(NAME_GAP) + text.measure(&name, font).0 };
@@ -351,17 +404,17 @@ mod tests {
         let section = |rows, note: Option<&str>| Section { id: ProviderId::Claude, key: "c".into(), rows, note: note.map(Into::into), ink: None };
         let mut sections = vec![section(vec![row; rows], None)];
         sections.extend(note.map(|n| section(Vec::new(), Some(n))));
-        Content { sections, pages: None, rabbit: None, ink: win::INK_ON_DARK, show: Show::Time }
+        Content { sections, pages: None, lines: 2, rabbit: None, ink: win::INK_ON_DARK, show: Show::Time }
     }
 
     #[test]
     fn card_width_stays_put_while_the_time_counts_down() {
         let size = |c: &Content| { let i = preview(c, true, 1.0, false); (i.w, i.h) };
         assert_eq!(size(&content("23시간 59분", 2, None)), size(&content("5분", 2, None)));
-        let (one, two) = (size(&content("5분", 1, None)), size(&content("5분", 2, None)));
-        assert_eq!((two.0, two.1 - one.1), (one.0, ROW_H as u32), "그래프마다 한 줄");
-        assert!(size(&content("5분", 1, Some("로그인 필요"))).1 > one.1);
-        assert!(preview(&content("5분", 1, None), false, 1.0, false).w < one.0, "막대를 끄면 좁아짐");
+        let (two, three) = (size(&content("5분", 2, None)), size(&content("5분", 3, None)));
+        assert_eq!((three.0, three.1 - two.1), (two.0, ROW_H as u32), "그래프마다 한 줄");
+        assert!(size(&content("5분", 2, Some("로그인 필요"))).1 > two.1);
+        assert!(preview(&content("5분", 2, None), false, 1.0, false).w < two.0, "막대를 끄면 좁아짐");
     }
 
     #[test]
@@ -374,6 +427,21 @@ mod tests {
         };
         assert_eq!(paged(0), paged(1));
         assert!(paged(0).1 < preview(&content("5분", 3, Some("로그인 필요")), true, 1.0, false).h);
+    }
+
+    #[test]
+    fn the_settings_button_stays_put_and_inside_the_card() {
+        let mut text = TextRenderer::new();
+        let mut gear = |c: &Content, scale| {
+            let l = Layout::new(&mut text, c, true, scale);
+            assert!(l.gear.0 >= 0 && l.gear.1 >= 0 && l.gear.0 + l.px(ICON) <= l.w && l.gear.1 + l.px(ICON) <= l.h);
+            (l.gear, l.h)
+        };
+        let paged = |current| Content { pages: Some(usagi_core::widget_graphs::Pages { current, name: "긴 이름".into(), levels: vec![Some(0), Some(2)] }), ..content("5분", 3, Some("로그인 필요")) };
+        assert_eq!(gear(&paged(0), 0.5), gear(&paged(1), 0.5), "계정을 넘겨도 같은 자리");
+        // 모두 볼 때: 마지막 계정 로고 아래. 한 줄뿐이면 카드를 한 줄 늘림
+        let (one, two, three) = (gear(&content("5분", 1, None), 1.0).1, gear(&content("5분", 2, None), 1.0).1, gear(&content("5분", 3, None), 1.0).1);
+        assert_eq!((two - one, three - two), (0, ROW_H as i32));
     }
 
     #[test]

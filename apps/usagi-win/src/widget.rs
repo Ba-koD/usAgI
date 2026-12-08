@@ -17,7 +17,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use tiny_skia::{LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use usagi_core::animator::Pose;
 use usagi_core::engine::ProviderId;
-use usagi_core::widget_graphs::Pages;
+use usagi_core::widget_graphs::{per_column, Pages};
 use usagi_core::{logos, rabbit, texts};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -68,7 +68,9 @@ pub(crate) const VALUE_PX: f32 = 13.0;
 pub(crate) const SECOND_PX: f32 = 11.0;
 pub(crate) const SECOND_GAP: f32 = 7.0;
 pub(crate) const SECOND_ALPHA: u8 = 200;
-/// 칸 = 로고 + 열(두 줄씩). 세 번째 줄(예: Fable)부터는 같은 칸 안의 다음 열로
+/// 3줄부터는 줄 사이가 좁아짐: 값 글자가 줄 간격의 이만큼
+const DENSE_TEXT: f32 = 0.85;
+/// 칸 = 로고 + 열(설정한 줄 수까지). 넘치는 그래프는 같은 칸 안의 다음 열로
 const LOGO_COL: f32 = 30.0;
 const COL_GAP: f32 = 18.0;
 /// 좁은 모양(막대 없음): 로고 → 라벨 → 값. 간격은 넓은 모양과 같은 느낌으로
@@ -77,9 +79,29 @@ const COMPACT_GAP: f32 = 8.0; // 라벨 → 값
 const COMPACT_COL_GAP: f32 = 14.0; // 같은 칸의 열 사이
 const COMPACT_DIVIDER: f32 = 15.0; // 칸 사이 (구분선 양쪽 7)
 
-/// 한 칸의 열 수 (두 줄씩)
-fn columns(rows: usize) -> usize {
-    rows.div_ceil(2).max(1)
+/// 한 칸의 열 수
+fn columns(rows: usize, lines: usize) -> usize {
+    rows.div_ceil(per_column(rows, lines)).max(1)
+}
+
+/// `rows`줄을 쌓을 때 i번째 줄의 가운데 (작업 표시줄 높이를 1로)
+fn row_center(rows: usize, i: usize) -> f32 {
+    match rows {
+        0 | 1 => 0.5,
+        2 => [0.31, 0.70][i.min(1)],
+        _ => {
+            let first = 0.5 / rows as f32 + 0.02;
+            first + i as f32 * (1.0 - 2.0 * first) / (rows - 1) as f32
+        }
+    }
+}
+
+/// `rows`줄을 쌓을 때의 글자·막대 배율. 2줄까지는 보통 크기, 그보다 많으면 줄 간격에 맞춰 줄임
+fn rows_zoom(rows: usize, height: f32) -> f32 {
+    if rows < 3 {
+        return 1.0;
+    }
+    ((row_center(rows, 1) - row_center(rows, 0)) * height * DENSE_TEXT / VALUE_PX).min(1.0)
 }
 
 /// 위젯 모양: 넓음(막대) → 좁음(라벨+값) → 아주 좁음(5h 7d 같은 짧은 라벨+값)
@@ -190,6 +212,8 @@ pub struct Content {
     pub rabbit: Option<Pose>,
     pub ink: Rgb,
     pub show: Show,
+    /// 작업 표시줄 위젯에서 그래프를 위아래로 쌓는 줄 수
+    pub lines: usize,
 }
 
 /// 값 표시 방식 전환 애니메이션
@@ -281,6 +305,11 @@ pub struct Widget {
     second_cols: (f32, f32),
     /// 둘 다 보는 중인지 (넓은 모양의 열 너비가 달라짐)
     both: bool,
+    lines: usize,
+    /// 작업 표시줄 높이 (논리 px). 줄이 많으면 글자를 이 높이에 맞춤
+    height: f32,
+    /// 칸마다의 글자 배율 중 가장 큰 것 (값 칸 너비 기준)
+    top_zoom: f32,
     /// 칸·열마다 라벨 글자 너비 (보통 라벨, 짧은 라벨). 긴 라벨이 있는 열만 넓어지고 나머지 열에는 빈칸이 생기지 않음
     labels: Vec<Vec<(f32, f32)>>,
     /// 아주 좁은 모양의 값 칸 너비 (짧은 값 기준)
@@ -292,8 +321,8 @@ pub struct Widget {
     /// 넓은 모양에서 한 열의 라벨 뒤 너비 (논리 px) = 막대 + 간격 + 가장 긴 값. 모든 열이 같아 막대 길이도 같음.
     /// 모드를 바꿔도 위젯 너비는 그대로
     col_w: f32,
-    /// 가장 긴 값 글자 너비 캐시 (배율, 영어인지, 값 하나의 너비, 둘 다 볼 때의 너비)
-    widest: (f32, bool, f32, f32),
+    /// 가장 긴 값 글자 너비 캐시 ((배율, 영어인지, 글자 배율), 값 하나의 너비, 둘 다 볼 때의 너비)
+    widest: ((f32, bool, f32), f32, f32),
     /// 안내 글자(로그인 필요) 너비 (논리 px)
     note_w: f32,
 }
@@ -329,31 +358,59 @@ impl Widget {
             value_col: None,
             second_cols: (0.0, 0.0),
             both: false,
+            lines: 2,
+            height: 48.0,
+            top_zoom: 1.0,
             labels: Vec::new(),
             short_col: 30.0,
             bar_px: None,
             bars: true,
             col_w: 165.0,
-            widest: (0.0, false, 0.0, 0.0),
+            widest: ((0.0, false, 1.0), 0.0, 0.0),
             note_w: 0.0,
         }
     }
 
-    /// 가장 긴 값 글자 너비 (논리 px, 배율·언어별로 한 번만 잼)
+    /// 그래프가 `rows`개인 칸의 글자 배율. 많이 쌓은 칸만 작아짐
+    fn zoom(&self, rows: usize) -> f32 {
+        rows_zoom(per_column(rows, self.lines), self.height)
+    }
+
+    fn zooms(&self, content: &Content) -> Vec<f32> {
+        content.sections.iter().map(|s| self.zoom(s.rows.len())).collect()
+    }
+
+    /// 지금 작업 표시줄 높이 (논리 px)
+    fn taskbar_height(&self) -> f32 {
+        let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.taskbar) } as f32;
+        match win::window_rect(self.taskbar) {
+            Some(r) if dpi > 0.0 && r.bottom > r.top => (r.bottom - r.top) as f32 * 96.0 / dpi,
+            _ => self.height,
+        }
+    }
+
+    /// 줄 수와 높이에 맞춰 글자 배율을 정함
+    fn set_lines(&mut self, content: &Content, height: f32) {
+        (self.lines, self.height) = (content.lines, height);
+        self.top_zoom = self.zooms(content).into_iter().reduce(f32::max).unwrap_or(1.0);
+    }
+
+    /// 가장 긴 값 글자 너비 (논리 px, 배율·언어·글자 배율별로 한 번만 잼)
     fn widest_value(&mut self, scale: f32) -> f32 {
-        let en = usagi_core::i18n::is_en();
-        if self.widest.0 != scale || self.widest.1 != en {
+        let key = (scale, usagi_core::i18n::is_en(), self.top_zoom);
+        if self.widest.0 != key {
             let samples = widest_values();
-            let w = self.measure_col(samples.iter().map(String::as_str), VALUE_PX, scale).ceil();
+            let (value_px, second_px) = (VALUE_PX * self.top_zoom, SECOND_PX * self.top_zoom);
+            let w = self.measure_col(samples.iter().map(String::as_str), value_px, scale).ceil();
             // 둘 다: 순서를 바꿔도 너비가 같게 두 순서 중 넓은 쪽
             let percents = ["100%".to_string(), texts::fmt_usage(1.0, false)];
             let mut pair = |first: &[String], second: &[String]| {
-                self.measure_col(first.iter().map(String::as_str), VALUE_PX, scale) + SECOND_GAP + self.measure_col(second.iter().map(String::as_str), SECOND_PX, scale)
+                self.measure_col(first.iter().map(String::as_str), value_px, scale) + SECOND_GAP + self.measure_col(second.iter().map(String::as_str), second_px, scale)
             };
             let both = pair(&percents, &samples[..2]).max(pair(&samples[..2], &percents)).ceil();
-            self.widest = (scale, en, w, both);
+            self.widest = (key, w, both);
         }
-        self.widest.2
+        self.widest.1
     }
 
     /// 한 열의 라벨 글자 너비 (i번째 칸의 ci번째 열)
@@ -376,7 +433,7 @@ impl Widget {
     fn full_col_width(&mut self, scale: f32) -> f32 {
         let widest = self.widest_value(scale);
         let bar = self.bar_px.unwrap_or_else(|| default_bar(widest)).clamp(BAR_MIN, BAR_MAX);
-        bar + VALUE_GAP + if self.both { self.widest.3 } else { widest } + 2.0
+        bar + VALUE_GAP + if self.both { self.widest.2 } else { widest } + 2.0
     }
 
     /// 움직이는 중이면 true (그동안 앱이 틱을 촘촘하게)
@@ -401,8 +458,8 @@ impl Widget {
 
     /// 칸·열마다 라벨 글자 너비 (보통, 짧은) — 논리 px
     fn measure_labels(&mut self, content: &Content, scale: f32) -> Vec<Vec<(f32, f32)>> {
-        let spec = FontSpec { px: (12.0 * scale).round() as i32, weight: 700, face: "Malgun Gothic" };
-        let mut column = |rows: &[Row]| {
+        let (zooms, lines) = (self.zooms(content), self.lines);
+        let mut column = |rows: &[Row], spec: FontSpec| {
             let (mut long, mut short) = (0.0f32, 0.0f32);
             for r in rows {
                 long = long.max(self.text.measure(&r.label, spec).0 as f32 / scale);
@@ -410,12 +467,12 @@ impl Widget {
             }
             (long.ceil(), short.ceil())
         };
-        content.sections.iter().map(|s| s.rows.chunks(2).map(&mut column).collect()).collect()
+        content.sections.iter().zip(zooms).map(|(s, zoom)| s.rows.chunks(per_column(s.rows.len(), lines)).map(|rows| column(rows, label_font(scale * zoom))).collect()).collect()
     }
 
     /// 안내 글자 너비 (라벨과 같은 글꼴) — 논리 px
     fn measure_notes(&mut self, content: &Content, scale: f32) -> f32 {
-        let spec = FontSpec { px: (12.0 * scale).round() as i32, weight: 700, face: "Malgun Gothic" };
+        let spec = label_font(scale);
         let mut w = 0.0f32;
         for n in content.sections.iter().filter_map(|s| s.note.as_deref()) {
             w = w.max(self.text.measure(n, spec).0 as f32 / scale);
@@ -429,7 +486,7 @@ impl Widget {
         if s.note.is_some() {
             return logo + self.note_w + 2.0;
         }
-        let n = columns(s.rows.len());
+        let n = columns(s.rows.len(), self.lines);
         logo + (0..n).map(|ci| self.column_w(i, ci, fit, val)).sum::<f32>() + (n - 1) as f32 * gap
     }
 
@@ -448,10 +505,13 @@ impl Widget {
     pub fn update(&mut self, mut content: Content) {
         let scale = self.place.map(|p| p.scale).unwrap_or(1.0);
         self.both = matches!(content.show, Show::Both { .. });
+        let height = self.taskbar_height();
+        let same_height = height == self.height;
+        self.set_lines(&content, height);
         if !self.animating()
+            && same_height
             && self.content.as_ref() == Some(&content)
-            && self.widest.0 == scale
-            && self.widest.1 == usagi_core::i18n::is_en()
+            && (self.widest.0.0, self.widest.0.1) == (scale, usagi_core::i18n::is_en())
             && self.col_w == self.full_col_width(scale)
         {
             return;
@@ -521,7 +581,7 @@ impl Widget {
         let structure_changed = self.content.as_ref().is_none_or(|c| {
             c.sections.len() != content.sections.len()
                 || c.rabbit.is_some() != content.rabbit.is_some()
-                || c.sections.iter().zip(&content.sections).any(|(a, b)| columns(a.rows.len()) != columns(b.rows.len()) || a.note != b.note)
+                || c.sections.iter().zip(&content.sections).any(|(a, b)| columns(a.rows.len(), c.lines) != columns(b.rows.len(), content.lines) || a.note != b.note)
         });
         self.content = Some(content);
         if structure_changed || resize || full_width_changed {
@@ -714,28 +774,32 @@ impl Widget {
         values.map(|v| self.text.measure(v, value_font(v, px)).0 as f32 / scale).fold(0.0, f32::max)
     }
 
-    /// 값 칸 너비 (두 값과 간격을 더한 전체, 뒤의 값만) — 논리 px
-    fn measure_pairs(&mut self, values: &[Values], scale: f32) -> (f32, f32) {
-        let first = self.measure_col(values.iter().map(|v| v.0.as_str()), VALUE_PX, scale);
-        let second = self.measure_col(values.iter().filter_map(|v| v.1.as_deref()), SECOND_PX, scale);
+    /// 값 칸 너비 (두 값과 간격을 더한 전체, 뒤의 값만) — 논리 px. `values`는 (글자 배율, 값)
+    fn measure_pairs(&mut self, values: &[(f32, Values)], scale: f32) -> (f32, f32) {
+        let (mut first, mut second) = (0.0f32, 0.0f32);
+        for (zoom, (a, b)) in values {
+            first = first.max(self.measure_col([a.as_str()].into_iter(), VALUE_PX * zoom, scale));
+            second = second.max(self.measure_col(b.as_deref().into_iter(), SECOND_PX * zoom, scale));
+        }
         (if second > 0.0 { first + SECOND_GAP + second } else { first }, second)
     }
 
     fn measure_values(&mut self, content: &Content, short: bool, scale: f32) -> (f32, f32) {
-        let values: Vec<Values> = content.sections.iter().flat_map(|s| s.rows.iter().map(|r| r.shown(short))).collect();
+        let zooms = self.zooms(content);
+        let values: Vec<_> = content.sections.iter().zip(zooms).flat_map(|(s, zoom)| s.rows.iter().map(move |r| (zoom, r.shown(short)))).collect();
         self.measure_pairs(&values, scale)
     }
 
     /// 한 줄의 값: 앞의 값, 둘 다 볼 때는 오른쪽 끝에 뒤의 값 (칸 너비 second_col)
     #[allow(clippy::too_many_arguments)]
-    fn draw_values(&mut self, img: &mut Image, right: i32, y: i32, (first, second): &Values, old: Option<&Values>, t: Option<f32>, second_col: f32, scale: f32, ink: Rgb) {
+    fn draw_values(&mut self, img: &mut Image, right: i32, y: i32, (first, second): &Values, old: Option<&Values>, t: Option<f32>, second_col: f32, (scale, zoom): (f32, f32), ink: Rgb) {
         let px = |v: f32| (v * scale).round() as i32;
         let slide = 7.0 * scale;
         let first_right = if second_col > 0.0 { right - px(second_col + SECOND_GAP) } else { right };
-        self.draw_value(img, first_right, y, first, old.map(|o| o.0.as_str()), t, px(VALUE_PX), ink, 255, slide);
+        self.draw_value(img, first_right, y, first, old.map(|o| o.0.as_str()), t, px(VALUE_PX * zoom), ink, 255, slide);
         if let Some(second) = second {
             // 하나만 보다가 둘 다로 바꾸면 뒤의 값은 빈 자리에서 올라옴
-            self.draw_value(img, right, y, second, old.map(|o| o.1.as_deref().unwrap_or("")), t, px(SECOND_PX), ink, SECOND_ALPHA, slide);
+            self.draw_value(img, right, y, second, old.map(|o| o.1.as_deref().unwrap_or("")), t, px(SECOND_PX * zoom), ink, SECOND_ALPHA, slide);
         }
     }
 
@@ -772,7 +836,9 @@ impl Widget {
                 let new = self.measure_values(content, false, s).0;
                 match tr {
                     Some((from, t)) => {
-                        let old = self.measure_pairs(&from.values().cloned().collect::<Vec<_>>(), s).0;
+                        let zooms = self.zooms(content);
+                        let old: Vec<_> = from.iter().map(|((i, _), v)| (zooms.get(*i).copied().unwrap_or(1.0), v.clone())).collect();
+                        let old = self.measure_pairs(&old, s).0;
                         old + (new - old) * ease_out_cubic(t / 0.75)
                     }
                     None => new,
@@ -796,7 +862,6 @@ impl Widget {
             }
             x += PAGES_W;
         }
-        let label = FontSpec { px: px(12.0), weight: 700, face: "Malgun Gothic" };
         for (i, sec) in content.sections.iter().enumerate() {
             if i > 0 {
                 // 칸 사이 구분선
@@ -814,18 +879,20 @@ impl Widget {
             // 로그아웃된 계정: 그래프 대신 "로그인 필요" (설정 창의 빨간 안내와 같은 색)
             if let Some(note) = &sec.note {
                 let tx = x + if place.fit == Fit::Full { LOGO_COL } else { COMPACT_LOGO };
-                self.text.draw(&mut img, px(tx), h / 2, note, label, BAR_COLORS[2], 255, Align::Left);
+                self.text.draw(&mut img, px(tx), h / 2, note, label_font(s), BAR_COLORS[2], 255, Align::Left);
                 x += self.sec_w(i, sec, place.fit, val_w);
                 continue;
             }
 
             let ink = sec.ink.unwrap_or(content.ink);
-            // 두 줄씩 열로 나눔 (세 번째 줄부터 같은 칸의 다음 열)
+            let zoom = self.zoom(sec.rows.len());
+            let label = label_font(s * zoom);
+            // 설정한 줄 수씩 열로 나눔 (넘치면 같은 칸의 다음 열)
             let mut next = x + if place.fit == Fit::Full { LOGO_COL } else { COMPACT_LOGO };
-            for (ci, chunk) in sec.rows.chunks(2).enumerate() {
+            for (ci, chunk) in sec.rows.chunks(per_column(sec.rows.len(), self.lines)).enumerate() {
                 let ys: Vec<i32> = match chunk.len() {
                     1 => vec![h / 2],
-                    _ => vec![(h as f32 * 0.31).round() as i32, (h as f32 * 0.70).round() as i32],
+                    n => (0..n).map(|row| (h as f32 * row_center(n, row)).round() as i32).collect(),
                 };
                 let (cx, col_w) = (next, self.column_w(i, ci, place.fit, val_w));
                 next += col_w + if place.fit == Fit::Full { COL_GAP } else { COMPACT_COL_GAP };
@@ -838,11 +905,11 @@ impl Widget {
                         let text = if short { short_label(&row.key) } else { row.label.clone() };
                         self.text.draw(&mut img, px(cx), *y, &text, label, ink, 235, Align::Left);
                         let old = from.and_then(|f| f.get(&(i, row.key.clone())));
-                        self.draw_values(&mut img, right, *y, &row.shown(short), old, t, second_col, s, ink);
+                        self.draw_values(&mut img, right, *y, &row.shown(short), old, t, second_col, (s, zoom), ink);
                     }
                     continue;
                 }
-                let (bar_x, bar_w, bar_h) = (px(cx + label_span(self.label_w(i, ci, place.fit))), px(bar_len), px(5.0).max(4));
+                let (bar_x, bar_w, bar_h) = (px(cx + label_span(self.label_w(i, ci, place.fit))), px(bar_len), px(5.0 * zoom).max(3));
                 let right = px(cx + col_w - 2.0);
             for (y, row) in ys.iter().zip(chunk) {
                 let (lab, ratio) = (&row.label, &row.ratio);
@@ -857,7 +924,7 @@ impl Widget {
                     img.blend_mask(bar_x, y - bar_h / 2, &fill, bar_w as u32, bar_h as u32, BAR_COLORS[texts::level(*ratio) as usize], 255);
                 }
                 let old = from.and_then(|f| f.get(&(i, row.key.clone())));
-                self.draw_values(&mut img, right, *y, &row.shown(false), old, t, self.second_cols.0, s, ink);
+                self.draw_values(&mut img, right, *y, &row.shown(false), old, t, self.second_cols.0, (s, zoom), ink);
             }
             }
             x += self.sec_w(i, sec, place.fit, val_w);
@@ -882,6 +949,7 @@ pub fn preview_bar(content: &Content, scale: f32, height: i32, level: u8, tr: Op
     let mut w = Widget::new(std::ptr::null_mut(), std::ptr::null_mut(), false, true);
     w.bar_px = bar_px;
     w.both = matches!(content.show, Show::Both { .. });
+    w.set_lines(content, height as f32 / scale);
     w.labels = w.measure_labels(content, scale);
     w.note_w = w.measure_notes(content, scale);
     w.col_w = w.full_col_width(scale);
@@ -918,6 +986,10 @@ pub fn preview_json(content: &Content, bars: bool, bar_px: Option<f32>, scale: f
 pub fn image_json(img: &Image, scale: f32, light: bool) -> serde_json::Value {
     let rgba: Vec<u8> = img.px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
     serde_json::json!({ "w": img.w, "h": img.h, "scale": scale, "light": light, "rgba": usagi_core::b64::encode(&rgba) })
+}
+
+fn label_font(scale: f32) -> FontSpec {
+    FontSpec { px: (12.0 * scale).round() as i32, weight: 700, face: "Malgun Gothic" }
 }
 
 /// 값 글꼴: 숫자·%는 Segoe UI, 한글이 섞인 남은 시간(6일 23시간)은 라벨과 같은 맑은 고딕 굵게
@@ -991,7 +1063,7 @@ mod tests {
 
     fn content(sections: Vec<Vec<Row>>) -> Content {
         let section = |(i, rows): (usize, Vec<Row>)| Section { id: ProviderId::Claude, key: format!("claude-{i}"), rows, note: None, ink: None };
-        Content { sections: sections.into_iter().enumerate().map(section).collect(), pages: None, rabbit: None, ink: (255, 255, 255), show: Show::Time }
+        Content { sections: sections.into_iter().enumerate().map(section).collect(), pages: None, lines: 2, rabbit: None, ink: (255, 255, 255), show: Show::Time }
     }
 
     #[test]
@@ -1006,6 +1078,21 @@ mod tests {
             let plain = two + (two - one);
             assert!((three - plain - grown).abs() <= 2, "다른 열은 그대로: {three} = {plain} + {grown}");
         }
+    }
+
+    #[test]
+    fn rows_never_touch_however_many_are_stacked() {
+        for height in [30.0f32, 40.0, 48.0, 72.0] {
+            for rows in 3..=usagi_core::widget_graphs::MAX_LINES {
+                let pitch = (row_center(rows, 1) - row_center(rows, 0)) * height;
+                assert!(VALUE_PX * rows_zoom(rows, height) < pitch, "{rows}줄 {height}px");
+                assert!((row_center(rows, rows - 1) + row_center(rows, 0) - 1.0).abs() < 0.001, "위아래 여백이 같음");
+            }
+        }
+        // 많이 쌓은 계정만 작아지고, 쌓을수록 위젯이 좁아짐
+        let graphs = |n: usize| (0..n).map(|i| row(&format!("그래프{i}"), "2시간 13분", 0.5)).collect::<Vec<_>>();
+        let width = |lines| preview(&Content { lines, ..content(vec![graphs(6), graphs(1)]) }, 1.0, 48, 0).w;
+        assert!(width(1) > width(2) && width(2) > width(3) && width(3) > width(6));
     }
 
     #[test]

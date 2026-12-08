@@ -498,7 +498,7 @@ impl Controller {
             "prefs": {
                 "widget": st.pref_bool("widget", true),
                 "side": st.pref_str("side", "right"),
-                "monitor": st.pref_str("monitor", "primary"),
+                "monitor": crate::monitors::pref(st),
                 // 위젯마다 따로 두는 모양 (키는 widget_graphs::Keys)
                 "bar": self.look_json(Target::Bar),
                 "screen": self.look_json(Target::Screen),
@@ -512,10 +512,11 @@ impl Controller {
                 "barMax": host.bar_range.map(|r| r.2),
                 // 다른 창 위에 떠 있는 화면 위젯
                 "screenWidget": crate::screen_widget::enabled(st),
-                "screenWidgetSize": st.pref_str("screenWidgetSize", "medium"),
+                "screenWidgetSize": crate::screen_widget::size_percent(st),
                 "screenWidgetOpacity": crate::screen_widget::opacity_percent(st.pref_f64("screenWidgetOpacity").unwrap_or(100.0)),
-                // macOS 메뉴 막대 줄 수 ("one" | "two")
-                "menubarRows": st.pref_str("menubarRows", "two"),
+                // 작업 표시줄 위젯·메뉴 막대 줄 수
+                "menubarRows": crate::widget_graphs::lines(st),
+                "menubarRowsMax": crate::widget_graphs::MAX_LINES,
                 "basis": st.pref_str("basis", "used"),
                 "refresh": engine::refresh_minutes(st),
                 "rabbit": st.pref_bool("rabbit", true),
@@ -624,8 +625,12 @@ impl Controller {
         }
         let previous = self.notices.state.clone();
         if ui::apply_meter_ipc(&mut self.notices.state, &cmd, &msg) {
+            let accounts_changed = self.notices.state.0.get("accounts") != previous.0.get("accounts");
             if self.notices.state.0 != previous.0 && !self.save_settings(previous) {
                 return vec![Effect::Push];
+            }
+            if accounts_changed {
+                self.engine.refresh();
             }
             if matches!(cmd.as_str(), "alertRule" | "alert" | "threshold") && self.snap.is_some() {
                 self.next_rule_check = Some(time::now());
@@ -709,7 +714,6 @@ impl Controller {
                 self.edit_accounts(|list| {
                     if let Some(a) = list.iter_mut().find(|a| a.id == id) {
                         match field.as_str() {
-                            "show" => a.show = value.as_bool().unwrap_or(true),
                             "label" => a.label = value.as_str().unwrap_or("").trim().chars().take(24).collect(),
                             _ => {}
                         }
@@ -895,8 +899,8 @@ impl Controller {
                 }
             }
             "menubarRows" => {
-                if let Some(v) = one_of(&value, &["one", "two"]) {
-                    st.set_pref(key, v);
+                if let Some(v) = value.as_f64().filter(|v| (1.0..=crate::widget_graphs::MAX_LINES as f64).contains(v)) {
+                    st.set_pref(key, json!(v.round()));
                 }
             }
             // 위젯 글자 색: 기본 / AI 플랫폼 대표 색 / 직접 입력한 색
@@ -941,8 +945,8 @@ impl Controller {
                 }
             }
             "screenWidgetSize" => {
-                if let Some(v) = one_of(&value, &["small", "medium", "large"]) {
-                    st.set_pref(key, v);
+                if let Some(v) = value.as_f64().filter(|v| v.is_finite()) {
+                    st.set_pref(key, json!(crate::screen_widget::checked_size(v)));
                 }
             }
             "screenWidgetOpacity" => {
@@ -951,7 +955,7 @@ impl Controller {
                 }
             }
             "side" | "monitor" => {
-                let v = if key == "side" { one_of(&value, &["left", "right"]) } else { value.as_str().map(|s| json!(s)) };
+                let v = if key == "side" { one_of(&value, &["left", "right"]) } else { crate::monitors::checked(&value) };
                 if let Some(v) = v {
                     st.set_pref(key, v);
                     return vec![Effect::PlatformPref(key.into()), Effect::Redraw, Effect::Push];
@@ -1432,6 +1436,9 @@ impl Controller {
         st.0.remove("alerts");
         st.0.remove("refill_rules");
         st.0.remove("expiry");
+        for account in st.0.get_mut("accounts").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+            account.remove("show");
+        }
         if !self.save_settings(previous) { return vec![Effect::Push]; }
         self.widget_bar_draft = None;
         self.screen_opacity_draft = None;
@@ -1481,6 +1488,7 @@ impl Controller {
             _ if widget.is_some() => {
                 self.widget_bar_draft = None;
                 self.screen_opacity_draft = None;
+                self.engine.refresh();
                 vec![Effect::PlatformPref("widget".into())]
             }
             "alerts" => vec![Effect::PlatformPref("urgent".into())],
@@ -2120,15 +2128,20 @@ mod tests {
     fn menubar_rows_choice() {
         let mut c = ctl("mac", None);
         let host = HostInfo::default();
-        assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], "two", "기본은 2줄");
-        let fx = ipc(&mut c, json!({"cmd": "pref", "key": "menubarRows", "value": "one"}));
+        assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], 2, "기본은 2줄");
+        let fx = ipc(&mut c, json!({"cmd": "pref", "key": "menubarRows", "value": 5}));
         assert!(fx.contains(&Effect::Redraw) && fx.contains(&Effect::Push), "메뉴 막대를 다시 그림");
-        assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], "one");
-        ipc(&mut c, json!({"cmd": "pref", "key": "menubarRows", "value": "three"}));
-        assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], "one", "잘못된 값은 무시");
+        assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], 5);
+        for wrong in [json!(0), json!(7), json!("three")] {
+            ipc(&mut c, json!({"cmd": "pref", "key": "menubarRows", "value": wrong}));
+            assert_eq!(crate::widget_graphs::lines(c.state()), 5, "잘못된 값은 무시");
+        }
         // 메뉴 막대 페이지 초기화로 되돌아옴
         ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "bar"}));
-        assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], "two");
+        assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], 2);
+        // 0.7.0까지 저장한 값
+        c.notices.state.set_pref("menubarRows", json!("one"));
+        assert_eq!(crate::widget_graphs::lines(c.state()), 1);
     }
 
     #[test]
@@ -2246,11 +2259,12 @@ mod tests {
         assert_eq!(c.settings_state(&host)["prefs"]["screenWidget"], false, "기본은 꺼짐");
         let fx = c.set_pref("screenWidget", json!(true));
         assert!(fx.contains(&Effect::PlatformPref("screenWidget".into())) && fx.contains(&Effect::Redraw));
-        c.set_pref("screenWidgetSize", json!("large"));
+        c.set_pref("screenWidgetSize", json!(70));
         c.set_pref("screenWidgetSize", json!("huge"));
+        assert_eq!(crate::screen_widget::zoom(c.state()), 0.7);
         c.set_pref("screenWidgetOpacity", json!(5));
         let prefs = c.settings_state(&host)["prefs"].clone();
-        assert_eq!((&prefs["screenWidget"], &prefs["screenWidgetSize"], &prefs["screenWidgetOpacity"]), (&json!(true), &json!("large"), &json!(10.0)));
+        assert_eq!((&prefs["screenWidget"], &prefs["screenWidgetSize"], &prefs["screenWidgetOpacity"]), (&json!(true), &json!(70.0), &json!(10.0)));
         c.move_screen_widget(&crate::screen_widget::Spot { screen: "A".into(), right: true, bottom: false, dx: 1.0, dy: 2.0 });
         assert_eq!(c.state().0["prefs"]["screenWidgetAt"]["screen"], "A");
         let fx = c.set_pref("screenWidgetAt", Value::Null);
@@ -2259,7 +2273,7 @@ mod tests {
         c.move_screen_widget(&crate::screen_widget::Spot { screen: "A".into(), right: true, bottom: false, dx: 1.0, dy: 2.0 });
         c.reset_scope("screen");
         assert!(crate::screen_widget::enabled(c.state()), "켠 상태는 그대로");
-        assert_eq!(c.settings_state(&host)["prefs"]["screenWidgetSize"], "medium");
+        assert_eq!(c.settings_state(&host)["prefs"]["screenWidgetSize"], 100.0);
         assert!(c.state().0["prefs"].get("screenWidgetAt").is_none());
     }
 

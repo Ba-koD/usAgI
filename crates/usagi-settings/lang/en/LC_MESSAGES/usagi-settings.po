@@ -217,11 +217,6 @@ msgctxt "SettingsView"
 msgid "모니터"
 msgstr "Monitor"
 
-#: ui/settings.slint:254
-msgctxt "SettingsView"
-msgid "선택한 모니터가 없으면 주 모니터에 표시"
-msgstr "Shown on the primary monitor if the selected one is not connected"
-
 #: ui/settings.slint:256
 msgctxt "SettingsView"
 msgid "위젯을 표시할 모니터"
@@ -242,11 +237,6 @@ msgctxt "SettingsView"
 msgid "오른쪽"
 msgstr "Right"
 
-#: ui/settings.slint
-msgctxt "SettingsView"
-msgid "계정별 글자 색"
-msgstr "Text color by account"
-
 #: ui/components.slint
 msgctxt "ColorInput"
 msgid "색 고르기"
@@ -257,45 +247,10 @@ msgctxt "ColorInput"
 msgid "색 (#RRGGBB)"
 msgstr "Color (#RRGGBB)"
 
-#: ui/components.slint
-msgctxt "AccountInk"
-msgid "{} 글자 색"
-msgstr "{} text color"
-
-#: ui/components.slint
-msgctxt "AccountInk"
-msgid "기본"
-msgstr "Default"
-
-#: ui/components.slint
-msgctxt "AccountInk"
-msgid "자동"
-msgstr "Auto"
-
-#: ui/components.slint
-msgctxt "AccountInk"
-msgid "직접 입력"
-msgstr "Custom"
-
 #: ui/settings.slint:288
 msgctxt "SettingsView"
 msgid "줄 수"
 msgstr "Rows"
-
-#: ui/settings.slint:288
-msgctxt "SettingsView"
-msgid "2줄은 그래프를 두 개씩 위아래로 쌓아 폭을 줄임"
-msgstr "2 rows stack the graphs in pairs to take less width"
-
-#: ui/settings.slint:289
-msgctxt "SettingsView"
-msgid "1줄"
-msgstr "1 row"
-
-#: ui/settings.slint:289
-msgctxt "SettingsView"
-msgid "2줄"
-msgstr "2 rows"
 
 #: ui/settings.slint:278
 msgctxt "SettingsView"
@@ -822,16 +777,6 @@ msgctxt "AddAlert"
 msgid "추가"
 msgstr "Add"
 
-#: ui/components.slint:717
-msgctxt "MeterCard"
-msgid "위젯"
-msgstr "Widget"
-
-#: ui/components.slint
-msgctxt "MeterCard"
-msgid "메뉴 막대"
-msgstr "Menu bar"
-
 #: ui/components.slint:722 ui/components.slint:785
 msgctxt "MeterCard"
 msgid "남은 양"
@@ -891,26 +836,6 @@ msgstr "ChatGPT usage page"
 msgctxt "AccountCard"
 msgid "사용량 페이지"
 msgstr "Usage page"
-
-#: ui/components.slint:879
-msgctxt "AccountCard"
-msgid "위젯"
-msgstr "Widget"
-
-#: ui/components.slint
-msgctxt "AccountCard"
-msgid "메뉴 막대"
-msgstr "Menu bar"
-
-#: ui/components.slint:880
-msgctxt "AccountCard"
-msgid "계정 위젯 표시"
-msgstr "Show account in widget"
-
-#: ui/components.slint
-msgctxt "AccountCard"
-msgid "계정 메뉴 막대 표시"
-msgstr "Show account in the menu bar"
 
 #: ui/components.slint:884
 msgctxt "AccountCard"
@@ -1257,11 +1182,6 @@ msgctxt "MeterCard"
 msgid "알림 추가"
 msgstr "Add alert"
 
-#: ui/components.slint
-msgctxt "AccountInk"
-msgid "잘 안 보이는 색"
-msgstr "Hard to see"
-
 #: ui/settings.slint
 msgctxt "SettingsView"
 msgid "작업 표시줄 자리가 모자라 실제 위젯은 막대 없이 표시 중. 막대 길이나 그래프 수를 줄이면 막대 표시"
@@ -1291,18 +1211,6 @@ msgid "크기"
 msgstr "Size"
 
 msgctxt "SettingsView"
-msgid "작게"
-msgstr "Small"
-
-msgctxt "SettingsView"
-msgid "보통"
-msgstr "Medium"
-
-msgctxt "SettingsView"
-msgid "크게"
-msgstr "Large"
-
-msgctxt "SettingsView"
 msgid "불투명도"
 msgstr "Opacity"
 
@@ -1327,52 +1235,12 @@ msgid "처음 위치로"
 msgstr "Reset position"
 
 msgctxt "SettingsView"
-msgid "끌어서 이동. 더블클릭하면 설정, 우클릭하면 메뉴"
-msgstr "Drag to move. Double-click for settings, right-click for the menu"
-
-msgctxt "MeterCard"
-msgid "화면만"
-msgstr "Screen only"
-
-msgctxt "MeterCard"
-msgid "작업 표시줄만"
-msgstr "Taskbar only"
-
-msgctxt "MeterCard"
-msgid "메뉴 막대만"
-msgstr "Menu bar only"
-
-msgctxt "GraphPicks"
-msgid "{} 그래프 접기"
-msgstr "Collapse {} graphs"
-
-msgctxt "GraphPicks"
-msgid "{} 그래프 펼치기"
-msgstr "Expand {} graphs"
-
-msgctxt "GraphPicks"
-msgid "다시 표시"
-msgstr "Show again"
-
-msgctxt "GraphPicks"
-msgid "{} 다시 표시"
-msgstr "Show {} again"
-
-msgctxt "SettingsView"
-msgid "표시할 그래프"
-msgstr "Graphs to show"
-
-msgctxt "SettingsView"
 msgid "작업 표시줄"
 msgstr "Taskbar"
 
 msgctxt "CardPreview"
 msgid "위젯에 표시할 사용량 없음"
 msgstr "No usage to show in the widget"
-
-msgctxt "AccountInk"
-msgid "위젯과 같게"
-msgstr "Same as widget"
 
 msgctxt "WidgetLook"
 msgid "계정 보기"
@@ -1486,18 +1354,6 @@ msgctxt "WidgetLook"
 msgid "끄면 라벨과 값만 표시"
 msgstr "When off, only labels and values are shown"
 
-msgctxt "GraphPicks"
-msgid "{} 표시"
-msgstr "Show {}"
-
-msgctxt "SettingsView"
-msgid "표시할 그래프, 모양, 배치, 글자 색을 기본값으로 되돌림. 켜기·끄기와 다른 위젯 설정은 유지"
-msgstr "Resets graphs to show, appearance, layout and text colors to defaults. Keeps the on/off switch and the other widget's settings"
-
-msgctxt "SettingsView"
-msgid "새 계정과 그래프는 자동으로 표시"
-msgstr "New accounts and graphs appear automatically"
-
 msgctxt "WidgetLook"
 msgid "배치와 모양"
 msgstr "Layout and appearance"
@@ -1509,3 +1365,91 @@ msgstr "Click for the menu, right-click for the next account"
 msgctxt "WidgetLook"
 msgid "클릭하면 다음 계정, 더블클릭하면 설정"
 msgstr "Click for the next account, double-click for settings"
+
+msgctxt "SettingsView"
+msgid "여러 개 선택 가능. 선택한 모니터가 없으면 주 모니터에 표시"
+msgstr "Choose one or more. Uses the primary monitor if none of them is connected"
+
+msgctxt "SettingsView"
+msgid "주 모니터"
+msgstr "Primary monitor"
+
+msgctxt "SettingsView"
+msgid "모든 모니터"
+msgstr "All monitors"
+
+msgctxt "AccountPicks"
+msgid "{} 설정 접기"
+msgstr "Collapse {} settings"
+
+msgctxt "AccountPicks"
+msgid "{} 설정 펼치기"
+msgstr "Expand {} settings"
+
+msgctxt "AccountPicks"
+msgid "{} 표시"
+msgstr "Show {}"
+
+msgctxt "AccountPicks"
+msgid "글자 색"
+msgstr "Text color"
+
+msgctxt "AccountPicks"
+msgid "잘 안 보이는 색"
+msgstr "Hard to see"
+
+msgctxt "AccountPicks"
+msgid "{} 글자 색"
+msgstr "{} text color"
+
+msgctxt "AccountPicks"
+msgid "위젯과 같게"
+msgstr "Same as widget"
+
+msgctxt "AccountPicks"
+msgid "기본"
+msgstr "Default"
+
+msgctxt "AccountPicks"
+msgid "자동"
+msgstr "Auto"
+
+msgctxt "AccountPicks"
+msgid "직접 입력"
+msgstr "Custom"
+
+msgctxt "SettingsView"
+msgid "배치와 모양, 계정별 그래프와 글자 색을 기본값으로 되돌림. 켜기·끄기와 다른 위젯 설정은 유지"
+msgstr "Resets layout, appearance, and each account's graphs and text color to defaults. Keeps the on/off switch and the other widget's settings"
+
+msgctxt "SettingsView"
+msgid "계정"
+msgstr "Accounts"
+
+msgctxt "SettingsView"
+msgid "펼치면 그래프와 글자 색 선택. 새 계정과 그래프는 자동으로 표시"
+msgstr "Expand to choose graphs and text color. New accounts and graphs appear automatically"
+
+msgctxt "WidgetLook"
+msgid "화면 위젯을 우클릭해도 전환 가능"
+msgstr "You can also right-click the on-screen widget to switch"
+
+msgctxt "SettingsView"
+msgid "한 계정에 표시하는 그래프가 최대 {}개라 그만큼만 쌓음"
+msgstr "Stacks up to {}, the most graphs shown for one account"
+
+msgctxt "SettingsView"
+msgid "계정마다 그래프를 위아래로 쌓음. 3줄부터 글자가 작아짐"
+msgstr "Stacks each account's graphs. Text gets smaller from 3 rows"
+
+msgctxt "SettingsView"
+msgid "줄"
+msgstr "rows"
+
+msgctxt "SettingsView"
+msgid "끌어서 이동. 톱니바퀴를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시"
+msgstr "Drag to move. Click the gear for settings. Stays behind the settings window while you use it"
+
+msgctxt "SettingsView"
+msgid "기본 100%"
+msgstr "Default 100%"

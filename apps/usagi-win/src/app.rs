@@ -146,25 +146,13 @@ impl App {
         }
     }
 
-    /// "primary" | "all" | 모니터 장치 이름(\\.\DISPLAY2)
-    fn monitor_pref(&self) -> String {
-        self.ctl.state().pref_str("monitor", "primary")
-    }
-
     // -------------------------------------------------------------- 위젯 (모니터별)
 
     /// 설정한 모니터의 작업 표시줄마다 위젯 하나. 모니터가 빠지면 주 모니터로.
     fn sync_widgets(&mut self) {
         let bars = win::taskbars();
-        let pref = self.monitor_pref();
-        let mut targets: Vec<&win::Taskbar> = match pref.as_str() {
-            "all" => bars.iter().collect(),
-            "primary" => bars.iter().filter(|b| b.primary).collect(),
-            device => bars.iter().filter(|b| b.device.eq_ignore_ascii_case(device)).collect(),
-        };
-        if targets.is_empty() {
-            targets = bars.iter().filter(|b| b.primary).collect();
-        }
+        let on = usagi_core::monitors::shown(&usagi_core::monitors::pref(self.ctl.state()), &bars.iter().map(|b| (b.device.as_str(), b.primary)).collect::<Vec<_>>());
+        let targets: Vec<&win::Taskbar> = bars.iter().zip(on).filter(|(_, on)| *on).map(|(b, _)| b).collect();
         // 더는 대상이 아닌 위젯 정리. 자식 창은 탐색기가 다시 시작되면 옛 작업 표시줄과 함께 없어지므로 새로 만듦
         // (없어진 창의 번호가 다른 창에 다시 쓰였을 수 있어서 우리 위젯 창인지까지 확인)
         let own = |hwnd: HWND| unsafe { IsWindow(hwnd) } != 0 && win::class_name(hwnd) == WIDGET_CLASS;
@@ -219,6 +207,15 @@ impl App {
         if let Some(w) = &mut self.screen {
             w.replace();
         }
+        self.sync_card_stack();
+    }
+
+    /// 앞 창이 설정 창이면 화면 위젯이 그 뒤로, 다른 창이면 다시 항상 위
+    fn sync_card_stack(&mut self) {
+        let Some(card) = &mut self.screen else { return };
+        let (front, mut pid) = (unsafe { GetForegroundWindow() }, 0);
+        unsafe { GetWindowThreadProcessId(front, &mut pid) };
+        card.set_under(if self.settings.as_ref().is_some_and(|s| s.pid() == pid) { front } else { null_mut() });
     }
 
     fn reposition_widgets(&mut self) {
@@ -316,7 +313,7 @@ impl App {
         if let (Target::Bar, Some(pages)) = (target, &pages) {
             sections = vec![sections.swap_remove(pages.current)];
         }
-        Content { sections, pages, rabbit: None, ink: self.ink, show: self.show(target) }
+        Content { sections, pages, lines: widget_graphs::lines(self.ctl.state()), rabbit: None, ink: self.ink, show: self.show(target) }
     }
 
     /// 하나씩 보는 위젯을 다음(`back`은 이전) 계정으로. 넘길 계정이 없으면 false
@@ -326,6 +323,12 @@ impl App {
         let turned = !fx.is_empty();
         self.run(fx);
         turned
+    }
+
+    /// 위젯 우클릭: 퍼센트 ↔ 남은 시간, 둘 다 보는 중이면 순서 바꾸기
+    fn toggle_values(&mut self, target: Target) {
+        let fx = self.ctl.toggle_mode(target);
+        self.run(fx);
     }
 
     fn press(&mut self) {
@@ -622,6 +625,7 @@ impl App {
                 json!({
                     "id": m.device,
                     "label": label,
+                    "primary": m.primary,
                 })
             })
             .collect();
@@ -645,7 +649,7 @@ impl App {
 
     // -------------------------------------------------------------- 트레이 메뉴
 
-    /// 누를 때마다 새로 만듦 (언어를 바꿔도 다음에 열 때 바로 반영). 화면 위젯을 우클릭해도 같은 메뉴.
+    /// 누를 때마다 새로 만듦 (언어를 바꿔도 다음에 열 때 바로 반영).
     /// `target`은 표시 값을 바꿀 위젯
     fn tray_menu(&mut self, target: Target) {
         let items = [
@@ -685,10 +689,7 @@ impl App {
                 let fx = self.ctl.set_pref("widget", json!(!widget_on));
                 self.run(fx);
             }
-            6 => {
-                let fx = self.ctl.toggle_mode(target);
-                self.run(fx);
-            }
+            6 => self.toggle_values(target),
             5 => {
                 let fx = self.ctl.set_pref("screenWidget", json!(!screen_on));
                 self.run(fx);
@@ -698,9 +699,10 @@ impl App {
         }
     }
 
-    fn handle_screen_widget(&mut self, msg: u32) -> Option<LRESULT> {
-        self.screen.as_ref()?;
-        if msg == WM_LBUTTONDBLCLK && self.double_click(Target::Screen) {
+    fn handle_screen_widget(&mut self, msg: u32, lp: LPARAM) -> Option<LRESULT> {
+        let at = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+        let gear = self.screen.as_ref()?.over_gear(at);
+        if msg == WM_LBUTTONDBLCLK && !gear && self.double_click(Target::Screen) {
             return Some(0);
         }
         if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
@@ -709,7 +711,7 @@ impl App {
         let w = self.screen.as_mut()?;
         match msg {
             WM_MOUSEACTIVATE => return Some(MA_NOACTIVATE as LRESULT),
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => w.drag_start(),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => w.drag_start(at),
             WM_MOUSEMOVE => w.drag_move(),
             // 놓았거나, 다른 창이 마우스를 가져가서 끌기가 끊김
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
@@ -719,10 +721,11 @@ impl App {
                         self.redraw();
                     }
                     Some(CardRelease::Click) => self.turned = self.turn_account(Target::Screen, false),
+                    Some(CardRelease::Settings) => self.open_settings(),
                     None => {}
                 }
             }
-            WM_RBUTTONUP => self.tray_menu(Target::Screen),
+            WM_RBUTTONUP => self.toggle_values(Target::Screen),
             WM_RBUTTONDOWN | WM_CONTEXTMENU => {}
             _ => return None,
         }
@@ -743,9 +746,7 @@ impl App {
                     self.turned.then_some(0)
                 }
                 WM_RBUTTONUP => {
-                    // 퍼센트 ↔ 남은 시간, 둘 다 보는 중이면 순서 바꾸기
-                    let fx = self.ctl.toggle_mode(Target::Bar);
-                    self.run(fx);
+                    self.toggle_values(Target::Bar);
                     Some(0)
                 }
                 WM_RBUTTONDOWN | WM_CONTEXTMENU => Some(0),
@@ -753,7 +754,7 @@ impl App {
             };
         }
         if self.screen.as_ref().is_some_and(|w| w.hwnd == hwnd) {
-            return self.handle_screen_widget(msg);
+            return self.handle_screen_widget(msg, lp);
         }
         if hwnd != self.host {
             return None;
@@ -815,6 +816,7 @@ impl App {
                 // 앞 창이 바뀜: 작업 표시줄 버튼이 늘거나 줄었을 수 있으니 곧 다시 확인 (지문이 바뀌었을 때만 실제로 잼)
                 crate::uia::poke();
                 self.reposition_widgets();
+                self.sync_card_stack();
                 Some(0)
             }
             WM_SHOW_SETTINGS => {

@@ -165,8 +165,8 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
                                 "beforeOff": alert.before_off,
                                 "left": meter_left(state, &key),
                                 // 작업 표시줄 위젯(메뉴 막대)과 화면 위젯에 표시하는지
-                                "bar": graph_shown(state, Target::Bar, &key),
-                                "screen": graph_shown(state, Target::Screen, &key),
+                                "bar": a.show && graph_shown(state, Target::Bar, &key),
+                                "screen": a.show && graph_shown(state, Target::Screen, &key),
                                 "hasOwnBasis": state.0.get("prefs").and_then(|p| p.get("basis_meters")).and_then(|m| m.get(&key)).is_some(),
                                 "label": texts::meter_label(&m.label),
                                 "ratio": m.ratio,
@@ -185,9 +185,9 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
                 .unwrap_or_default();
             // 위젯별로 표시하는 그래프: 0 없음, 1 일부, 2 전부
             let [bar, screen] = Target::BOTH
-                .map(|t| account_shown(state, t, &a.id, view.into_iter().flat_map(|v| &v.meters).map(|m| m.label.as_str())) as u8);
+                .map(|t| if a.show { account_shown(state, t, &a.id, view.into_iter().flat_map(|v| &v.meters).map(|m| m.label.as_str())) as u8 } else { 0 });
             json!({
-                "id": a.id, "provider": a.provider, "dir": a.dir, "label": a.label, "show": a.show,
+                "id": a.id, "provider": a.provider, "dir": a.dir, "label": a.label,
                 "bar": bar, "screen": screen,
                 // 위젯별 글자 색 ("default"면 위젯 설정을 따름)
                 "ink": own_ink(state, Target::Bar, &a.id).unwrap_or("default"),

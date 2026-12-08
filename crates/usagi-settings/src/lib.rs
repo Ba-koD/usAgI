@@ -50,17 +50,18 @@ fn wire_actions(view: &SettingsView) {
     actions.on_screen_opacity_preview(|percent, active| send(json!({"cmd":"screenWidgetOpacity","value":active.then_some(percent)})));
     actions.on_widget_bar_preview(|px, active| send(json!({"cmd":"widgetBarLength","value":active.then_some(px)})));
     let weak = view.as_weak();
-    actions.on_pref(move |key, value| {
+    actions.on_pick_monitor(move |i| {
+        if let Some(value) = weak.upgrade().and_then(|view| view_state::pick_monitor(&view, i as usize)) {
+            send(json!({"cmd":"pref","key":"monitor","value":value}));
+        }
+    });
+    actions.on_pref(|key, value| {
         let key = key.as_str();
         let value = match key {
-            // 갱신 주기(분): 미리 정한 값이나 직접 입력한 값. 화면 위젯 불투명도(%)
-            "refresh" | "screenWidgetOpacity" => value.parse::<f64>().ok().filter(|m| m.is_finite()).map(|m| json!(m)),
-            "monitor" => weak
-                .upgrade()
-                .and_then(|v| v.get_monitor_ids().row_data(value.parse().ok()?))
-                .map(|id| json!(id.as_str())),
-            "side" | "mode" | "valueOrder" | "basis" | "theme" | "logo" | "locale" | "menubarRows" | "menubarInk" | "widgetView"
-            | "screenWidgetSize" | "screenWidgetMode" | "screenWidgetOrder" | "screenWidgetInk" | "screenWidgetView" => Some(json!(value.as_str())),
+            // 갱신 주기(분): 미리 정한 값이나 직접 입력한 값. 화면 위젯 크기·불투명도(%), 줄 수
+            "refresh" | "screenWidgetSize" | "screenWidgetOpacity" | "menubarRows" => value.parse::<f64>().ok().filter(|m| m.is_finite()).map(|m| json!(m)),
+            "monitor" | "side" | "mode" | "valueOrder" | "basis" | "theme" | "logo" | "locale" | "menubarInk" | "widgetView"
+            | "screenWidgetMode" | "screenWidgetOrder" | "screenWidgetInk" | "screenWidgetView" => Some(json!(value.as_str())),
             // 화면 위젯을 처음 위치로
             "screenWidgetAt" => Some(Value::Null),
             // 막대 길이(px). "default"면 기본으로
@@ -81,7 +82,6 @@ fn wire_actions(view: &SettingsView) {
             "accountInk" => json!({"cmd":cmd,"id":id,"target":"bar","value":value}),
             "screenAccountInk" => json!({"cmd":"accountInk","id":id,"target":"screen","value":value}),
             "label" => json!({"cmd":"account","id":id,"field":cmd,"value":value}),
-            "show" => json!({"cmd":"account","id":id,"field":cmd,"value":value=="true"}),
             "collapse" => json!({"cmd":cmd,"id":id,"value":value=="true"}),
             // 본체의 답을 기다리지 않고 목록을 바로 옮김. 줄을 빼서 넣으므로 나머지 카드는 그대로 남음
             "move" => {

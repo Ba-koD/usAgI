@@ -138,6 +138,24 @@ pub(crate) fn turn(state: &mut State, target: Target, ids: &[String], back: bool
     true
 }
 
+/// 고를 수 있는 가장 많은 줄 수
+pub const MAX_LINES: usize = 6;
+
+/// 작업 표시줄 위젯·메뉴 막대에서 그래프를 위아래로 쌓는 줄 수 ("menubarRows": 1~6, 기본 2줄). 0.7.0까지는 "one" | "two"로 저장
+pub fn lines(state: &State) -> usize {
+    match state.pref_f64("menubarRows") {
+        Some(n) => (n as usize).clamp(1, MAX_LINES),
+        None if state.pref_str("menubarRows", "two") == "one" => 1,
+        None => 2,
+    }
+}
+
+/// 그래프를 `lines`줄로 쌓을 때 한 열에 넣을 개수. 열 수는 가장 적게, 개수는 고르게 (3줄에 4개면 2개씩 두 열)
+pub fn per_column(graphs: usize, lines: usize) -> usize {
+    let columns = graphs.div_ceil(lines.max(1)).max(1);
+    graphs.div_ceil(columns).max(1)
+}
+
 /// 저장된 목록. 위젯별로 나눈 적이 없으면 화면 위젯도 작업 표시줄·메뉴 막대와 같음
 fn saved(state: &State, target: Target) -> Option<&Map<String, Value>> {
     let prefs = state.0.get("prefs")?;
@@ -172,7 +190,32 @@ fn set_account(map: &mut Map<String, Value>, account: &str, on: bool) {
     }
 }
 
-/// 설정 창에서 넣고 뺌. `key`가 "계정:"이면 계정 전체, `target`이 "bar"·"screen"이 아니면 모든 위젯.
+/// 이 위젯에 보이는 그래프가 있을 수 있는 계정인지
+fn in_widget(state: &State, target: Target, account: &str) -> bool {
+    graph_shown(state, target, account) || saved(state, target).is_some_and(|map| map.iter().any(|(k, v)| k.starts_with(account) && v == true))
+}
+
+fn account_entry<'a>(state: &'a mut State, account: &str) -> Option<&'a mut Map<String, Value>> {
+    let id = account.trim_end_matches(':');
+    state.0.get_mut("accounts")?.as_array_mut()?.iter_mut().find(|a| a["id"] == id)?.as_object_mut()
+}
+
+/// 모든 위젯에서 뺀 계정(accounts의 show가 false)을 위젯별 설정으로 바꿈: 두 위젯에서 모두 뺀 상태
+fn unhide(state: &mut State, account: &str) {
+    if account_entry(state, account).is_none_or(|a| a.get("show") != Some(&json!(false))) {
+        return;
+    }
+    for target in Target::BOTH {
+        if let Some(map) = state.0["prefs"][target.keys().graphs].as_object_mut() {
+            set_account(map, account, false);
+        }
+    }
+    if let Some(entry) = account_entry(state, account) {
+        entry.insert("show".into(), json!(true));
+    }
+}
+
+/// 설정 창에서 넣고 뺌. 모든 위젯에서 빼면 토끼와 아이콘 설명에서도 빠짐. `key`가 "계정:"이면 계정 전체, `target`이 "bar"·"screen"이 아니면 모든 위젯.
 /// `graphs`(그 계정의 모든 그래프 키)가 모두 같아지면 계정 전체로 저장해 새 그래프도 따라가게 함
 pub fn apply(state: &mut State, msg: &Value) {
     let (Some(key), Some(on)) = (msg["key"].as_str().filter(|k| k.contains(':')), msg["value"].as_bool()) else { return };
@@ -180,6 +223,7 @@ pub fn apply(state: &mut State, msg: &Value) {
     let only = msg["target"].as_str().and_then(Target::of);
     let graphs: Vec<&str> = msg["graphs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     split_graphs(state);
+    unhide(state, account);
     for target in Target::BOTH.into_iter().filter(|t| only.is_none_or(|only| only == *t)) {
         let whole = key == account
             || (graphs.contains(&key) && graphs.iter().all(|g| *g == key || graph_shown(state, target, g) == on));
@@ -188,6 +232,11 @@ pub fn apply(state: &mut State, msg: &Value) {
             set_account(map, account, on);
         } else {
             map.insert(key.into(), json!(on));
+        }
+    }
+    if !Target::BOTH.into_iter().any(|t| in_widget(state, t, account)) {
+        if let Some(entry) = account_entry(state, account) {
+            entry.insert("show".into(), json!(false));
         }
     }
 }
@@ -203,6 +252,9 @@ fn split_graphs(state: &mut State) {
 /// 위젯 하나의 그래프와 모양을 기본값으로
 pub(crate) fn reset(state: &mut State, target: Target) {
     split_graphs(state);
+    for account in accounts::load(state) {
+        unhide(state, &alert_key(&account.id, ""));
+    }
     let keys = target.keys();
     state.set_pref(keys.graphs, json!({}));
     if let Some(prefs) = state.0.get_mut("prefs").and_then(Value::as_object_mut) {
@@ -263,6 +315,27 @@ mod tests {
     }
 
     #[test]
+    fn an_account_hidden_everywhere_comes_back_to_one_widget() {
+        let mut s = state(json!({"widget_meters": {"claude-1:주간": false}}));
+        s.0.insert("accounts".into(), json!([{"id": "claude-1", "provider": "claude", "dir": "x", "show": false}]));
+        let visible = |s: &State| s.0["accounts"][0]["show"].clone();
+        // 예전 버전의 계정 스위치로 숨긴 계정
+        set(&mut s, "claude-1:", "screen", true);
+        assert_eq!((visible(&s), shown(&s, GRAPHS[0]), shown(&s, GRAPHS[1])), (json!(true), [false, true], [false, true]));
+        // 그래프 하나만 남아도 보이는 계정, 마지막까지 빼면 숨긴 계정
+        set(&mut s, GRAPHS[0], "screen", false);
+        assert_eq!(visible(&s), true);
+        set(&mut s, GRAPHS[1], "screen", false);
+        assert_eq!(visible(&s), false);
+        set(&mut s, GRAPHS[1], "bar", true);
+        assert_eq!((visible(&s), shown(&s, GRAPHS[0]), shown(&s, GRAPHS[1])), (json!(true), [false, false], [true, false]));
+        // 초기화한 위젯에만 다시 표시
+        set(&mut s, GRAPHS[1], "bar", false);
+        reset(&mut s, Target::Bar);
+        assert_eq!((visible(&s), shown(&s, GRAPHS[0])), (json!(true), [true, false]));
+    }
+
+    #[test]
     fn one_at_a_time_goes_round_the_accounts_of_that_widget() {
         let ids = ["a", "b", "c"].map(String::from);
         let at = |s: &State, target, ids: &[&str]| pages(s, target, &ids.iter().map(|id| (*id, None)).collect::<Vec<_>>()).map(|p| p.current);
@@ -282,6 +355,14 @@ mod tests {
         assert_eq!(at(&s, Target::Screen, &["b", "a"]), Some(0), "순서를 바꿔도 보던 계정");
         assert_eq!(at(&s, Target::Screen, &["a", "c"]), Some(0), "보던 계정이 빠지면 첫 계정");
         assert!(!turn(&mut s, Target::Screen, &ids[..1], false), "계정이 하나면 넘길 것이 없음");
+    }
+
+    #[test]
+    fn graphs_fill_the_fewest_columns_evenly() {
+        let at = |lines| (0..=7).map(|n| per_column(n, lines)).collect::<Vec<_>>();
+        assert_eq!(at(1), [1, 1, 1, 1, 1, 1, 1, 1]);
+        assert_eq!(at(2), [1, 1, 2, 2, 2, 2, 2, 2]);
+        assert_eq!(at(3), [1, 1, 2, 3, 2, 3, 3, 3]);
     }
 
     #[test]

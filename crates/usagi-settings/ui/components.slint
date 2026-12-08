@@ -74,7 +74,6 @@ export component Stepper inherits HorizontalLayout {
         clicked => { root.set(root.value + 1); } } }
 }
 
-
 // 길이 고르기 막대: 강조색 채움 + 흰 손잡이. 끄는 동안 moved, 놓으면 released
 export component RangeSlider inherits Rectangle {
     in-out property <float> value;
@@ -128,8 +127,7 @@ export component TextField inherits Rectangle {
         accepted => { root.accepted(self.text); } }
 }
 
-
-// 슬라이더 + 숫자 입력 (서로 맞춰 움직임): 위젯 막대 길이, 화면 위젯 불투명도
+// 슬라이더 + 숫자 입력 (서로 맞춰 움직임): 위젯 막대 길이, 화면 위젯 크기·불투명도
 export component SliderInput inherits HorizontalLayout {
     in property <string> label;
     in property <string> unit;
@@ -236,7 +234,7 @@ export struct Account {
     subscription: string,
     // 이 계정의 만료 알림 종류 (계정 종류에 맞는 것만), 하나라도 켜져 있는지
     expiry: [ExpiryItem], expiry-on: bool,
-    show-widget: bool, collapsed: bool, meters: [Meter],
+    collapsed: bool, meters: [Meter],
     // 위젯별로 표시하는 그래프(0 없음, 1 일부, 2 전부)와 그래프 수 설명
     bar: int, screen: int, bar-note: string, screen-note: string,
     // 위젯별 글자 색: "default"(위젯 설정) | "plain" | "brand" | "#RRGGBB", 직접 입력한 색
@@ -250,14 +248,11 @@ export global Debug {
 
 // 위젯마다 따로 두는 모양. mode: percent | time | both, order: percent | time, ink: plain | brand | #RRGGBB, view: all | one
 export struct Look { mode: string, order: string, ink: string, ink-color: color, bars: bool, view: string }
+// 연결된 모니터. on: 위젯 표시, locked: 하나 남은 체크라 풀 수 없음
+export struct MonitorPick { id: string, text: string, on: bool, locked: bool }
 // 본체가 그려 보낸 위젯 그림과 크기. light는 위젯 바탕이 밝은지
 export struct Shot { source: image, width: length, height: length, light: bool, has: bool }
 
-// 지금 켜진 위젯 (macOS 메뉴 막대는 항상 켜짐)
-export global Widgets {
-    in-out property <bool> bar: true;
-    in-out property <bool> screen;
-}
 
 // 창 크기를 바꾸는 중인지 (그동안은 높이 애니메이션 없이 바로 맞춤)
 export global Motion {
@@ -350,6 +345,8 @@ export global Actions {
     in-out property <[RuleCondition]> rule-conditions;
     in-out property <string> rule-summary;
     callback pref(string, string);
+    // 모니터 하나를 켜고 끔 (목록 순서)
+    callback pick-monitor(int);
     callback widget-bar-preview(int, bool);
     callback screen-opacity-preview(int, bool);
     // 색 입력 정리: "#RRGGBB" (잘못된 값은 "")
@@ -491,10 +488,10 @@ export component CardPreview inherits Rectangle {
     in property <int> solid: 100;
     // 위젯을 꺼 둠
     in property <bool> dim;
-    // 카드가 이보다 높거나 상자보다 넓으면 줄임
-    in property <length> room: 400px;
-    private property <float> k: min(1, min((root.width - 32px) / max(1px, root.shot.width), root.room / max(1px, root.shot.height)));
-    height: (root.shot.has ? root.shot.height * root.k : 48px) + 32px;
+    // 크기를 바꾸는 동안의 배율
+    in property <float> grow: 1;
+    // 상자 높이는 정해 두고(설정이 가려지거나 밀리지 않게), 카드가 상자보다 크면 줄임
+    private property <float> k: min(root.grow, min((root.width - 24px) / max(1px, root.shot.width), (root.height - 20px) / max(1px, root.shot.height)));
     border-radius: 10px; border-width: 1px; border-color: Theme.line; clip: true;
     background: Theme.dark ? @linear-gradient(150deg, #24364f 0%, #41587c 100%) : @linear-gradient(150deg, #9db9dd 0%, #cfdef1 100%);
     accessible-role: none;
@@ -812,6 +809,41 @@ component MenuChoice inherits ClickTarget {
         x: 14px; width: max(0px, root.width - 28px); height: self.preferred-height;
         text: root.text; wrap: word-wrap; font-size: Theme.size-body;
         color: root.active ? Theme.accent : Theme.ink;
+        accessible-role: none;
+    }
+}
+
+// 체크 상자: 0 빈칸, 1 일부, 2 체크
+component CheckBox inherits Rectangle {
+    in property <int> value;
+    in property <bool> enabled: true;
+    in property <bool> hovered;
+    in property <bool> focused;
+    width: 18px; height: 18px; border-radius: 5px;
+    border-width: root.value > 0 && !root.focused ? 0px : 1px;
+    border-color: root.focused ? Theme.ink : root.hovered && root.enabled ? Theme.accent : Theme.faint;
+    background: root.value == 0 ? transparent : root.enabled ? Theme.accent : Theme.faint;
+    animate background { duration: 120ms; }
+    if root.value > 0: Image { width: 14px; height: 14px; colorize: #fff;
+        source: root.value == 1 ? @image-url("icons/minus.svg") : @image-url("icons/check.svg"); }
+}
+
+// 여러 개 고르는 팝업 항목: [체크] 이름. 눌러도 팝업은 열린 채로
+component MenuCheck inherits ClickTarget {
+    in property <string> text;
+    in property <bool> checked;
+    label: root.text;
+    accessible-role: checkbox; accessible-checkable: true; accessible-checked: root.checked;
+    height: max(34px, caption.preferred-height + 12px);
+    border-radius: 8px;
+    border-width: root.focused ? 1px : 0px;
+    border-color: Theme.accent;
+    background: root.hovered && root.enabled ? Theme.track : transparent;
+    animate background { duration: 120ms; }
+    CheckBox { x: 12px; y: (parent.height - self.height) / 2; value: root.checked ? 2 : 0; enabled: root.enabled; hovered: root.hovered; }
+    caption := Text {
+        x: 40px; width: max(0px, root.width - 54px); height: self.preferred-height;
+        text: root.text; wrap: word-wrap; font-size: Theme.size-body; color: Theme.ink;
         accessible-role: none;
     }
 }
@@ -1149,7 +1181,6 @@ component CompoundChip inherits ClickTarget {
 
 component MeterCard inherits Rectangle {
     in property <Meter> meter;
-    in property <bool> windows: true;
     in property <bool> folded; in property <bool> alerts-page;
     // 전체 사용량 알림이 켜져 있는지 (꺼져 있으면 알림 줄과 눈금을 흐리게, 누를 수 없음)
     in property <bool> alerts-live: true;
@@ -1182,9 +1213,6 @@ component MeterCard inherits Rectangle {
     private property <length> chip-gap: 6px;
     private property <length> chips-room: root.width - 2 * Theme.gap-l;
     // 칸에 놓는 것: 알림 칩들, 복합 규칙이 없으면 [알림 추가]까지. 복합 규칙은 한 줄씩 그 아래, 그다음 [알림 추가]
-    // 위젯 단추: 켜진 위젯 기준. 둘 다 켜져 있고 한쪽에만 표시하면 그 위젯 이름, 누르면 모든 위젯에 표시
-    private property <bool> one-widget: Widgets.bar && Widgets.screen && root.meter.bar != root.meter.screen;
-    private property <bool> in-widget: root.one-widget || (Widgets.screen && !Widgets.bar ? root.meter.screen : root.meter.bar);
     private property <bool> add-in-grid: root.meter.compound.length == 0;
     private property <[length]> text-widths: [0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px];
     private property <[int]> chip-starts: Actions.chip-rows(root.text-widths, root.meter.alerts.length, alert-measure.preferred-width,
@@ -1215,7 +1243,7 @@ component MeterCard inherits Rectangle {
             clip: true;
             property <length> control-room: self.width - meter-label.preferred-width - root.header-gap;
             property <bool> show-basis-icon: !root.compact-controls || self.control-room >= basis-label.preferred-width
-                + root.compact-button-extra + (root.alerts-page ? 0px : widget-label.preferred-width + root.compact-button-extra + controls.spacing);
+                + root.compact-button-extra;
             meter-label := Caption {
                 x: 0; y: 0; height: root.title-height;
                 width: max(0px, parent.width - (summary.visible ? summary.width + Theme.gap-s
@@ -1233,15 +1261,6 @@ component MeterCard inherits Rectangle {
                 y: (root.title-height - self.height) / 2;
                 width: self.preferred-width; height: 28px; spacing: root.compact-controls ? Theme.gap-xs : 6px;
                 visible: root.meter.exact && root.detail-opacity > 0; opacity: root.detail-opacity;
-                if !root.alerts-page: UiButton {
-                    enabled: !root.folded && root.k >= 0.95;
-                    // 좁은 카드에서 긴 기간 이름과 함께 표시할 공간이 부족하면 위젯 아이콘만 남김
-                    text: !root.compact-controls || meter-header.control-room >= controls.spacing + basis-button.preferred-width
-                        + widget-label.preferred-width + root.compact-button-extra ? widget-label.text : "";
-                    label: widget-label.text; icon: @image-url("icons/eye.svg"); small: true; pill: true;
-                    flush: root.compact-controls; active: root.in-widget;
-                    clicked => { Actions.graph("", root.meter.key, root.one-widget || !root.in-widget); }
-                }
                 basis-button := UiButton {
                     enabled: !root.folded && root.k >= 0.95;
                     text: basis-label.text;
@@ -1249,12 +1268,6 @@ component MeterCard inherits Rectangle {
                     small: true; pill: true; ghost: true; flush: root.compact-controls;
                     clicked => { basis.show(); }
                 }
-            }
-            widget-label := Text {
-                text: root.one-widget ? (!root.meter.bar ? @tr("화면만") : root.windows ? @tr("작업 표시줄만") : @tr("메뉴 막대만"))
-                    : root.windows ? @tr("위젯") : @tr("메뉴 막대");
-                font-size: Theme.size-small; font-weight: 500;
-                visible: false; accessible-role: none;
             }
             basis-label := Text {
                 text: root.meter.left ? @tr("남은 양") : @tr("사용량"); font-size: Theme.size-small; font-weight: 500;
@@ -1464,8 +1477,6 @@ export component AccountCard inherits Panel {
     // 카드 높이는 내용(접기 진행을 따르는 그래프 카드·아래쪽 줄)을 그대로 따라감. 줄 사이 간격은 각 줄이 위쪽에 가짐
     inset: Theme.pad; gap: 0px;
     in property <Account> entry; in property <bool> alerts-page;
-    // Mac은 위젯 대신 메뉴 막대
-    in property <bool> windows: true;
     // 전체 설정의 사용량·만료 알림이 켜져 있는지 (꺼져 있으면 그래프 알림 줄과 만료 알림 단추 비활성화)
     in property <bool> usage-global: true; in property <bool> expiry-global: true;
     in property <bool> first; in property <bool> last; in property <int> position;
@@ -1612,11 +1623,6 @@ export component AccountCard inherits Panel {
                     label: @tr("사용량 페이지"); small: true; pill: true; ghost: true;
                     clicked => { Actions.account("openUsage", root.entry.provider, ""); }
                 } }
-                if !root.alerts-page: CenterItem { HorizontalLayout { spacing: Theme.gap-s;
-                    if root.room > 520px: CenterItem { Hint { text: root.windows ? @tr("위젯") : @tr("메뉴 막대"); } }
-                    CenterItem { Toggle { label: root.windows ? @tr("계정 위젯 표시") : @tr("계정 메뉴 막대 표시"); checked: root.entry.show-widget;
-                        clicked => { Actions.account("show", root.entry.id, !root.entry.show-widget ? "true" : "false"); } } }
-                } }
                 if !root.alerts-page: CenterItem { UiButton {
                     icon: root.folded ? @image-url("icons/fold-right.svg") : @image-url("icons/fold.svg"); label: root.folded ? @tr("펼치기") : @tr("접기"); small: true; ghost: true;
                     border-width: 0px; clicked => { Actions.account("collapse", root.entry.id, !root.folded ? "true" : "false"); }
@@ -1668,7 +1674,7 @@ export component AccountCard inherits Panel {
         for meter in root.entry.meters: MeterCard {
             horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
             meter: meter; folded: root.folded; k: root.k; alerts-page: root.alerts-page; wide: root.meter-width >= 400px; intro: !root.settled;
-            alerts-live: root.usage-global; windows: root.windows;
+            alerts-live: root.usage-global;
         }
     }
     if root.entry.meters.length > 0 && !root.meters-in-row: VerticalLayout {
@@ -1676,7 +1682,7 @@ export component AccountCard inherits Panel {
         for meter in root.entry.meters: MeterCard {
             horizontal-stretch: 1;
             meter: meter; folded: root.folded; k: root.k; alerts-page: root.alerts-page; wide: root.meter-width >= 400px; intro: !root.settled;
-            alerts-live: root.usage-global; windows: root.windows;
+            alerts-live: root.usage-global;
         }
     }
     if !root.alerts-page: VerticalLayout {
@@ -1707,22 +1713,29 @@ export component AccountCard inherits Panel {
     }
 }
 
-// 고르기 칸: [현재 값  ⌄] 누르면 아래에 목록 (다른 입력 칸과 같은 모양)
+// 고르기 칸: [현재 값  ⌄] 누르면 아래에 목록 (다른 입력 칸과 같은 모양).
+// picks: 목록 아래 체크로 여러 개 고르는 항목. 체크로 고른 상태면 current는 -1이고 summary를 보여 줌
 export component Dropdown inherits ClickTarget {
     in property <[string]> model;
     in property <int> current;
+    in property <[MonitorPick]> picks;
+    in property <string> summary;
+    callback picked(int);
+    private property <string> shown: root.current < 0 ? root.summary : root.model[root.current];
+    private property <string> dbg: Debug.open;
+    changed dbg => { if root.dbg == "picks" && root.picks.length > 0 { menu.show(); } }
     in property <length> popup-width: root.width;
     callback selected(int);
     height: 36px; border-radius: 10px; border-width: 1px;
     border-color: root.focused ? Theme.accent : root.hovered ? Theme.line-hot : Theme.field-line;
     background: Theme.field;
-    accessible-role: combobox; accessible-value: root.model[root.current];
+    accessible-role: combobox; accessible-value: root.shown;
     accessible-expandable: true; accessible-expanded: menu.is-open;
     accessible-action-expand => { if root.enabled { menu.show(); } }
     animate border-color { duration: 120ms; }
     clicked => { menu.show(); }
     HorizontalLayout { padding-left: 12px; padding-right: 10px; spacing: 8px;
-        Text { text: root.model[root.current]; color: Theme.ink; font-size: Theme.size-body; vertical-alignment: center;
+        Text { text: root.shown; color: Theme.ink; font-size: Theme.size-body; vertical-alignment: center;
             horizontal-stretch: 1; overflow: elide; accessible-role: none; }
         CenterItem { Image { width: 14px; height: 14px; source: @image-url("icons/fold.svg"); colorize: Theme.sub; } }
     }
@@ -1740,6 +1753,8 @@ export component Dropdown inherits ClickTarget {
                     width: list.visible-width; height: self.preferred-height; spacing: 2px;
                     for t[i] in root.model: MenuChoice { text: t; active: i == root.current;
                         clicked => { root.selected(i); menu.close(); } }
+                    if root.picks.length > 0: VerticalLayout { padding: 4px; Rule {} }
+                    for p[i] in root.picks: MenuCheck { text: p.text; checked: p.on; enabled: !p.locked; clicked => { root.picked(i); } }
                 }
             }
         }
@@ -1796,104 +1811,83 @@ export component ColorInput inherits HorizontalLayout {
     } }
 }
 
-// 위젯 하나에서 계정 하나의 글자 색: [로고] 이름 [색] [위젯과 같게 | 기본 | 자동 | 직접 입력]
-export component AccountInk inherits HorizontalLayout {
-    in property <Account> entry;
-    in property <string> first-color;
-    in property <bool> enabled: true;
-    // 화면 위젯의 색 (아니면 작업 표시줄 위젯·메뉴 막대)
-    in property <bool> screen;
-    // 위젯 바탕이 밝은지, 그걸 아는지 (미리 보기가 있을 때)
-    in property <bool> light; in property <bool> light-known;
-    private property <string> ink: root.screen ? root.entry.screen-ink : root.entry.bar-ink;
-    private property <color> ink-color: root.screen ? root.entry.screen-ink-color : root.entry.bar-ink-color;
-    private property <int> mode: root.ink == "default" ? 0 : root.ink == "plain" ? 1 : root.ink == "brand" ? 2 : 3;
-    function set(value: string) { Actions.account(root.screen ? "screenAccountInk" : "accountInk", root.entry.id, value); }
-    height: 40px; spacing: Theme.gap-m;
-    CenterItem { Image {
-        width: 20px; height: 20px;
-        source: root.entry.provider == "claude" ? @image-url("icons/claude.svg")
-            : root.entry.provider == "antigravity" ? @image-url("icons/antigravity.svg") : @image-url("icons/codex.svg");
-        colorize: root.entry.provider == "claude" ? #d97757 : root.entry.provider == "antigravity" ? #4285f4 : Theme.ink;
-    } }
-    VerticalLayout { alignment: center; horizontal-stretch: 1; min-width: 0px; spacing: 1px;
-        Caption { text: root.entry.title; font-size: Theme.size-body; min-width: 0px; wrap: no-wrap; overflow: elide; }
-        if root.mode == 3 && root.light-known && Actions.hard-to-see(root.ink-color, root.light): Hint {
-            text: @tr("잘 안 보이는 색"); color: Theme.warn; min-width: 0px; wrap: no-wrap; overflow: elide; }
-    }
-    if root.mode == 3: ColorInput { enabled: root.enabled; value: root.ink; color: root.ink-color;
-        edited(v) => { root.set(v); } }
-    CenterItem { Dropdown {
-        width: 124px; label: @tr("{} 글자 색", root.entry.title); enabled: root.enabled;
-        model: [@tr("위젯과 같게"), @tr("기본"), @tr("자동"), @tr("직접 입력")]; current: root.mode;
-        selected(i) => { if i != root.mode { root.set(i == 0 ? "default" : i == 1 ? "plain" : i == 2 ? "brand" : root.first-color); } }
-    } }
-}
-
 // 표의 체크 칸: 0 제외, 1 일부, 2 표시. 칸 전체를 누를 수 있음
 component CheckCell inherits ClickTarget {
     in property <int> value;
     accessible-role: checkbox; accessible-checkable: true; accessible-checked: root.value == 2;
     width: 48px;
-    Rectangle {
-        width: 18px; height: 18px; border-radius: 5px;
-        border-width: root.value > 0 && !root.focused ? 0px : 1px;
-        border-color: root.focused ? Theme.ink : root.hovered && root.enabled ? Theme.accent : Theme.faint;
-        background: root.value == 0 ? transparent : root.enabled ? Theme.accent : Theme.faint;
-        animate background { duration: 120ms; }
-        if root.value > 0: Image { width: 14px; height: 14px; colorize: #fff;
-            source: root.value == 1 ? @image-url("icons/minus.svg") : @image-url("icons/check.svg"); }
-    }
+    CheckBox { x: parent.width - self.width; value: root.value; enabled: root.enabled; hovered: root.hovered; focused: root.focused; }
 }
 
-// 위젯 하나에서 계정 하나의 표시: [펼치기] [로고] 이름 [체크]. 펼치면 그래프마다 같은 칸.
+// 위젯 하나에서 계정 하나의 설정: [펼치기] [로고] 이름 [체크]. 펼치면 글자 색과 그래프마다 체크.
 // 체크는 기본으로 모두 켜져 있고, 뺀 것만 저장됨
-export component GraphPicks inherits VerticalLayout {
+export component AccountPicks inherits VerticalLayout {
     in property <Account> entry;
     in property <bool> enabled: true;
-    // 화면 위젯의 표시 (아니면 작업 표시줄 위젯·메뉴 막대)
+    // 화면 위젯의 설정 (아니면 작업 표시줄 위젯·메뉴 막대)
     in property <bool> screen;
+    // 직접 입력을 고르면 처음 쓸 색
+    in property <string> first-color;
+    // 위젯 바탕이 밝은지, 그걸 아는지 (미리 보기가 있을 때)
+    in property <bool> light; in property <bool> light-known;
     private property <string> target: root.screen ? "screen" : "bar";
+    private property <int> shown: root.screen ? root.entry.screen : root.entry.bar;
+    private property <string> ink: root.screen ? root.entry.screen-ink : root.entry.bar-ink;
+    private property <color> ink-color: root.screen ? root.entry.screen-ink-color : root.entry.bar-ink-color;
+    private property <int> ink-mode: root.ink == "default" || root.ink == "" ? 0 : root.ink == "plain" ? 1 : root.ink == "brand" ? 2 : 3;
+    function set-ink(value: string) { Actions.account(root.screen ? "screenAccountInk" : "accountInk", root.entry.id, value); }
     in-out property <bool> open;
-    private property <bool> several: root.entry.show-widget && root.entry.meters.length > 1;
-    private property <float> k: root.open && root.several ? 1 : 0;
+    private property <float> k: root.open ? 1 : 0;
     animate k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     private property <string> dbg: Debug.open;
     changed dbg => { if root.dbg == "graphs:" + root.entry.id { root.open = true; } }
     HorizontalLayout { height: 40px;
         head := ClickTarget {
-            horizontal-stretch: 1; min-width: 0px; enabled: root.several;
+            horizontal-stretch: 1; min-width: 0px;
             clicked => { root.open = !root.open; }
-            label: root.open ? @tr("{} 그래프 접기", root.entry.title) : @tr("{} 그래프 펼치기", root.entry.title);
+            label: root.open ? @tr("{} 설정 접기", root.entry.title) : @tr("{} 설정 펼치기", root.entry.title);
             HorizontalLayout {
                 Rectangle { width: 24px;
-                    if root.several: Image { x: 0; width: 16px; height: 16px;
+                    Image { x: 0; width: 16px; height: 16px;
                         colorize: head.focused ? Theme.accent : head.hovered ? Theme.ink : Theme.faint;
                         source: root.open ? @image-url("icons/fold.svg") : @image-url("icons/fold-right.svg"); } }
                 CenterItem { Image {
-                    width: 20px; height: 20px; opacity: root.entry.show-widget ? 1 : 0.45;
+                    width: 20px; height: 20px; opacity: root.shown > 0 ? 1 : 0.45;
                     source: root.entry.provider == "claude" ? @image-url("icons/claude.svg")
                         : root.entry.provider == "antigravity" ? @image-url("icons/antigravity.svg") : @image-url("icons/codex.svg");
                     colorize: root.entry.provider == "claude" ? #d97757 : root.entry.provider == "antigravity" ? #4285f4 : Theme.ink;
                 } }
                 VerticalLayout { alignment: center; horizontal-stretch: 1; min-width: 0px; spacing: 1px; padding-left: Theme.gap-m;
-                    Caption { text: root.entry.title; color: root.entry.show-widget ? Theme.ink : Theme.faint; font-size: Theme.size-body; min-width: 0px; wrap: no-wrap; overflow: elide; }
+                    Caption { text: root.entry.title; color: root.shown > 0 ? Theme.ink : Theme.faint; font-size: Theme.size-body; min-width: 0px; wrap: no-wrap; overflow: elide; }
                     Hint { text: root.screen ? root.entry.screen-note : root.entry.bar-note; min-width: 0px; wrap: no-wrap; overflow: elide; }
                 }
             }
         }
-        if root.entry.show-widget: CheckCell { value: root.screen ? root.entry.screen : root.entry.bar; label: @tr("{} 표시", root.entry.title); enabled: root.enabled;
+        CheckCell { value: root.shown; label: @tr("{} 표시", root.entry.title); enabled: root.enabled;
             clicked => { Actions.graph(root.target, root.entry.id + ":", self.value != 2); } }
-        // 사용량 페이지에서 계정 표시를 끈 상태
-        if !root.entry.show-widget: HorizontalLayout { alignment: end;
-            CenterItem { UiButton { text: @tr("다시 표시"); label: @tr("{} 다시 표시", root.entry.title); small: true; enabled: root.enabled;
-                clicked => { Actions.account("show", root.entry.id, "true"); } } } }
     }
     if root.k > 0: Fold { k: root.k; gap: 4px;
-        for m in root.entry.meters: HorizontalLayout { height: 32px; padding-left: 44px + Theme.gap-m;
-            Caption { text: m.label; color: Theme.sub; horizontal-stretch: 1; min-width: 0px; wrap: no-wrap; overflow: elide; }
-            CheckCell { value: (root.screen ? m.screen : m.bar) ? 2 : 0; label: @tr("{} 표시", m.label); enabled: root.enabled;
-                clicked => { Actions.graph(root.target, m.key, self.value == 0); } }
+        VerticalLayout { padding-left: 44px + Theme.gap-m;
+            // 하나뿐인 그래프는 계정 체크와 같음
+            for m in root.entry.meters.length > 1 ? root.entry.meters : []: HorizontalLayout { height: 32px;
+                Caption { text: m.label; color: Theme.sub; horizontal-stretch: 1; min-width: 0px; wrap: no-wrap; overflow: elide; }
+                CheckCell { value: (root.screen ? m.screen : m.bar) ? 2 : 0; label: @tr("{} 표시", m.label); enabled: root.enabled;
+                    clicked => { Actions.graph(root.target, m.key, self.value == 0); } }
+            }
+            HorizontalLayout { height: 44px; spacing: Theme.gap-m;
+                VerticalLayout { alignment: center; horizontal-stretch: 1; min-width: 0px; spacing: 1px;
+                    Caption { text: @tr("글자 색"); color: Theme.sub; min-width: 0px; wrap: no-wrap; overflow: elide; }
+                    if root.ink-mode == 3 && root.light-known && Actions.hard-to-see(root.ink-color, root.light): Hint {
+                        text: @tr("잘 안 보이는 색"); color: Theme.warn; min-width: 0px; wrap: no-wrap; overflow: elide; }
+                }
+                if root.ink-mode == 3: ColorInput { enabled: root.enabled; value: root.ink; color: root.ink-color;
+                    edited(v) => { root.set-ink(v); } }
+                CenterItem { Dropdown {
+                    width: 124px; label: @tr("{} 글자 색", root.entry.title); enabled: root.enabled;
+                    model: [@tr("위젯과 같게"), @tr("기본"), @tr("자동"), @tr("직접 입력")]; current: root.ink-mode;
+                    selected(i) => { if i != root.ink-mode { root.set-ink(i == 0 ? "default" : i == 1 ? "plain" : i == 2 ? "brand" : root.first-color); } }
+                } }
+            }
         }
     }
 }

@@ -1,44 +1,47 @@
 //! 화면 위젯: 다른 창 위에 항상 떠 있는 사용량 카드 (Windows의 화면 위젯과 같은 모양).
 //!
 //! - 메뉴 막대와 같은 사용량. 그래프·표시 값·글자 색·막대는 따로 정함 (usagi-core widget_graphs). 자리가 넉넉해서 라벨과 시간은 전체 이름으로
-//! - 끌어서 이동, 더블클릭: 설정 창, 우클릭: 메뉴. 포커스는 가져가지 않음
+//! - 끌어서 이동, 톱니바퀴나 더블클릭: 설정 창, 우클릭: 표시 값 전환. 포커스는 가져가지 않음
 //! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정. 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
-//! - 모든 데스크탑과 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위)
+//! - 모든 데스크탑과 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위). 설정 창을 쓰는 동안만 설정 창 바로 뒤로
 
-use crate::title::{bar, dot_color, logo, measured, put, text_colors, Content, Ink, Layout, Mark, Size};
+use crate::title::{bar, dot_color, gear, logo, measured, put, text_colors, Content, Ink, Layout, Mark, Size};
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::Bool;
+use objc2::runtime::{AnyObject, Bool};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSBackingStoreType, NSBezierPath, NSColor, NSEvent, NSFont, NSFontWeightMedium, NSFontWeightSemibold, NSImage, NSImageView, NSPanel, NSScreen,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSNumber, NSString};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use std::cell::Cell;
 use usagi_core::config::State;
 use usagi_core::screen_widget::{self, Rect, Screen, Spot};
 use usagi_core::texts;
 
 // 크기 (pt, 보통 크기 기준). Windows 화면 위젯과 같은 값
-const PAD_X: f64 = 12.0;
-const PAD_Y: f64 = 9.0;
-const ROW_H: f64 = 21.0;
-const LOGO: f64 = 18.0;
-const LOGO_GAP: f64 = 10.0;
-const LABEL_GAP: f64 = 10.0;
-const VALUE_GAP: f64 = 12.0;
+const PAD_X: f64 = 10.0;
+const PAD_Y: f64 = 7.0;
+const ROW_H: f64 = 18.0;
+const LOGO: f64 = 16.0;
+const LOGO_GAP: f64 = 8.0;
+const LABEL_GAP: f64 = 8.0;
+const BAR_W: f64 = 60.0;
+const VALUE_GAP: f64 = 8.0;
 const SECOND_GAP: f64 = 7.0;
 /// 계정 사이 (가운데에 구분선)
-const SECTION_GAP: f64 = 13.0;
-const RADIUS: f64 = 10.0;
+const SECTION_GAP: f64 = 9.0;
+const RADIUS: f64 = 9.0;
 /// 하나씩 볼 때 아래쪽 계정 아이콘 줄 (위 여백 포함)
-const ICONS_H: f64 = 24.0;
+const ICONS_H: f64 = 22.0;
 const ICON: f64 = 14.0;
 const ICON_GAP: f64 = 14.0;
 /// 지금 계정 바탕이 아이콘보다 넓은 만큼 (가로, 세로)
 const ICON_PAD: (f64, f64) = (6.0, 3.0);
+/// 설정 단추(톱니바퀴)를 누를 수 있는 자리가 그림보다 넓은 만큼
+const GEAR_PAD: f64 = 5.0;
 const NAME_GAP: f64 = 5.0;
 /// 메뉴 막대(24)와 Dock(20)보다 위, 메뉴(101)보다 아래 (NSStatusWindowLevel)
 const LEVEL: isize = 25;
@@ -47,12 +50,31 @@ const LEVEL: isize = 25;
 pub enum Action {
     Moved,
     Click,
-    Menu,
-    OpenSettings,
+    RightClick,
+    DoubleClick,
+    Gear,
 }
 
 /// 끌기 시작할 때의 마우스와 창 위치, 옮겼는지
 type Drag = (CGPoint, CGPoint, bool);
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *mut NSArray<NSDictionary<NSString, AnyObject>>;
+}
+
+/// 앞에 있는 앱이 `pid`이면 그 앱의 맨 앞 창 번호
+fn front_window(pid: u32) -> Option<isize> {
+    let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    let front: i32 = unsafe { msg_send![&front, processIdentifier] };
+    if front as u32 != pid {
+        return None;
+    }
+    // 1 = 화면에 보이는 창만, 앞에서부터
+    let windows = unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(1, 0)) }?;
+    let number = |w: &NSDictionary<NSString, AnyObject>, key: &str| w.objectForKey(&NSString::from_str(key)).and_then(|n| n.downcast::<NSNumber>().ok()).map(|n| n.integerValue());
+    windows.iter().find(|w| number(w, "kCGWindowOwnerPID") == Some(pid as isize) && number(w, "kCGWindowLayer") == Some(0)).and_then(|w| number(&w, "kCGWindowNumber"))
+}
 
 struct Ivars {
     drag: Cell<Option<Drag>>,
@@ -60,6 +82,9 @@ struct Ivars {
     paged: Cell<bool>,
     /// 마지막으로 누른 시각 (초)
     pressed: Cell<f64>,
+    /// 설정 단추를 누를 수 있는 자리 (왼쪽 아래가 원점), 거기를 눌렀는지
+    gear: Cell<CGRect>,
+    on_gear: Cell<bool>,
     act: Box<dyn Fn(Action)>,
 }
 
@@ -82,9 +107,13 @@ define_class!(
             // 계정을 이어서 넘기는 클릭은 더블클릭보다 느림
             let since = event.timestamp() - self.ivars().pressed.replace(event.timestamp());
             let quick = since <= NSEvent::doubleClickInterval() * 0.6;
-            if event.clickCount() == 2 && (quick || !self.ivars().paged.get()) {
+            let (at, gear) = (event.locationInWindow(), self.ivars().gear.get());
+            let inside = |v: f64, from: f64, len: f64| (from..from + len).contains(&v);
+            let on_gear = inside(at.x, gear.origin.x, gear.size.width) && inside(at.y, gear.origin.y, gear.size.height);
+            self.ivars().on_gear.set(on_gear);
+            if event.clickCount() == 2 && !on_gear && (quick || !self.ivars().paged.get()) {
                 self.ivars().drag.set(None);
-                (self.ivars().act)(Action::OpenSettings);
+                (self.ivars().act)(Action::DoubleClick);
             } else if let Some(window) = self.window() {
                 self.ivars().drag.set(Some((NSEvent::mouseLocation(), window.frame().origin, false)));
             }
@@ -105,13 +134,13 @@ define_class!(
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _event: &NSEvent) {
             if let Some((_, _, moved)) = self.ivars().drag.take() {
-                (self.ivars().act)(if moved { Action::Moved } else { Action::Click });
+                (self.ivars().act)(if moved { Action::Moved } else if self.ivars().on_gear.get() { Action::Gear } else { Action::Click });
             }
         }
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, _event: &NSEvent) {
-            (self.ivars().act)(Action::Menu);
+            (self.ivars().act)(Action::RightClick);
         }
     }
 );
@@ -121,6 +150,8 @@ pub struct ScreenWidget {
     view: Retained<CardView>,
     /// 그려 둔 내용 (같으면 다시 그리지 않음)
     drawn: String,
+    /// 바로 뒤에 놓일 설정 창 번호. 없으면 항상 위
+    under: Option<isize>,
 }
 
 impl ScreenWidget {
@@ -143,10 +174,10 @@ impl ScreenWidget {
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(true);
-        let view = CardView::alloc(mtm).set_ivars(Ivars { drag: Cell::new(None), paged: Cell::new(false), pressed: Cell::new(0.0), act: Box::new(act) });
+        let view = CardView::alloc(mtm).set_ivars(Ivars { drag: Cell::new(None), paged: Cell::new(false), pressed: Cell::new(0.0), gear: Cell::new(CGRect::ZERO), on_gear: Cell::new(false), act: Box::new(act) });
         let view: Retained<CardView> = unsafe { msg_send![super(view), initWithFrame: frame] };
         panel.setContentView(Some(&view));
-        Some(Self { panel, view, drawn: String::new() })
+        Some(Self { panel, view, drawn: String::new(), under: None })
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 끄는 동안에는 건드리지 않음 (놓을 때 다시 불림)
@@ -163,7 +194,9 @@ impl ScreenWidget {
         let zoom = screen_widget::zoom(state);
         let drawn = format!("{}{zoom}{dark}{}", content.sig(), usagi_core::i18n::lang().code());
         if drawn != self.drawn {
-            let (layout, size) = layout(content, zoom, dark);
+            let (layout, size, gear) = layout(content, zoom, dark);
+            let pad = GEAR_PAD * zoom;
+            self.view.ivars().gear.set(CGRect::new(CGPoint::new(gear.x - pad, gear.y - pad), CGSize::new(ICON * zoom + 2.0 * pad, ICON * zoom + 2.0 * pad)));
             let draw = RcBlock::new(move |_: CGRect| {
                 draw(&layout, size, zoom, dark);
                 Bool::YES
@@ -183,7 +216,31 @@ impl ScreenWidget {
             }
         }
         if !self.panel.isVisible() {
-            self.panel.orderFrontRegardless();
+            self.stack();
+        }
+    }
+
+    /// 설정 창(`settings`: 프로세스 번호)을 쓰는 동안에는 그 창을 가리지 않게 바로 뒤로. 다른 앱이 앞이면 다시 항상 위
+    pub fn set_under(&mut self, settings: Option<u32>) {
+        let under = settings.and_then(front_window);
+        if under != self.under {
+            self.under = under;
+            if self.panel.isVisible() {
+                self.stack();
+            }
+        }
+    }
+
+    fn stack(&self) {
+        match self.under {
+            Some(window) => {
+                self.panel.setLevel(0);
+                self.panel.orderWindow_relativeTo(NSWindowOrderingMode::Below, window);
+            }
+            None => {
+                self.panel.setLevel(LEVEL);
+                self.panel.orderFrontRegardless();
+            }
         }
     }
 
@@ -225,10 +282,10 @@ fn screens(mtm: MainThreadMarker) -> (Vec<Screen>, f64) {
     (list, top)
 }
 
-/// 계정마다 로고와 그래프 한 줄씩. 값 칸은 가장 긴 글자 기준이라 값이 바뀌어도 카드 너비가 그대로
-fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout, CGSize) {
+/// 계정마다 로고와 그래프 한 줄씩. 값 칸은 가장 긴 글자 기준이라 값이 바뀌어도 카드 너비가 그대로. (배치, 카드 크기, 설정 단추의 왼쪽 아래)
+fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout, CGSize, CGPoint) {
     let z = |v: f64| v * zoom;
-    let size = Size { label: z(12.0), value: z(13.0), second: z(11.0), note: z(12.0), bar_w: z(84.0).round(), bar_h: z(5.0).round() };
+    let size = Size { label: z(12.0), value: z(13.0), second: z(11.0), note: z(12.0), bar_w: z(BAR_W).round(), bar_h: z(5.0).round() };
     let ink = Ink::fixed(dark);
     let label_font = NSFont::systemFontOfSize_weight(size.label, unsafe { NSFontWeightMedium });
     let note_font = NSFont::systemFontOfSize_weight(size.note, unsafe { NSFontWeightMedium });
@@ -255,11 +312,20 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
     // 하나씩 볼 때는 가장 긴 계정에 맞춘 높이
     let (rows, rest) = match pages {
         Some(_) => (lines.max().unwrap_or(1), ICONS_H),
-        None => (lines.sum(), (parts.len() - 1) as f64 * SECTION_GAP),
+        // 설정 단추는 마지막 계정 로고 아래 빈자리에. 그래프가 하나뿐이면 자리가 없어 한 줄 더
+        None => (lines.sum(), (parts.len() - 1) as f64 * SECTION_GAP + if parts.last().is_some_and(|p| p.items.len() > 1) { 0.0 } else { ROW_H }),
     };
     let card = CGSize::new((left + graphs.max(note_w) + z(PAD_X)).ceil(), z(2.0 * PAD_Y + rows as f64 * ROW_H + rest).ceil());
     let right = card.width - z(PAD_X);
     let mut marks = Vec::new();
+    // 하나씩 볼 때는 아이콘 줄 오른쪽 끝
+    let gear_at = match pages {
+        Some(_) => CGPoint::new(right - z(ICON), z(PAD_Y)),
+        None => CGPoint::new(z(PAD_X + (LOGO - ICON) / 2.0), z(PAD_Y + (ROW_H - ICON) / 2.0)),
+    };
+    if let Some(img) = gear(dark, z(ICON)) {
+        marks.push(Mark::Image(img, CGRect::new(gear_at, CGSize::new(z(ICON), z(ICON)))));
+    }
     // 위에서 아래로 (좌표는 왼쪽 아래가 원점)
     let mut y = card.height - z(PAD_Y);
     let mut shown = &parts[..];
@@ -269,9 +335,11 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
         y -= z((rows - shown[0].items.len().max(1)) as f64 * ROW_H / 2.0).round();
         // 계정 아이콘 줄: 지금 계정은 옅은 바탕 위에 진하게. 다른 계정은 옅게, 50% 이상 썼으면 막대 색 점
         let font = NSFont::systemFontOfSize_weight(z(11.0), unsafe { NSFontWeightMedium });
-        let (at, name, total) = pages.icons(z(ICON), z(ICON_GAP), z(NAME_GAP), width(&pages.name, &font).ceil(), right - z(PAD_X));
+        // 오른쪽 끝의 설정 단추를 뺀 자리의 가운데에
+        let room = right - z(PAD_X + ICON + ICON_GAP);
+        let (at, name, total) = pages.icons(z(ICON), z(ICON_GAP), z(NAME_GAP), width(&pages.name, &font).ceil(), room);
         for (i, part) in parts.iter().enumerate() {
-            let (x, current) = (((card.width - total) / 2.0 + at[i]).round(), i == pages.current);
+            let (x, current) = ((z(PAD_X) + (room - total) / 2.0 + at[i]).round(), i == pages.current);
             let mut shown = String::new();
             if current {
                 // 자리가 모자라면 끝을 줄임
@@ -330,7 +398,7 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
             y -= z(ROW_H);
         }
     }
-    (Layout { marks, width: card.width }, card)
+    (Layout { marks, width: card.width }, card, gear_at)
 }
 
 /// 둥근 바탕과 테두리 위에 내용
@@ -347,6 +415,6 @@ fn draw(layout: &Layout, size: CGSize, zoom: f64, dark: bool) {
 
 /// 창 없이 카드 그림 (설정 창 미리 보기)
 pub fn preview(content: &Content, zoom: f64, dark: bool) -> Option<crate::title::Preview> {
-    let (layout, size) = layout(content, zoom, dark);
+    let (layout, size, _) = layout(content, zoom, dark);
     crate::title::rasterize(size, None, || draw(&layout, size, zoom, dark))
 }

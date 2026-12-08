@@ -84,13 +84,18 @@ pub fn enabled(state: &State) -> bool {
     state.pref_bool("screenWidget", false)
 }
 
-/// 크기 배율: 작게 / 보통 / 크게
+/// 크기 % (50..=200, 기본 100)
+pub(crate) fn checked_size(value: f64) -> f64 {
+    value.round().clamp(50.0, 200.0)
+}
+
+pub(crate) fn size_percent(state: &State) -> f64 {
+    checked_size(state.pref_f64("screenWidgetSize").unwrap_or(100.0))
+}
+
+/// 크기 배율
 pub fn zoom(state: &State) -> f64 {
-    match state.pref_str("screenWidgetSize", "medium").as_str() {
-        "small" => 0.85,
-        "large" => 1.3,
-        _ => 1.0,
-    }
+    size_percent(state) / 100.0
 }
 
 /// 불투명도 % (10..=100, 기본 100)

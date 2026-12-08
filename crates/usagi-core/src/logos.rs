@@ -38,6 +38,26 @@ pub fn render(id: ProviderId, size: u32) -> Vec<u8> {
     c.alpha()
 }
 
+/// 화면 위젯의 설정 단추: 톱니바퀴 → 알파 마스크 (size x size). 24x24 기준
+pub fn gear(size: u32) -> Vec<u8> {
+    let mut c = Canvas::new(size, 24.0);
+    let mut teeth = PathBuilder::new();
+    for tooth in 0..8 {
+        for (radius, degrees) in [(8.0f32, -15.0f32), (11.0, -10.0), (11.0, 10.0), (8.0, 15.0)] {
+            let (sin, cos) = (tooth as f32 * 45.0 + degrees).to_radians().sin_cos();
+            let (x, y) = (12.0 + radius * sin, 12.0 - radius * cos);
+            if teeth.is_empty() { teeth.move_to(x, y) } else { teeth.line_to(x, y) }
+        }
+    }
+    teeth.close();
+    let s = Transform::from_scale(size as f32 / 24.0, size as f32 / 24.0);
+    if let (Some(teeth), Some(hole)) = (teeth.finish(), PathBuilder::from_circle(12.0, 12.0, 3.8)) {
+        c.fill_path(&teeth, true, s);
+        c.fill_path(&hole, false, s);
+    }
+    c.alpha()
+}
+
 // ------------------------------------------------------------------ SVG path
 
 struct Lexer<'a> {

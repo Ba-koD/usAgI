@@ -37,6 +37,8 @@ pub enum UserEvent {
     OpenSettings,
     /// 화면 위젯을 옮기거나 누름
     ScreenWidget(Action),
+    /// 앞에 있는 앱이 바뀜
+    FrontApp,
 }
 
 pub enum UpdateEvent {
@@ -49,8 +51,6 @@ struct App {
     tray: Option<TrayIcon>,
     /// 메뉴 막대 항목을 누르면 여는 메뉴 (tray-icon에 넘기지 않고 직접 띄움: popup.rs)
     menu: Menu,
-    /// 화면 위젯을 우클릭하면 여는 메뉴 (표시 값은 화면 위젯 것을 바꿈)
-    card_menu: Menu,
     /// 사용량·계정·로그인·업데이트·설정 화면 처리 (Windows와 같은 usagi-core 코드)
     ctl: Controller,
     /// 다른 창 위에 떠 있는 카드 (켰을 때만)
@@ -157,7 +157,6 @@ pub fn run() {
         ctl: Controller::new(engine, Platform { name: "mac", repo: crate::updater::REPO, managed_update }),
         // 언어는 Controller::new가 정함 → 그다음에 만듦
         menu: base_menu(),
-        card_menu: base_menu(),
         screen: None,
         title_sig: String::new(),
         menu_sig: String::new(),
@@ -176,6 +175,7 @@ pub fn run() {
                     let _ = proxy.send_event(UserEvent::OpenSettings);
                 });
                 app.create_tray();
+                app.watch_front_app();
                 // 파일 정리라 백그라운드: 로그인할 때 실행을 지금 위치로 맞추고, 조금 뒤 지난 업데이트 잔여물(.app.old 등)을 지움
                 let running = crate::updater::running_binary();
                 let _ = std::thread::Builder::new().name("usagi-housekeeping".into()).spawn(move || {
@@ -216,13 +216,15 @@ pub fn run() {
                 Action::Click => {
                     app.turn_account(Target::Screen, false);
                 }
-                Action::Menu => crate::popup::show_at_mouse(&app.card_menu),
+                Action::RightClick => app.toggle_values(Target::Screen),
                 // 하나씩 볼 때는 첫 클릭이 이미 다음 계정을 보였으므로 되돌리고 열기
-                Action::OpenSettings => {
+                Action::DoubleClick => {
                     app.turn_account(Target::Screen, true);
                     app.open_settings();
                 }
+                Action::Gear => app.open_settings(),
             },
+            Event::UserEvent(UserEvent::FrontApp) => app.sync_card_stack(),
             // 실행 중에 Finder·Launchpad에서 다시 열면 설정 창 (Windows에서 한 번 더 실행할 때와 같음)
             Event::Reopen { .. } | Event::UserEvent(UserEvent::OpenSettings) => app.open_settings(),
             Event::UserEvent(UserEvent::SettingsInput) => {
@@ -230,6 +232,7 @@ pub fn run() {
                     let fx = app.ctl.handle_ipc(&raw);
                     app.run(fx);
                 }
+                app.sync_card_stack();
             }
             Event::UserEvent(UserEvent::Update(ev)) => {
                 let fx = match ev {
@@ -285,7 +288,6 @@ impl App {
                     self.menu_sig.clear();
                     if self.ctl.snap.is_none() {
                         self.menu = base_menu();
-                        self.card_menu = base_menu();
                     }
                 }
                 // 위젯 위치·모니터·중요 알림은 Windows 전용
@@ -341,8 +343,8 @@ impl App {
     // -------------------------------------------------------------- 메뉴 막대·메뉴
 
     /// 메뉴 막대 줄 수 (설정 → 위젯 → 메뉴 막대)
-    fn rows(&self) -> crate::title::Rows {
-        crate::title::Rows::from_pref(&self.ctl.state().pref_str("menubarRows", "two"))
+    fn lines(&self) -> usize {
+        widget_graphs::lines(self.ctl.state())
     }
 
     /// 그래프 값과, 둘 다 볼 때 뒤에 붙는 값. 남은 시간은 메뉴 막대에서 짧게(2h13m), 화면 위젯에서 전체(2시간 13분)
@@ -441,14 +443,14 @@ impl App {
         }
         self.refresh_screen_widget();
         let content = self.content(Target::Bar);
-        let rows = self.rows();
+        let lines = self.lines();
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         let sig = content.sig()
-            + &format!("{rows:?}")
+            + &lines.to_string()
             + if dark { "D" } else { "L" };
         if sig != self.title_sig {
             if let Some(t) = &self.tray {
-                crate::title::apply(t, &content, rows, dark);
+                crate::title::apply(t, &content, lines, dark);
             }
             // 진단: 메뉴 막대에 보인 글자 (바뀔 때만)
             let text = content
@@ -465,30 +467,47 @@ impl App {
         }
 
         // ---- 메뉴: 명령만 (사용량은 메뉴 막대와 설정 창에서 봄)
-        let modes = Target::BOTH.map(|target| self.ctl.toggle_mode_label(target));
+        let mode = self.ctl.toggle_mode_label(Target::Bar);
         let screen_on = usagi_core::screen_widget::enabled(self.ctl.state());
         // 언어도 넣어 둠: 바뀌면 항목 글자를 새 언어로 다시 만듦
-        let sig = format!("{modes:?}{screen_on}{}", usagi_core::i18n::lang().code());
+        let sig = format!("{mode}{screen_on}{}", usagi_core::i18n::lang().code());
         if sig == self.menu_sig {
             return;
         }
         self.menu_sig = sig;
-        self.menu = self.full_menu(Target::Bar);
-        self.card_menu = self.full_menu(Target::Screen);
-    }
-
-    /// `target`은 표시 값을 바꿀 위젯
-    fn full_menu(&self, target: Target) -> Menu {
-        let screen_on = usagi_core::screen_widget::enabled(self.ctl.state());
         let menu = Menu::new();
         let _ = menu.append(&MenuItem::with_id("settings", usagi_core::tr!("설정 열기…", "Open settings…"), true, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id("refresh", usagi_core::tr!("지금 새로고침", "Refresh now"), true, None));
-        let _ = menu.append(&MenuItem::with_id(target.keys().mode, self.ctl.toggle_mode_label(target), true, None));
+        let _ = menu.append(&MenuItem::with_id("mode", mode, true, None));
         let _ = menu.append(&CheckMenuItem::with_id("screenWidget", usagi_core::tr!("화면 위젯", "On-screen widget"), true, screen_on, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id("quit", usagi_core::tr!("usAgI 종료", "Quit usAgI"), true, None));
-        menu
+        self.menu = menu;
+    }
+
+    /// 앞에 있는 앱이 바뀔 때마다 알림을 받음 (앱이 끝날 때까지)
+    fn watch_front_app(&self) {
+        let proxy = self.proxy.clone();
+        let changed = block2::RcBlock::new(move |_: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+            let _ = proxy.send_event(UserEvent::FrontApp);
+        });
+        let center = objc2_app_kit::NSWorkspace::sharedWorkspace().notificationCenter();
+        let observer = unsafe { center.addObserverForName_object_queue_usingBlock(Some(objc2_app_kit::NSWorkspaceDidActivateApplicationNotification), None, None, &changed) };
+        std::mem::forget(observer);
+    }
+
+    /// 설정 창이 앞에 있으면 화면 위젯이 그 뒤로, 다른 앱이 앞이면 다시 항상 위
+    fn sync_card_stack(&mut self) {
+        if let Some(card) = &mut self.screen {
+            card.set_under(self.settings.as_ref().map(SettingsWindow::pid));
+        }
+    }
+
+    /// 퍼센트 ↔ 남은 시간, 둘 다 보는 중이면 순서 바꾸기
+    fn toggle_values(&mut self, target: Target) {
+        let fx = self.ctl.toggle_mode(target);
+        self.run(fx);
     }
 
     /// 화면 위젯을 설정대로 켜고 끄고, 내용과 자리를 맞춤
@@ -508,15 +527,13 @@ impl App {
         if let Some(w) = &mut self.screen {
             w.update(&content, self.ctl.state(), self.ctl.screen_widget_opacity(), dark);
         }
+        self.sync_card_stack();
     }
 
     /// 메뉴 누름
     fn on_menu(&mut self, id: &str) {
-        if let Some(target) = Target::BOTH.into_iter().find(|t| t.keys().mode == id) {
-            let fx = self.ctl.toggle_mode(target);
-            return self.run(fx);
-        }
         match id {
+            "mode" => self.toggle_values(Target::Bar),
             "quit" => self.exit = true,
             "settings" => self.open_settings(),
             "refresh" => self.ctl.refresh_all(),
@@ -537,8 +554,7 @@ impl App {
         if self.turn_account(Target::Bar, false) {
             return;
         }
-        let fx = self.ctl.toggle_mode(Target::Bar);
-        self.run(fx);
+        self.toggle_values(Target::Bar);
     }
 
     // -------------------------------------------------------------- 설정 창
@@ -581,16 +597,16 @@ impl App {
             self.preview_sent.set(0);
             return None;
         }
-        let (rows, zoom) = (self.rows(), usagi_core::screen_widget::zoom(self.ctl.state()));
+        let (lines, zoom) = (self.lines(), usagi_core::screen_widget::zoom(self.ctl.state()));
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         let mut h = DefaultHasher::new();
-        (target.keys().name, zoom.to_bits(), content.sig(), rows, dark, usagi_core::i18n::lang().code()).hash(&mut h);
+        (target.keys().name, zoom.to_bits(), content.sig(), lines, dark, usagi_core::i18n::lang().code()).hash(&mut h);
         let key = h.finish() | 1;
         if self.preview_sent.get() == key {
             return Some(serde_json::json!({ "keep": true }));
         }
         let p = match target {
-            Target::Bar => crate::title::preview(&content, rows, dark)?,
+            Target::Bar => crate::title::preview(&content, lines, dark)?,
             Target::Screen => crate::screen_widget::preview(&content, zoom, dark)?,
         };
         self.preview_sent.set(key);
@@ -644,7 +660,7 @@ pub fn notify(title: &str, msg: &str) {
     }
 }
 
-/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, one, screen, page=<계정 번호>, named)
+/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, fable, lines=<줄 수>, screen, page=<계정 번호>, named)
 #[cfg(debug_assertions)]
 pub fn write_menubar_preview(args: &[String]) {
     use crate::title::{Bar, Item, Part};
@@ -665,6 +681,10 @@ pub fn write_menubar_preview(args: &[String]) {
     } else {
         Part { provider: ProviderId::Claude, items: vec![item("5h", first, 2.0 * 3600.0 + 14.0 * 60.0), item("7d", 0.38, 4.0 * 86400.0 + 17.0 * 3600.0)], note: None, ink: None, id: String::new(), level: Some(1) }
     };
+    let mut claude = claude;
+    if has("fable") {
+        claude.items.push(item("Fable", 0.18, 6.0 * 86400.0 + 11.0 * 3600.0));
+    }
     let mut parts = vec![claude, Part { provider: ProviderId::Codex, items: vec![item("5h", 0.47, 3.0 * 3600.0), item("7d", 0.12, 5.0 * 86400.0)], note: None, ink: None, id: String::new(), level: Some(0) }];
     if has("antigravity") {
         // Antigravity 계정 하나는 값, 하나는 마지막 확인 실패
@@ -676,7 +696,7 @@ pub fn write_menubar_preview(args: &[String]) {
             p.ink = usagi_core::logos::brand_color(p.provider);
         }
     }
-    let rows = if has("one") { crate::title::Rows::One } else { crate::title::Rows::Two };
+    let lines = args.iter().find_map(|a| a.strip_prefix("lines=")).and_then(|v| v.parse().ok()).unwrap_or(2);
     // 하나씩 보기: page=<지금 계정 번호>
     let mut content = crate::title::Content { parts, pages: None };
     if let Some(current) = args.iter().find_map(|a| a.strip_prefix("page=")).and_then(|v| v.parse::<usize>().ok()).filter(|p| *p < content.parts.len()) {
@@ -685,7 +705,7 @@ pub fn write_menubar_preview(args: &[String]) {
             content.parts = vec![content.parts.swap_remove(current)];
         }
     }
-    let image = if has("screen") { crate::screen_widget::preview(&content, 1.0, !has("light")) } else { crate::title::preview(&content, rows, !has("light")) };
+    let image = if has("screen") { crate::screen_widget::preview(&content, 1.0, !has("light")) } else { crate::title::preview(&content, lines, !has("light")) };
     let Some(p) = image else {
         eprintln!("미리 보기 실패");
         return;

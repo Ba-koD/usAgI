@@ -1,7 +1,7 @@
-use super::{Account, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Look, Meter, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, Shot, UpdateInfo, Widgets};
+use super::{Account, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Look, Meter, MonitorPick, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, Shot, UpdateInfo};
 use serde_json::Value;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use usagi_core::tr;
+use slint::{Model, ModelRc, SharedString, VecModel};
+use usagi_core::{monitors, tr};
 use usagi_core::alert_rules::{Comparison, Logic, Metric, Rule};
 
 pub const METRICS: [Metric; 3] = [Metric::Time, Metric::Left, Metric::Used];
@@ -312,11 +312,10 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
         trouble: text(v, "trouble").into(),
         trouble_detail: text(probe, "error").into(),
         collapsed: flag(v, "collapsed"),
-        show_widget: flag(v, "show"),
         bar,
         screen,
-        bar_note: graph_note(v, bar).into(),
-        screen_note: graph_note(v, screen).into(),
+        bar_note: graph_note(v, bar, text(v, "ink")).into(),
+        screen_note: graph_note(v, screen, text(v, "screenInk")).into(),
         bar_ink: text(v, "ink").into(),
         bar_ink_color: ink_color(text(v, "ink")),
         screen_ink: text(v, "screenInk").into(),
@@ -327,14 +326,18 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
     }
 }
 
-/// 표시할 그래프 표에서 계정 이름 아래 글자: 그래프 수와 뺀 정도 (하나뿐이면 그래프 이름)
-fn graph_note(v: &Value, shown: i32) -> String {
-    let meters = list(&v["meters"]);
-    match (flag(v, "show"), meters) {
-        (false, _) => tr!("모든 위젯에서 숨김", "Hidden from all widgets").into(),
-        (_, []) => tr!("그래프 없음", "No graphs yet").into(),
-        (_, [one]) => text(one, "label").into(),
-        (_, all) => {
+/// 위젯 설정에서 계정 이름 아래 글자: 그래프 수(하나뿐이면 그래프 이름)와 뺀 정도, 위젯과 다르게 정한 글자 색
+fn graph_note(v: &Value, shown: i32, ink: &str) -> String {
+    let color = match ink {
+        "" | "default" => String::new(),
+        "plain" => tr!(" · 글자 색 기본", " · default text color").into(),
+        "brand" => tr!(" · 글자 색 자동", " · auto text color").into(),
+        hex => tr!(format!(" · 글자 색 {hex}"), format!(" · text color {hex}")),
+    };
+    let graphs = match list(&v["meters"]) {
+        [] => tr!("그래프 없음", "No graphs yet").into(),
+        [one] => text(one, "label").into(),
+        all => {
             let n = all.len();
             let left_out = match shown {
                 0 => tr!(" · 모두 제외", " · all left out"),
@@ -343,7 +346,8 @@ fn graph_note(v: &Value, shown: i32) -> String {
             };
             tr!(format!("그래프 {n}개{left_out}"), format!("{n} graphs{left_out}"))
         }
-    }
+    };
+    graphs + &color
 }
 
 /// 구독 기간 칩: 기간이 끝나는 날을 알 때만 ("구독 기간 ~ 12월 23일(수)")
@@ -439,35 +443,53 @@ fn update(v: &Value) -> UpdateInfo {
     }
 }
 
+/// 모니터 고르기. 체크는 지금 위젯이 보이는 모니터 (주 모니터·모든 모니터를 골랐을 때도)
+fn apply_monitors(view: &SettingsView, pref: &Value, connected: &[Value]) {
+    let ids: Vec<(&str, bool)> = connected.iter().map(|m| (text(m, "id"), flag(m, "primary"))).collect();
+    let picks = connected.iter().zip(monitors::shown(pref, &ids)).map(|(m, on)| MonitorPick { id: text(m, "id").into(), text: text(m, "label").into(), on, locked: false }).collect();
+    // 고른 모니터 중 지금 빠져 있는 것. 다른 모니터를 켜고 꺼도 유지
+    let (here, away): (Vec<&str>, Vec<&str>) = monitors::names(pref).into_iter().partition(|n| ids.iter().any(|(id, _)| n.eq_ignore_ascii_case(id)));
+    view.set_monitor_away(rows(view.get_monitor_away(), away.into_iter().map(SharedString::from).collect()));
+    set_monitors(view, if pref.as_str() == Some("all") { 1 } else if here.is_empty() { 0 } else { -1 }, picks);
+}
+
+/// `current`: 0 주 모니터, 1 모든 모니터, -1 직접 고름. 하나 남은 체크는 풀 수 없음 (위젯을 끄는 것은 따로)
+fn set_monitors(view: &SettingsView, current: i32, mut picks: Vec<MonitorPick>) {
+    let on: Vec<usize> = (0..picks.len()).filter(|i| picks[*i].on).collect();
+    for pick in &mut picks {
+        pick.locked = pick.on && on.len() == 1;
+    }
+    view.set_monitor_current(current);
+    view.set_monitor_summary(match on[..] {
+        [one] => picks[one].text.clone(),
+        _ => {
+            let numbers = on.iter().map(|i| (i + 1).to_string()).collect::<Vec<_>>().join(", ");
+            tr!(format!("모니터 {numbers}"), format!("Monitors {numbers}")).into()
+        }
+    });
+    view.set_monitor_picks(rows(view.get_monitor_picks(), picks));
+}
+
+/// 모니터 하나를 켜고 끔. 저장할 값을 돌려주고, 이어서 눌러도 어긋나지 않게 화면에도 바로 반영
+pub fn pick_monitor(view: &SettingsView, i: usize) -> Option<Value> {
+    let mut picks: Vec<MonitorPick> = view.get_monitor_picks().iter().collect();
+    let pick = picks.get_mut(i).filter(|p| !p.locked)?;
+    pick.on = !pick.on;
+    let names = picks.iter().filter(|p| p.on).map(|p| p.id.clone()).chain(view.get_monitor_away().iter()).map(|n| n.to_string()).collect::<Vec<_>>();
+    set_monitors(view, -1, picks);
+    Some(names.into())
+}
+
 pub fn apply(view: &SettingsView, state: &Value) {
     let prefs = &state["prefs"];
-    let mut monitor_ids: Vec<SharedString> = vec!["primary".into(), "all".into()];
-    let mut monitor_names: Vec<SharedString> = vec![
-        tr!("주 모니터", "Primary monitor").into(),
-        tr!("모든 모니터", "All monitors").into(),
-    ];
-    for monitor in list(&state["monitors"]) {
-        monitor_ids.push(text(monitor, "id").into());
-        monitor_names.push(text(monitor, "label").into());
-    }
-    let monitor_index = monitor_ids
-        .iter()
-        .position(|id| id == text(prefs, "monitor"))
-        .unwrap_or(0) as i32;
-    view.set_monitor_ids(rows(view.get_monitor_ids(), monitor_ids));
-    view.set_monitors(rows(view.get_monitors(), monitor_names));
-    // macOS 메뉴 막대는 끄는 설정이 없음
-    let widgets = view.global::<Widgets>();
-    widgets.set_bar(text(state, "platform") != "windows" || flag(prefs, "widget"));
-    widgets.set_screen(flag(prefs, "screenWidget"));
+    apply_monitors(view, &prefs["monitor"], list(&state["monitors"]));
     view.set_prefs(Preferences {
         widget: flag(prefs, "widget"),
         screen_widget: flag(prefs, "screenWidget"),
-        screen_size: text(prefs, "screenWidgetSize").into(),
+        screen_size: prefs["screenWidgetSize"].as_f64().unwrap_or(100.0).round() as i32,
         bar_look: look(&prefs["bar"]),
         screen_look: look(&prefs["screen"]),
         screen_opacity: prefs["screenWidgetOpacity"].as_f64().unwrap_or(100.0).round() as i32,
-        monitor_index,
         side: text(prefs, "side").into(),
         theme: match text(prefs, "theme") {
             "light" | "dark" => text(prefs, "theme"),
@@ -478,7 +500,10 @@ pub fn apply(view: &SettingsView, state: &Value) {
         bar_min: prefs["barMin"].as_f64().unwrap_or(20.0).round() as i32,
         bar_max: prefs["barMax"].as_f64().unwrap_or(240.0).round() as i32,
         bar_default: prefs["barDefault"].as_f64().unwrap_or(77.0).round() as i32,
-        menubar_rows: if text(prefs, "menubarRows") == "one" { "one" } else { "two" }.into(),
+        menubar_rows: prefs["menubarRows"].as_i64().unwrap_or(2) as i32,
+        menubar_rows_max: prefs["menubarRowsMax"].as_i64().unwrap_or(6) as i32,
+        // 작업 표시줄 위젯·메뉴 막대에 그래프를 가장 많이 표시하는 계정의 그래프 수
+        most_graphs: list(&state["accounts"]).iter().map(|a| list(&a["meters"]).iter().filter(|m| flag(m, "bar")).count()).max().unwrap_or(0) as i32,
         locale: match text(prefs, "locale") {
             "ko" | "en" => text(prefs, "locale"),
             _ => "system",

@@ -39,6 +39,7 @@ pub mod login;
 mod log_watch;
 pub mod logos;
 pub mod logs;
+pub mod monitors;
 mod net;
 pub mod private_dir;
 pub mod probe;

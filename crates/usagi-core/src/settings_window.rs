@@ -77,6 +77,11 @@ impl SettingsWindow {
         let _ = self.outgoing.send(state);
     }
 
+    /// 설정 창 프로세스 번호 (앞 창이 설정 창인지 볼 때)
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn focus(&self) {
         let _ = self.outgoing.send(r#""focus""#.into());
     }

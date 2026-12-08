@@ -26,7 +26,7 @@ use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use tray_icon::TrayIcon;
 use usagi_core::engine::ProviderId;
 use usagi_core::logos;
-use usagi_core::widget_graphs::Pages;
+use usagi_core::widget_graphs::{per_column, Pages};
 
 /// 메뉴 막대나 화면 위젯에 보일 내용
 pub struct Content {
@@ -73,19 +73,6 @@ pub struct Item {
     pub time_first: bool,
 }
 
-/// 메뉴 막대 줄 수 (설정 값 "menubarRows": "one" | "two", 기본 2줄)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Rows {
-    One,
-    Two,
-}
-
-impl Rows {
-    pub fn from_pref(value: &str) -> Self {
-        if value == "one" { Rows::One } else { Rows::Two }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bar {
     /// 채운 비율 0..1 (남은 양 기준이면 남은 비율)
@@ -96,10 +83,8 @@ pub struct Bar {
 
 /// 막대 색: Windows 위젯과 같은 여유/주의/위험
 const BAR_COLORS: [(u8, u8, u8); 3] = [(52, 199, 89), (255, 176, 32), (255, 69, 58)];
-/// 그림 높이와 두 줄 사이 (pt): 2줄이면 두 줄의 가운데가 그림 가운데에서 ROW_GAP/2씩 위아래.
-/// 막대(3pt)의 위아래 끝이 1배율·2배율 모두 픽셀 경계에 놓이는 값 (어긋나면 막대가 위아래로 번짐)
+/// 그림 높이 (pt)
 const HEIGHT: f64 = 22.0;
-const ROW_GAP: f64 = 11.0;
 /// 크기 (pt): 로고, 계정 사이 세로선 높이
 const LOGO: f64 = 14.0;
 const RULE_H: f64 = 16.0;
@@ -131,6 +116,21 @@ pub struct Size {
 const ONE_ROW: Size = Size { label: 11.0, value: 13.0, second: 11.0, note: 11.0, bar_w: 24.0, bar_h: 4.0 };
 /// 2줄: 두 줄이 붙어 보이지 않게 작게 (줄 사이 약 4pt)
 const TWO_ROWS: Size = Size { label: 8.0, value: 9.5, second: 8.5, note: 10.0, bar_w: 20.0, bar_h: 3.0 };
+
+/// 줄 가운데 사이 (pt): 2줄 11, 3줄 7, 4줄 5.5 …
+/// 막대(2줄 3pt, 3줄 2pt)의 위아래 끝이 1배율·2배율 모두 픽셀 경계에 놓이는 값 (어긋나면 막대가 위아래로 번짐)
+fn row_gap(rows: usize) -> f64 {
+    (HEIGHT / rows as f64 * 2.0).floor() / 2.0
+}
+
+/// 한 열에 `rows`개를 쌓은 계정의 크기. 3줄부터는 줄 간격에 맞춰 작아지고, 덜 쌓은 계정은 2줄 크기 그대로
+fn stacked(rows: usize) -> Size {
+    if rows < 3 {
+        return TWO_ROWS;
+    }
+    let k = row_gap(rows) / 7.0;
+    Size { label: 6.5 * k, value: 7.5 * k, second: 7.0 * k, note: 10.0, bar_w: 20.0, bar_h: (4.0 * k).round() / 2.0 }
+}
 /// 미리 보기 그림: 메뉴 막대 높이, 좌우 여백 (pt), 배율
 const STRIP_H: f64 = 24.0;
 const STRIP_PAD: f64 = 10.0;
@@ -209,9 +209,18 @@ fn image(pm: &Pixmap, w: f64, h: f64) -> Option<Retained<NSImage>> {
 
 /// 공급자 로고 (Claude는 브랜드 색, OpenAI는 메뉴 막대 글자색). `alpha`는 진한 정도
 pub fn logo(provider: ProviderId, dark: bool, pt: f64, alpha: f64) -> Option<Retained<NSImage>> {
+    masked(|px| logos::render(provider, px), logos::brand_color(provider), dark, pt, alpha)
+}
+
+/// 화면 위젯의 설정 단추
+pub fn gear(dark: bool, pt: f64) -> Option<Retained<NSImage>> {
+    masked(logos::gear, None, dark, pt, 0.47)
+}
+
+fn masked(mask: impl Fn(u32) -> Vec<u8>, color: Option<(u8, u8, u8)>, dark: bool, pt: f64, alpha: f64) -> Option<Retained<NSImage>> {
     let px = (pt * SCALE).round() as u32;
-    let mask = logos::render(provider, px);
-    let (r, g, b) = logos::brand_color(provider).unwrap_or(if dark { (245, 245, 245) } else { (25, 25, 25) });
+    let mask = mask(px);
+    let (r, g, b) = color.unwrap_or(if dark { (245, 245, 245) } else { (25, 25, 25) });
     let mut rgba = Vec::with_capacity((px * px * 4) as usize);
     for a in mask.into_iter().map(|a| (a as f64 * alpha) as u8) {
         let a32 = a as u32;
@@ -311,17 +320,9 @@ pub fn dot_color(pages: &Pages, i: usize, ink: &Ink) -> Retained<NSColor> {
 
 /// 계정마다: 로고, 그래프(라벨 · 막대 · 값). 계정 사이는 세로선
 /// - 1줄: 그래프를 옆으로 이어 붙임
-/// - 2줄: 그래프 두 개씩 위아래로 (값과 뒤의 값은 각각 오른쪽 맞춤)
+/// - 2줄부터: 그래프를 그만큼씩 위아래로 (값과 뒤의 값은 각각 오른쪽 맞춤)
 /// - 하나씩 보기: 맨 왼쪽에 계정 점을 위에서 아래로
-fn layout(Content { parts, pages }: &Content, rows: Rows, dark: bool, ink: &Ink) -> Layout {
-    let size = match rows {
-        Rows::One => &ONE_ROW,
-        Rows::Two => &TWO_ROWS,
-    };
-    let label_font = NSFont::systemFontOfSize_weight(size.label, unsafe { NSFontWeightMedium });
-    let value_font = NSFont::monospacedDigitSystemFontOfSize_weight(size.value, unsafe { NSFontWeightSemibold });
-    let second_font = NSFont::monospacedDigitSystemFontOfSize_weight(size.second, unsafe { NSFontWeightMedium });
-    let note_font = NSFont::systemFontOfSize_weight(size.note, unsafe { NSFontWeightMedium });
+fn layout(Content { parts, pages }: &Content, lines: usize, dark: bool, ink: &Ink) -> Layout {
     let mid = HEIGHT / 2.0;
     let mut marks = Vec::new();
     let mut x = 0.0;
@@ -334,6 +335,12 @@ fn layout(Content { parts, pages }: &Content, rows: Rows, dark: bool, ink: &Ink)
         x += PAGES_W;
     }
     for (i, part) in parts.iter().enumerate() {
+        let per = per_column(part.items.len(), lines);
+        let size = &if lines == 1 { ONE_ROW } else { stacked(per) };
+        let label_font = NSFont::systemFontOfSize_weight(size.label, unsafe { NSFontWeightMedium });
+        let value_font = NSFont::monospacedDigitSystemFontOfSize_weight(size.value, unsafe { NSFontWeightSemibold });
+        let second_font = NSFont::monospacedDigitSystemFontOfSize_weight(size.second, unsafe { NSFontWeightMedium });
+        let note_font = NSFont::systemFontOfSize_weight(size.note, unsafe { NSFontWeightMedium });
         if i > 0 {
             x += GAP_PART;
             marks.push(Mark::Rule(ink.divider.clone(), CGRect::new(CGPoint::new(x, mid - RULE_H / 2.0), CGSize::new(1.0, RULE_H))));
@@ -350,7 +357,7 @@ fn layout(Content { parts, pages }: &Content, rows: Rows, dark: bool, ink: &Ink)
             continue;
         }
         let (dim, strong) = text_colors(part, ink);
-        if rows == Rows::One {
+        if lines == 1 {
             for (j, item) in part.items.iter().enumerate() {
                 if j > 0 {
                     x += if part.items[j - 1].second.is_some() { GAP_ITEM_BOTH } else { GAP_ITEM };
@@ -374,12 +381,13 @@ fn layout(Content { parts, pages }: &Content, rows: Rows, dark: bool, ink: &Ink)
             }
             continue;
         }
-        for (c, column) in part.items.chunks(2).enumerate() {
+        for (c, column) in part.items.chunks(per).enumerate() {
             if c > 0 {
                 x += GAP_COLUMN;
             }
-            // 두 개면 위아래 두 줄, 하나만 남으면 가운데 한 줄
-            let rows: &[f64] = if column.len() == 2 { &[mid + ROW_GAP / 2.0, mid - ROW_GAP / 2.0] } else { &[mid] };
+            // 하나만 남으면 가운데 한 줄
+            let n = column.len();
+            let rows: Vec<f64> = (0..n).map(|i| mid + row_gap(n) * ((n - 1) as f64 / 2.0 - i as f64)).collect();
             let labels: Vec<_> = column.iter().map(|it| measured(&it.label, &label_font, &dim)).collect();
             let values: Vec<_> = column.iter().map(|it| measured(&it.value, &value_font, &strong)).collect();
             let label_w = labels.iter().map(|l| l.1).fold(0.0, f64::max);
@@ -388,17 +396,17 @@ fn layout(Content { parts, pages }: &Content, rows: Rows, dark: bool, ink: &Ink)
             let second_w = seconds.iter().flatten().map(|s| s.1).fold(0.0, f64::max);
             let bar_x = x + label_w + GAP_CELL;
             let value_x = if column.iter().any(|it| it.bar.is_some()) { bar_x + size.bar_w + GAP_CELL } else { bar_x };
-            for ((item, (label, _)), ((value, w), &y)) in column.iter().zip(labels).zip(values.into_iter().zip(rows)) {
+            for ((item, (label, _)), ((value, w), &y)) in column.iter().zip(labels).zip(values.into_iter().zip(&rows)) {
                 put(&mut marks, label, &label_font, x, y);
                 if let Some(img) = item.bar.and_then(|b| bar(b, size, dark)) {
-                    marks.push(Mark::Image(img, CGRect::new(CGPoint::new(bar_x, y - size.bar_h / 2.0), CGSize::new(size.bar_w, size.bar_h))));
+                    marks.push(Mark::Image(img, CGRect::new(CGPoint::new(bar_x, ((y - size.bar_h / 2.0) * 2.0).round() / 2.0), CGSize::new(size.bar_w, size.bar_h))));
                 }
                 put(&mut marks, value, &value_font, value_x + value_w - w, y);
             }
             x = value_x + value_w;
             if second_w > 0.0 {
                 x += GAP_SECOND + second_w;
-                for (second, &y) in seconds.into_iter().zip(rows) {
+                for (second, &y) in seconds.into_iter().zip(&rows) {
                     if let Some((second, w)) = second {
                         put(&mut marks, second, &second_font, x - w, y);
                     }
@@ -417,11 +425,11 @@ fn layout(Content { parts, pages }: &Content, rows: Rows, dark: bool, ink: &Ink)
 }
 
 /// 메뉴 막대 버튼에 그림을 넣음 (글자는 비움).
-pub fn apply(tray: &TrayIcon, content: &Content, rows: Rows, dark: bool) {
+pub fn apply(tray: &TrayIcon, content: &Content, lines: usize, dark: bool) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(item) = tray.ns_status_item() else { return };
     let Some(button) = item.button(mtm) else { return };
-    let layout = layout(content, rows, dark, &Ink::system());
+    let layout = layout(content, lines, dark, &Ink::system());
     let size = CGSize::new(layout.width, HEIGHT);
     // AppKit이 메뉴 막대의 모양(밝기)으로 그릴 때마다 부름 → 시스템 색이 그때 정해짐
     let draw = RcBlock::new(move |_: CGRect| {
@@ -482,9 +490,9 @@ fn rgba_bitmap(w: isize, h: isize, stride: isize) -> Option<Retained<NSBitmapIma
     }
 }
 
-pub fn preview(content: &Content, rows: Rows, dark: bool) -> Option<Preview> {
+pub fn preview(content: &Content, lines: usize, dark: bool) -> Option<Preview> {
     MainThreadMarker::new()?;
-    let layout = layout(content, rows, dark, &Ink::fixed(dark));
+    let layout = layout(content, lines, dark, &Ink::fixed(dark));
     let size = CGSize::new((layout.width + 2.0 * STRIP_PAD).ceil(), STRIP_H);
     rasterize(size, Some(if dark { [32, 32, 32] } else { [238, 238, 238] }), || layout.draw(STRIP_PAD, (STRIP_H - HEIGHT) / 2.0))
 }
