@@ -178,7 +178,11 @@ define_class!(
         }
 
         #[unsafe(method(rightMouseDown:))]
-        fn right_mouse_down(&self, _event: &NSEvent) {
+        fn right_mouse_down(&self, _event: &NSEvent) {}
+
+        // 메뉴 막대와 Windows 위젯처럼 놓을 때
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, _event: &NSEvent) {
             (self.ivars().act)(Action::RightClick);
         }
 

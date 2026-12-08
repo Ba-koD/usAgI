@@ -582,11 +582,6 @@ msgctxt "WidgetPreview"
 msgid "위젯에 표시할 사용량 없음"
 msgstr "No usage to show in the widget"
 
-#: ui/components.slint
-msgctxt "WidgetPreview"
-msgid "메뉴 막대에 표시할 사용량 없음"
-msgstr "No usage to show in the menu bar"
-
 #: ui/components.slint:379
 msgctxt "LeadTime"
 msgid "분 전"
@@ -792,16 +787,6 @@ msgctxt "MeterCard"
 msgid "% 사용"
 msgstr "% used"
 
-#: ui/components.slint:768
-msgctxt "MeterCard"
-msgid "이 그래프 알림 모두 끄기"
-msgstr "Turn off all alerts for this graph"
-
-#: ui/components.slint:768
-msgctxt "MeterCard"
-msgid "이 그래프 알림 모두 켜기"
-msgstr "Turn on all alerts for this graph"
-
 #: ui/components.slint:785
 msgctxt "MeterCard"
 msgid "전체 기준"
@@ -935,22 +920,6 @@ msgstr "Permanently deletes sign-in files, conversation history, and settings in
 msgctxt "AddAlert"
 msgid "복합 알림 만들기…"
 msgstr "Create compound alert…"
-
-msgctxt "MeterCard"
-msgid "모두 충족"
-msgstr "Match all"
-
-msgctxt "MeterCard"
-msgid "하나라도 충족"
-msgstr "Match any"
-
-msgctxt "MeterCard"
-msgid "편집"
-msgstr "Edit"
-
-msgctxt "MeterCard"
-msgid "삭제"
-msgstr "Delete"
 
 msgctxt "RuleEditor"
 msgid "{} 복합 알림 추가"
@@ -1144,11 +1113,6 @@ msgstr "Sends Windows priority notifications so they show during Do Not Disturb"
 
 #: ui/settings.slint
 msgctxt "SettingsView"
-msgid "그래프별 사용량·한도 도달(100%)·리셋 전 알림과 계정별 만료 알림"
-msgstr "Usage, limit-reached (100%) and before-reset alerts per graph, and expiry alerts per account"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
 msgid "작업 표시줄·제목 표시줄·알림의 토끼 로고 색. 자동은 라이트·다크 모드를 따름"
 msgstr "Rabbit logo color on the taskbar, title bar and notifications. Auto follows light or dark mode"
 
@@ -1161,11 +1125,6 @@ msgstr "Starts usAgI when you sign in to Windows"
 msgctxt "SettingsView"
 msgid "Mac에 로그인하면 usAgI 자동 실행"
 msgstr "Starts usAgI when you log in to your Mac"
-
-#: ui/components.slint
-msgctxt "MeterCard"
-msgid "알림 추가"
-msgstr "Add alert"
 
 msgctxt "SettingsView"
 msgid "화면 위젯"
@@ -1240,20 +1199,12 @@ msgid "표시 값"
 msgstr "Shown value"
 
 msgctxt "LookRows"
-msgid "메뉴에서도 전환 가능"
-msgstr "The menu also switches"
-
-msgctxt "LookRows"
 msgid "화면 위젯을 우클릭해도 전환 가능"
 msgstr "You can also right-click the on-screen widget to switch"
 
 msgctxt "LookRows"
 msgid "작업 표시줄 위젯을 우클릭해도 전환 가능"
 msgstr "Right-clicking the taskbar widget also switches"
-
-msgctxt "LookRows"
-msgid "메뉴 막대 항목을 우클릭해도 전환 가능"
-msgstr "Can also be switched by right-clicking the menu bar item"
 
 msgctxt "LookRows"
 msgid "퍼센트"
@@ -1448,10 +1399,6 @@ msgid "배치"
 msgstr "Layout"
 
 msgctxt "SettingsView"
-msgid "클릭하면 다음 계정, 로고를 누르면 설정, 우클릭하면 메뉴"
-msgstr "Click for the next account, the logo for settings, right-click for the menu"
-
-msgctxt "SettingsView"
 msgid "로고를 누르면 설정, 다른 곳을 클릭하면 메뉴"
 msgstr "Click the logo for settings, elsewhere for the menu"
 
@@ -1514,3 +1461,55 @@ msgstr "Widgets that show {}"
 msgctxt "card"
 msgid "하나씩"
 msgstr "Single"
+
+msgctxt "AlertChips"
+msgid "알림 추가"
+msgstr "Add alert"
+
+msgctxt "AlertChips"
+msgid "이 그래프 알림 모두 끄기"
+msgstr "Turn off all alerts for this graph"
+
+msgctxt "AlertChips"
+msgid "이 그래프 알림 모두 켜기"
+msgstr "Turn on all alerts for this graph"
+
+msgctxt "AlertChips"
+msgid "모두 충족"
+msgstr "Match all"
+
+msgctxt "AlertChips"
+msgid "하나라도 충족"
+msgstr "Match any"
+
+msgctxt "AlertChips"
+msgid "편집"
+msgstr "Edit"
+
+msgctxt "AlertChips"
+msgid "삭제"
+msgstr "Delete"
+
+msgctxt "AlertCard"
+msgid "로그인 필요"
+msgstr "Sign-in required"
+
+msgctxt "AlertCard"
+msgid "사용량 정보 없음"
+msgstr "No usage data"
+
+msgctxt "AlertCard"
+msgid "추가"
+msgstr "Add"
+
+msgctxt "SettingsView"
+msgid "사용량 페이지의 알림과 같은 설정"
+msgstr "Same alerts as on the Usage page"
+
+msgctxt "SettingsView"
+msgid "클릭하면 다음 계정, 로고를 누르면 설정, Option을 누르고 클릭하면 메뉴"
+msgstr "Click for the next account, click a logo for settings, Option-click for the menu"
+
+msgctxt "LookRows"
+msgid "메뉴 막대 위젯을 우클릭해도 전환 가능"
+msgstr "You can also right-click the menu bar widget to switch"

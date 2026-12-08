@@ -682,7 +682,7 @@ export component WidgetPreview inherits Rectangle {
     }
     if !root.shot.has: Text {
         width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
-        text: root.windows ? @tr("위젯에 표시할 사용량 없음") : @tr("메뉴 막대에 표시할 사용량 없음"); color: root.shot.light ? #5c5c5c : #9a9a9a; font-size: Theme.size-small;
+        text: @tr("위젯에 표시할 사용량 없음"); color: root.shot.light ? #5c5c5c : #9a9a9a; font-size: Theme.size-small;
     }
 }
 
@@ -1143,6 +1143,7 @@ component ExpiryButton inherits ClickTarget {
 // [+ 알림 추가] 단추와 추가 팝업
 component AddAlert inherits ClickTarget {
     in property <Meter> meter;
+    in property <string> text: @tr("알림 추가");
     private property <int> kind;
     // 마지막은 100%(남은 양 0%): 한도 도달
     private property <[int]> pct-presets: [50, 60, 70, 80, 85, 90, 95, 100];
@@ -1160,7 +1161,7 @@ component AddAlert inherits ClickTarget {
     clicked => { root.kind = 0; pop.show(); }
     HorizontalLayout { padding-left: 10px; padding-right: 13px; spacing: 5px;
         CenterItem { Image { width: 14px; height: 14px; source: @image-url("icons/plus.svg"); colorize: root.hovered ? Theme.accent : Theme.sub; } }
-        Text { text: @tr("알림 추가"); font-size: Theme.size-small; vertical-alignment: center; color: root.hovered ? Theme.accent : Theme.sub; }
+        Text { text: root.text; font-size: Theme.size-small; vertical-alignment: center; color: root.hovered ? Theme.accent : Theme.sub; }
     }
     pop := PopupWindow {
         close-policy: close-on-click-outside;
@@ -1259,8 +1260,10 @@ component CompoundChip inherits ClickTarget {
         Actions.selected-rule-key = root.active ? "" : root.key;
         Actions.selected-rule-id = root.rule.id;
     }
-    full-width := Text { text: root.rule.full; font-size: Theme.size-small; visible: false; }
-    compact-width := Text { text: root.rule.compact; font-size: Theme.size-small; visible: false; }
+    Rectangle { x: 0; y: 0; width: 0px; height: 0px; clip: true; visible: false;
+        full-width := Text { text: root.rule.full; font-size: Theme.size-small; }
+        compact-width := Text { text: root.rule.compact; font-size: Theme.size-small; }
+    }
     HorizontalLayout {
         alignment: start; padding-left: 9px; padding-right: 10px; spacing: 5px;
         CenterItem { Image { width: 14px; height: 14px; source: @image-url("icons/alerts.svg"); colorize: root.active ? Theme.accent : root.graph-on ? Theme.sub : Theme.faint; } }
@@ -1310,11 +1313,80 @@ component AccountPlaces inherits UiButton {
     }
 }
 
+// 그래프 하나의 알림: 종 + 알림 칩들 + [알림 추가], 그 아래 복합 규칙. 사용량 페이지의 그래프 카드와 알림 페이지의 줄이 함께 씀
+component AlertChips inherits Rectangle {
+    in property <Meter> meter;
+    // 전체 사용량 알림이 켜져 있는지
+    in property <bool> live: true;
+    // 칩을 놓을 폭
+    in property <length> room;
+    in property <string> add-text: @tr("알림 추가");
+    // 알림 칩 배치: 칩마다 글자 폭을 재서 줄마다 들어가는 만큼 (첫 줄은 종 단추 30px + 간격 자리를 뺌).
+    // 칩 = 글자 + 아이콘·여백 44px, [알림 추가] = 글자 + 42px. 마우스를 올린 칩은 ×가 나오며 17px 넓어져 줄마다 그만큼 남김
+    private property <length> chip-gap: 6px;
+    // 칸에 놓는 것: 알림 칩들, 복합 규칙이 없으면 [알림 추가]까지. 복합 규칙은 한 줄씩 그 아래, 그다음 [알림 추가]
+    private property <bool> add-in-grid: root.meter.compound.length == 0;
+    private property <[length]> text-widths: [0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px];
+    private property <[int]> chip-starts: Actions.chip-rows(root.text-widths, root.meter.alerts.length, alert-measure.preferred-width,
+        root.add-in-grid ? add-measure.preferred-width + 42px : 0px, root.room - 36px - 17px, root.room - 17px, root.chip-gap);
+    private property <int> slots: root.meter.alerts.length + root.meter.compound.length + 1;
+    opacity: root.live ? 1 : 0.45; vertical-stretch: 0;
+    // 알림 칩 글자 폭 재기 (보이지 않고 자리도 차지하지 않음)
+    Rectangle { x: 0; y: 0; width: 0px; height: 0px; clip: true; visible: false;
+        alert-measure := VerticalLayout { for item[i] in root.meter.alerts: Text {
+            property <length> w: self.preferred-width;
+            text: item.text; font-size: Theme.size-small;
+            init => { root.text-widths[i] = self.w; }
+            changed w => { root.text-widths[i] = self.w; }
+        } }
+        add-measure := Text { text: root.add-text; font-size: Theme.size-small; }
+    }
+    VerticalLayout { alignment: start; spacing: 6px;
+        // 종(그래프 전체) + 알림 칩들 (+ [알림 추가])
+        for row in max(0, root.chip-starts.length - 1): HorizontalLayout {
+            alignment: start; spacing: root.chip-gap;
+            if row == 0 && root.slots > 1: BellToggle {
+                on: root.meter.alert-on; enabled: root.live;
+                label: root.meter.alert-on ? @tr("이 그래프 알림 모두 끄기") : @tr("이 그래프 알림 모두 켜기");
+                clicked => { Actions.meter("enabled", root.meter.key, !root.meter.alert-on ? 1 : 0, 0); }
+            }
+            for col in root.chip-starts[row + 1] - root.chip-starts[row]: HorizontalLayout {
+                property <int> at: root.chip-starts[row] + col;
+                if self.at < root.meter.alerts.length: AlertChip { meter: root.meter; item: root.meter.alerts[parent.at]; enabled: root.live; }
+                if root.add-in-grid && self.at == root.meter.alerts.length: AddAlert { meter: root.meter; text: root.add-text; enabled: root.live; }
+            }
+        }
+        // 복합 규칙은 길어서 한 줄에 하나씩, 누르면 바로 아래에 내용. 그다음 [알림 추가]
+        for rule in root.meter.compound: VerticalLayout { spacing: 6px;
+            HorizontalLayout { alignment: start;
+                CompoundChip { key: root.meter.key; enabled: root.live; graph-on: root.meter.alert-on; rule: rule; room: root.room; }
+            }
+            if root.live && Actions.selected-rule-key == root.meter.key && Actions.selected-rule-id == rule.id: Panel {
+                inset: 10px; gap: 8px;
+                if rule.conditions.length > 1: Hint {
+                    text: rule.logic == 0 ? @tr("모두 충족") : @tr("하나라도 충족"); color: Theme.accent;
+                }
+                for term in rule.details: VerticalLayout { spacing: 2px;
+                    Hint { text: term.metric; }
+                    Caption { text: term.value; font-weight: 600; }
+                }
+                HorizontalLayout { alignment: end; spacing: 5px;
+                    UiButton { text: @tr("편집"); small: true;
+                        clicked => { Actions.open-rule(root.meter.key, root.meter.label, root.meter.reset-lead-max, rule); } }
+                    UiButton { text: @tr("삭제"); small: true; danger: true;
+                        clicked => { Actions.delete-rule(root.meter.key, rule.id); } }
+                }
+            }
+        }
+        if !root.add-in-grid: HorizontalLayout { alignment: start; AddAlert { meter: root.meter; text: root.add-text; enabled: root.live; } }
+    }
+}
+
 component MeterCard inherits Rectangle {
     in property <Meter> meter;
     // 그래프가 속한 계정
     in property <string> account;
-    in property <bool> folded; in property <bool> alerts-page;
+    in property <bool> folded;
     // 전체 사용량 알림이 켜져 있는지 (꺼져 있으면 알림 줄과 눈금을 흐리게, 누를 수 없음)
     in property <bool> alerts-live: true;
     // 접기 진행 (0 접힘 ~ 1 펼침). 계정 카드가 애니메이션해서 넘겨 줌
@@ -1343,16 +1415,6 @@ component MeterCard inherits Rectangle {
     private property <bool> in-widget: (Widgets.bar && root.meter.bar) || (Widgets.screen && root.meter.screen);
     changed folded => { if root.folded { basis.close(); places.close(); } }
     changed compact-controls => { basis.close(); places.close(); }
-    // 알림 칩 배치: 칩마다 글자 폭을 재서 줄마다 들어가는 만큼 (첫 줄은 종 단추 30px + 간격 자리를 뺌).
-    // 칩 = 글자 + 아이콘·여백 44px, [알림 추가] = 글자 + 42px. 마우스를 올린 칩은 ×가 나오며 17px 넓어져 줄마다 그만큼 남김
-    private property <length> chip-gap: 6px;
-    private property <length> chips-room: root.width - 2 * Theme.gap-l;
-    // 칸에 놓는 것: 알림 칩들, 복합 규칙이 없으면 [알림 추가]까지. 복합 규칙은 한 줄씩 그 아래, 그다음 [알림 추가]
-    private property <bool> add-in-grid: root.meter.compound.length == 0;
-    private property <[length]> text-widths: [0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px];
-    private property <[int]> chip-starts: Actions.chip-rows(root.text-widths, root.meter.alerts.length, alert-measure.preferred-width,
-        root.add-in-grid ? add-measure.preferred-width + 42px : 0px, root.chips-room - 36px - 17px, root.chips-room - 17px, root.chip-gap);
-    private property <int> slots: root.meter.alerts.length + root.meter.compound.length + 1;
     private property <string> dbg: Debug.open;
     changed dbg => {
         if root.dbg == "basis:" + root.meter.key { basis.show(); }
@@ -1361,16 +1423,6 @@ component MeterCard inherits Rectangle {
     border-radius: 10px; border-width: 1px; border-color: Theme.line; background: Theme.bg;
     // 그래프 카드의 빈 곳을 누르면 입력 칸 포커스 해제
     TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down { FocusOut.release(); } } }
-    // 알림 칩 글자 폭 재기 (보이지 않고 자리도 차지하지 않음)
-    Rectangle { x: 0; y: 0; width: 0px; height: 0px; clip: true; visible: false;
-        alert-measure := VerticalLayout { for item[i] in root.meter.alerts: Text {
-            property <length> w: self.preferred-width;
-            text: item.text; font-size: Theme.size-small;
-            init => { root.text-widths[i] = self.w; }
-            changed w => { root.text-widths[i] = self.w; }
-        } }
-        add-measure := Text { text: @tr("알림 추가"); font-size: Theme.size-small; }
-    }
     // 옆 카드가 더 길어도 내용은 위에 붙임 (남는 높이를 줄 사이에 나누지 않게).
     // 접기·펼치기: 여백·글자·막대 두께가 k를 따라가고, 사라지는 줄은 Fold로 줄어듦 (계정 카드와 같은 속도)
     VerticalLayout {
@@ -1381,7 +1433,7 @@ component MeterCard inherits Rectangle {
             clip: true;
             property <length> control-room: self.width - meter-label.preferred-width - root.header-gap;
             property <bool> show-basis-icon: !root.compact-controls || self.control-room >= basis-label.preferred-width
-                + root.compact-button-extra + (root.alerts-page ? 0px : widget-label.preferred-width + root.compact-button-extra + controls.spacing);
+                + root.compact-button-extra + widget-label.preferred-width + root.compact-button-extra + controls.spacing;
             meter-label := Caption {
                 x: 0; y: 0; height: root.title-height;
                 width: max(0px, parent.width - (summary.visible ? summary.width + Theme.gap-s
@@ -1399,7 +1451,7 @@ component MeterCard inherits Rectangle {
                 y: (root.title-height - self.height) / 2;
                 width: self.preferred-width; height: 28px; spacing: root.compact-controls ? Theme.gap-xs : 6px;
                 visible: root.meter.exact && root.detail-opacity > 0; opacity: root.detail-opacity;
-                if !root.alerts-page: UiButton {
+                UiButton {
                     enabled: !root.folded && root.k >= 0.95;
                     // 긴 기간 이름과 함께 표시할 공간이 부족하면 아이콘만 남김
                     text: meter-header.control-room >= controls.spacing + basis-button.preferred-width
@@ -1462,46 +1514,7 @@ component MeterCard inherits Rectangle {
                     if root.meter.pace != "": Hint { color: root.meter.runs-out ? Theme.warn : Theme.faint; wrap: no-wrap; overflow: elide; text: root.meter.pace; }
                 }
                 if root.meter.exact: Rule {}
-                if root.meter.exact: VerticalLayout {
-                    spacing: 6px; opacity: root.alerts-live ? 1 : 0.45;
-                    // 종(그래프 전체) + 알림 칩들 (+ [알림 추가])
-                    for row in max(0, root.chip-starts.length - 1): HorizontalLayout {
-                        alignment: start; spacing: root.chip-gap;
-                        if row == 0 && root.slots > 1: BellToggle {
-                            on: root.meter.alert-on; enabled: root.alerts-live;
-                            label: root.meter.alert-on ? @tr("이 그래프 알림 모두 끄기") : @tr("이 그래프 알림 모두 켜기");
-                            clicked => { Actions.meter("enabled", root.meter.key, !root.meter.alert-on ? 1 : 0, 0); }
-                        }
-                        for col in root.chip-starts[row + 1] - root.chip-starts[row]: HorizontalLayout {
-                            property <int> at: root.chip-starts[row] + col;
-                            if self.at < root.meter.alerts.length: AlertChip { meter: root.meter; item: root.meter.alerts[parent.at]; enabled: root.alerts-live; }
-                            if root.add-in-grid && self.at == root.meter.alerts.length: AddAlert { meter: root.meter; enabled: root.alerts-live; }
-                        }
-                    }
-                    // 복합 규칙은 길어서 한 줄에 하나씩, 그다음 [알림 추가]
-                    for rule in root.meter.compound: HorizontalLayout { alignment: start;
-                        CompoundChip { key: root.meter.key; enabled: root.alerts-live; graph-on: root.meter.alert-on; rule: rule; room: root.chips-room; }
-                    }
-                    if !root.add-in-grid: HorizontalLayout { alignment: start; AddAlert { meter: root.meter; enabled: root.alerts-live; } }
-                    for rule in root.meter.compound: VerticalLayout {
-                        if root.alerts-live && Actions.selected-rule-key == root.meter.key && Actions.selected-rule-id == rule.id: Panel {
-                            inset: 10px; gap: 8px;
-                            if rule.conditions.length > 1: Hint {
-                                text: rule.logic == 0 ? @tr("모두 충족") : @tr("하나라도 충족"); color: Theme.accent;
-                            }
-                            for term in rule.details: VerticalLayout { spacing: 2px;
-                                Hint { text: term.metric; }
-                                Caption { text: term.value; font-weight: 600; }
-                            }
-                            HorizontalLayout { alignment: end; spacing: 5px;
-                                UiButton { text: @tr("편집"); small: true;
-                                    clicked => { Actions.open-rule(root.meter.key, root.meter.label, root.meter.reset-lead-max, rule); } }
-                                UiButton { text: @tr("삭제"); small: true; danger: true;
-                                    clicked => { Actions.delete-rule(root.meter.key, rule.id); } }
-                            }
-                        }
-                    }
-                }
+                if root.meter.exact: AlertChips { meter: root.meter; live: root.alerts-live; room: root.width - 2 * Theme.gap-l; }
             }
         }
         places := PopupWindow {
@@ -1638,9 +1651,9 @@ component StatusDot inherits Rectangle {
 export component AccountCard inherits Panel {
     // 카드 높이는 내용(접기 진행을 따르는 그래프 카드·아래쪽 줄)을 그대로 따라감. 줄 사이 간격은 각 줄이 위쪽에 가짐
     inset: Theme.pad; gap: 0px;
-    in property <Account> entry; in property <bool> alerts-page;
-    // 전체 설정의 사용량·만료 알림이 켜져 있는지 (꺼져 있으면 그래프 알림 줄과 만료 알림 단추 비활성화)
-    in property <bool> usage-global: true; in property <bool> expiry-global: true;
+    in property <Account> entry;
+    // 전체 설정의 사용량 알림이 켜져 있는지 (꺼져 있으면 그래프 알림 줄 비활성화)
+    in property <bool> usage-global: true;
     in property <bool> first; in property <bool> last; in property <int> position;
     in property <length> room;
     // 순서 바꾸기: 목록 안 자리와 목록 높이, 지금 끌고 있는지
@@ -1661,13 +1674,13 @@ export component AccountCard inherits Panel {
     pure function fits(n: int) -> bool { root.room >= 2 * root.inset + n * root.meter-min-width + max(0, n - 1) * root.meter-gap }
     private property <int> per-line: root.fits(root.entry.meters.length) ? max(1, root.entry.meters.length) : root.fits(2) ? 2 : 1;
     pure function in-line(line: int) -> int { min(root.per-line, root.entry.meters.length - line * root.per-line) }
-    private property <bool> folded: root.entry.collapsed && !root.alerts-page;
+    private property <bool> folded: root.entry.collapsed;
     // 접기 진행 (0 접힘 ~ 1 펼침): 그래프 카드와 아래쪽 줄이 같은 값으로 함께 움직임
     private property <float> k: root.folded ? 0 : 1;
     animate k { duration: Motion.resizing ? 0ms : 280ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     private property <bool> has-extras: root.entry.credits != "" || root.entry.balance != "" || root.entry.refills != "" || root.entry.coupons != "" || root.entry.subscription != "";
     private property <bool> show-reconnect: root.entry.reconnect-soon || root.entry.status == "out";
-    private property <bool> has-drag: !root.alerts-page && !(root.first && root.last);
+    private property <bool> has-drag: !(root.first && root.last);
     // 머리줄: [로고] [이름 + 오른쪽 단추 / 상태·요금제 / 구독 기간·크레딧·잔액·리필권·쿠폰 칩 줄들].
     // 로고는 44px 그대로 글자 칸 전체 높이의 세로 가운데. 칩 줄 수는 로고를 뺀 폭으로 정함
     private property <length> logo-box: 44px;
@@ -1776,15 +1789,13 @@ export component AccountCard inherits Panel {
                         width: 100%; height: 100%; account-id: root.entry.id; saved: root.entry.label;
                     }
                 }
-                // 알림 페이지: 이 계정의 만료 알림 종류·시점 (계정 종류에 만료 항목이 있을 때만)
-                if root.alerts-page && root.entry.expiry.length > 0: CenterItem { ExpiryButton { entry: root.entry; global: root.expiry-global; } }
-                if !root.alerts-page: CenterItem { UiButton {
+                CenterItem { UiButton {
                     icon: @image-url("icons/external.svg"); text: root.room > 600px ? @tr("사용량 페이지") : "";
                     label: @tr("사용량 페이지"); small: true; pill: true; ghost: true;
                     clicked => { Actions.account("openUsage", root.entry.provider, ""); }
                 } }
-                if !root.alerts-page: CenterItem { AccountPlaces { entry: root.entry; wide: root.room > 420px; } }
-                if !root.alerts-page: CenterItem { UiButton {
+                CenterItem { AccountPlaces { entry: root.entry; wide: root.room > 420px; } }
+                CenterItem { UiButton {
                     icon: root.folded ? @image-url("icons/fold-right.svg") : @image-url("icons/fold.svg"); label: root.folded ? @tr("펼치기") : @tr("접기"); small: true; ghost: true;
                     border-width: 0px; clicked => { Actions.account("collapse", root.entry.id, !root.folded ? "true" : "false"); }
                 } }
@@ -1836,13 +1847,13 @@ export component AccountCard inherits Panel {
             spacing: root.meter-gap;
             for i in root.in-line(line): MeterCard { account: root.entry.id;
                 horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
-                meter: root.entry.meters[line * root.per-line + i]; folded: root.folded; k: root.k; alerts-page: root.alerts-page; intro: !root.settled;
+                meter: root.entry.meters[line * root.per-line + i]; folded: root.folded; k: root.k; intro: !root.settled;
                 wide: (root.room - 2 * root.inset - (root.in-line(line) - 1) * root.meter-gap) / root.in-line(line) >= 400px;
                 alerts-live: root.usage-global;
             }
         }
     }
-    if !root.alerts-page: VerticalLayout {
+    VerticalLayout {
         padding-top: Theme.gap-l; spacing: Theme.gap-s;
         Rule {}
         if root.entry.footer != "" || root.entry.folder != "": Fold { k: root.k;
@@ -1866,6 +1877,51 @@ export component AccountCard inherits Panel {
                         root.entry.managed ? @tr("usAgI의 사용량과 계정 설정을 삭제합니다.\n전용 프로필의 로그인 파일과 대화 기록도 지웁니다.")
                             : @tr("usAgI의 사용량과 계정 설정을 삭제합니다.\n공급자 로그인과 대화 기록은 유지합니다."));
                 } } }
+        }
+    }
+}
+
+// 알림 페이지의 계정 카드: 로고·이름·만료 알림 한 줄, 그 아래 그래프마다 한 줄. 사용량 페이지의 그래프 카드와 같은 알림
+export component AlertCard inherits Panel {
+    in property <Account> entry;
+    // 전체 설정의 사용량·만료 알림이 켜져 있는지 (꺼져 있으면 비활성화)
+    in property <bool> usage-global: true; in property <bool> expiry-global: true;
+    in property <length> room;
+    // 좁으면 그래프 이름을 칩 위에
+    private property <bool> stacked: root.room < 480px;
+    private property <length> side: 16px;
+    private property <length> label-width: 136px;
+    inset: 0px; gap: 0px;
+    HorizontalLayout { height: 50px; padding-left: root.side; padding-right: 12px; spacing: Theme.gap-m;
+        CenterItem { Image {
+            width: 22px; height: 22px;
+            source: root.entry.provider == "claude" ? @image-url("icons/claude.svg")
+                : root.entry.provider == "antigravity" ? @image-url("icons/antigravity.svg") : @image-url("icons/codex.svg");
+            colorize: root.entry.provider == "claude" ? #d97757 : root.entry.provider == "antigravity" ? #4285f4 : Theme.ink;
+        } }
+        Text { horizontal-stretch: 1; min-width: 0px; text: root.entry.title; color: Theme.ink; font-size: Theme.size-section; font-weight: 600;
+            vertical-alignment: center; overflow: elide; }
+        // 계정 종류에 만료 항목이 있을 때만
+        if root.entry.expiry.length > 0: CenterItem { ExpiryButton { entry: root.entry; global: root.expiry-global; } }
+    }
+    // 로그아웃된 계정은 그래프가 없음
+    if root.entry.meters.length == 0: VerticalLayout {
+        Rule {}
+        HorizontalLayout { padding-left: root.side; padding-right: root.side; height: 44px;
+            Hint { vertical-alignment: center; text: root.entry.status == "out" ? @tr("로그인 필요") : @tr("사용량 정보 없음"); } }
+    }
+    for meter in root.entry.meters: VerticalLayout {
+        Rule {}
+        HorizontalLayout { padding-left: root.side; padding-right: root.side; padding-top: 7px; padding-bottom: root.stacked ? 10px : 7px; spacing: Theme.gap-m;
+            if !root.stacked: VerticalLayout { alignment: start;
+                Caption { width: root.label-width; height: 30px; text: meter.label; vertical-alignment: center; wrap: no-wrap; overflow: elide; } }
+            VerticalLayout { horizontal-stretch: 1; min-width: 0px;
+                if root.stacked: Caption { height: 28px; text: meter.label; vertical-alignment: center; wrap: no-wrap; overflow: elide; }
+                if meter.exact: AlertChips { meter: meter; live: root.usage-global; add-text: @tr("추가");
+                    room: root.width - 2 * root.side - (root.stacked ? 0px : root.label-width + Theme.gap-m); }
+                // 퍼센트를 모르는 그래프는 알림 없음
+                if !meter.exact: Hint { height: 30px; text: meter.detail; vertical-alignment: center; wrap: no-wrap; overflow: elide; }
+            }
         }
     }
 }
@@ -2079,16 +2135,12 @@ component LookRows inherits VerticalLayout {
     in property <bool> enabled: true;
     // 그래프 하나의 모양 (줄 수 없음)
     in property <bool> single;
-    // 계정을 하나씩 보는지 (전체에서만)
-    in property <bool> one;
     // 한 계정에 표시하는 그래프 수 (줄 수가 이보다 많으면 알림)
     in property <int> graphs;
     in property <bool> small;
     // 전체는 아이콘과 설명을 함께, 계정·그래프는 따로 설정 아래로 들여 씀
     private property <bool> top: root.id == "";
     private property <int> ink-mode: root.look.ink == "brand" ? 1 : root.look.ink == "plain" || root.look.ink == "" ? 0 : 2;
-    // 우클릭으로 표시 값 전환. macOS 메뉴 막대를 하나씩 볼 때만 우클릭이 다음 계정
-    private property <bool> right-click: Widgets.card || Widgets.windows || !root.one;
     private property <bool> hard: root.enabled && root.ink-mode == 2 && Widgets.shot.has && Actions.hard-to-see(root.look.ink-color, Widgets.shot.light);
     private property <string> squeeze-text: Widgets.squeeze == 1 ? @tr("작업 표시줄 자리가 모자라 실제 위젯은 막대 없이 표시 중. 막대 길이나 그래프 수를 줄이면 막대 표시")
         : Widgets.squeeze == 2 ? @tr("작업 표시줄 자리가 모자라 실제 위젯은 짧은 라벨과 값만 표시 중. 그래프 수를 줄이면 전체 표시")
@@ -2104,8 +2156,8 @@ component LookRows inherits VerticalLayout {
         HorizontalLayout { spacing: Theme.gap-l;
             if root.top: CenterItem { ValueIcon { show: root.look.show; } }
             SettingRow { title: @tr("표시 값");
-                subtitle: !root.top ? "" : !root.right-click ? @tr("메뉴에서도 전환 가능")
-                    : Widgets.card ? @tr("화면 위젯을 우클릭해도 전환 가능") : Widgets.windows ? @tr("작업 표시줄 위젯을 우클릭해도 전환 가능") : @tr("메뉴 막대 항목을 우클릭해도 전환 가능");
+                subtitle: !root.top ? ""
+                    : Widgets.card ? @tr("화면 위젯을 우클릭해도 전환 가능") : Widgets.windows ? @tr("작업 표시줄 위젯을 우클릭해도 전환 가능") : @tr("메뉴 막대 위젯을 우클릭해도 전환 가능");
                 Segments { enabled: root.enabled; options: [@tr("퍼센트"), @tr("남은 시간"), @tr("둘 다")]; index: min(2, root.look.show);
                     selected(i) => { if i != self.index { root.set("show", i == 0 ? "percent" : i == 1 ? "time" : "both"); } } } }
         }
@@ -2306,7 +2358,7 @@ component TrayTab inherits ClickTarget {
 export component LookTabs inherits VerticalLayout {
     in property <[Account]> accounts;
     // 위젯 전체의 모양, 계정을 하나씩 보는지, 한 계정에 표시하는 그래프의 최대 수
-    in property <Look> look; in property <bool> one; in property <int> most-graphs;
+    in property <Look> look; in property <int> most-graphs;
     in property <bool> small;
     in property <length> room;
     spacing: 10px;
@@ -2325,7 +2377,7 @@ export component LookTabs inherits VerticalLayout {
             }
         }
         if Widgets.account == "": Arrive { VerticalLayout { padding-left: Theme.pad; padding-right: Theme.pad; padding-top: 14px; padding-bottom: 14px;
-            LookRows { look: root.look; one: root.one; graphs: root.most-graphs; small: root.small; enabled: Widgets.live; }
+            LookRows { look: root.look; graphs: root.most-graphs; small: root.small; enabled: Widgets.live; }
         } }
         for a in root.accounts: VerticalLayout {
             if Widgets.account == a.id: Arrive { AccountPane { entry: a; small: root.small; room: root.room - 2 * Theme.pad; } }

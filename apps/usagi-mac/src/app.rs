@@ -2,7 +2,7 @@
 //!
 //! - 메뉴 막대: 계정마다 [로고] 옆에 그래프. 기본은 5h·7d를 위아래 두 줄로, 설정에서 1줄도 가능 (토끼 없이, 공급자 로고만. title.rs)
 //! - 누르면: 설정 열기, 새로고침, 보기 바꾸기, 종료 (누른 자리 아래에 정해진 너비로. popup.rs)
-//! - 우클릭: 퍼센트 ↔ 남은 시간 (Windows 위젯 우클릭과 같음)
+//! - 우클릭: 퍼센트 ↔ 남은 시간 (Windows 위젯 우클릭과 같음). 위젯을 끄면 토끼 아이콘만 남고 우클릭도 메뉴
 //! - 설정 창: Windows와 같은 Slint 화면, 화면 상태와 명령 처리도 Windows와 같은
 //!   usagi-core 컨트롤러. 이 파일은 메뉴 막대·창·알림·로그인할 때 실행·업데이트 적용만 맡음.
 
@@ -658,8 +658,11 @@ impl App {
         }
     }
 
-    /// 클릭: 톱니바퀴로 바뀐 로고는 설정, 하나씩 볼 때는 다음 계정, 나머지는 메뉴
+    /// 클릭: 톱니바퀴로 바뀐 로고는 설정, 하나씩 볼 때는 다음 계정, 나머지는 메뉴. Option을 누르고 클릭하면 언제나 메뉴
     fn on_click(&mut self, x: f64) {
+        if objc2_app_kit::NSEvent::modifierFlags_class().contains(objc2_app_kit::NSEventModifierFlags::Option) {
+            return self.show_menu(x);
+        }
         self.on_hover(Some(x));
         let gear = self.title_gear.is_over();
         if !gear {
@@ -679,12 +682,12 @@ impl App {
     }
 
     /// 우클릭: 퍼센트 ↔ 남은 시간, 둘 다 보는 중이면 순서 바꾸기 (메뉴의 "보기 바꾸기"와 같음).
-    /// 하나씩 볼 때(클릭은 다음 계정)와 위젯을 껐을 때는 메뉴
+    /// 위젯을 껐을 때의 토끼 아이콘은 메뉴
     fn on_right_click(&mut self) {
         if let Some(t) = &self.tray {
             crate::title::unhighlight(t);
         }
-        if self.paged() || !self.ctl.state().pref_bool("widget", true) {
+        if !self.ctl.state().pref_bool("widget", true) {
             return self.show_menu(objc2_app_kit::NSEvent::mouseLocation().x);
         }
         self.toggle_values(Target::Bar);
