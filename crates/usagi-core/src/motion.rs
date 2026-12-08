@@ -1,9 +1,10 @@
-//! 위젯의 움직임: 계정 전환, 마우스를 올린 로고 → 톱니바퀴. 그리는 법은 플랫폼마다 다르고 시간과 거리는 여기서 함께
+//! 위젯의 움직임: 계정 전환, 모양 바꾸기, 켜고 끄기, 마우스를 올린 로고 → 톱니바퀴. 그리는 법은 플랫폼마다 다르고 시간과 거리는 여기서 함께
 
 use std::time::Instant;
 
 const TURN_SECS: f32 = 0.22;
 const GEAR_SECS: f32 = 0.18;
+const FADE_SECS: f32 = 0.16;
 /// 계정을 넘길 때 밀리는 거리 (논리 px)
 pub const SLIDE: f32 = 12.0;
 
@@ -24,6 +25,48 @@ pub fn turn(start: Instant) -> Option<Step> {
 pub fn step(t: f32) -> Step {
     let e = 1.0 - (1.0 - t).powi(3);
     Step { out: (-e, (1.0 - 1.6 * e).max(0.0)), into: (1.0 - e, e) }
+}
+
+/// 켜면 서서히 나타나고 끄면 서서히 사라짐
+#[derive(Default)]
+pub struct Fade {
+    on: bool,
+    t: f32,
+    last: Option<Instant>,
+}
+
+impl Fade {
+    pub fn set(&mut self, on: bool) {
+        if on != self.on {
+            self.on = on;
+            self.last.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// 지난번부터 흐른 시간만큼 진행
+    pub fn tick(&mut self) {
+        let Some(last) = self.last else { return };
+        self.advance(last.elapsed().as_secs_f32());
+        self.last = (self.t != if self.on { 1.0 } else { 0.0 }).then(Instant::now);
+    }
+
+    fn advance(&mut self, secs: f32) {
+        self.t = (self.t + if self.on { secs } else { -secs } / FADE_SECS).clamp(0.0, 1.0);
+    }
+
+    pub fn moving(&self) -> bool {
+        self.last.is_some()
+    }
+
+    /// 진하기 0..1
+    pub fn level(&self) -> f32 {
+        self.t
+    }
+
+    /// 끈 뒤 다 사라짐
+    pub fn gone(&self) -> bool {
+        !self.on && self.t == 0.0
+    }
 }
 
 /// 마우스를 올린 로고(몇 번째인지)가 톱니바퀴로 바뀌는 중인지
@@ -87,6 +130,22 @@ mod tests {
         assert_eq!(step(1.0), Step { out: (-1.0, 0.0), into: (0.0, 1.0) });
         // 겹쳐 더해도 넘치지 않게
         assert!((0..=20).map(|i| step(i as f32 / 20.0)).all(|s| s.out.1 + s.into.1 <= 1.0001));
+    }
+
+    #[test]
+    fn widgets_fade_in_and_out() {
+        let mut f = Fade::default();
+        assert!(f.gone() && !f.moving());
+        f.set(true);
+        assert!(f.moving() && !f.gone() && f.level() == 0.0);
+        f.advance(FADE_SECS / 2.0);
+        assert!((f.level() - 0.5).abs() < 0.01);
+        f.set(false);
+        f.advance(FADE_SECS / 4.0);
+        assert!((f.level() - 0.25).abs() < 0.01 && !f.gone(), "나타나다 말고 사라지기");
+        f.advance(1.0);
+        f.tick();
+        assert!(f.gone() && !f.moving());
     }
 
     #[test]

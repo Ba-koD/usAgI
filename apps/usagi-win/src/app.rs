@@ -180,16 +180,14 @@ impl App {
     /// 화면 위젯을 켜고 끔
     fn sync_screen_widget(&mut self) {
         let on = usagi_core::screen_widget::enabled(self.ctl.state());
-        if !on {
-            if let Some(w) = self.screen.take() {
-                unsafe { DestroyWindow(w.hwnd) };
-            }
-        } else if self.screen.is_none() {
+        // 끄면 서서히 사라진 뒤 tick에서 창을 없앰
+        if on && self.screen.is_none() {
             let hwnd = create_popup("usAgI screen widget");
             self.screen = (!hwnd.is_null()).then(|| ScreenWidget::new(hwnd));
             self.widget_dirty = true;
         }
         if let Some(w) = &mut self.screen {
+            w.set_on(on);
             w.replace();
         }
         self.sync_card_stack();
@@ -386,7 +384,13 @@ impl App {
             if let (Some(w), Some(content)) = (&mut self.screen, card) {
                 w.update(&content, self.ctl.widget_state(), win::taskbar_is_light());
             }
+            if let Some(w) = self.screen.take_if(|w| w.gone()) {
+                unsafe { DestroyWindow(w.hwnd) };
+            }
             self.push_squeeze();
+        }
+        for w in self.widgets.iter_mut().filter(|w| w.leaving()) {
+            w.leave();
         }
         let frame_ms = if self.animating() {
             FAST_FRAME_MS
@@ -402,7 +406,7 @@ impl App {
     }
 
     fn animating(&self) -> bool {
-        self.widgets.iter().any(|w| w.enabled && w.animating()) || self.screen.as_ref().is_some_and(ScreenWidget::animating)
+        self.widgets.iter().any(|w| w.leaving() || w.enabled && w.animating()) || self.screen.as_ref().is_some_and(ScreenWidget::animating)
     }
 
     /// 알림: Windows 알림(토스트)으로, 설정에 따라 방해 금지 중에도 보이는 중요 알림. 안 되면 트레이 풍선.

@@ -20,8 +20,8 @@ msgstr "Widgets"
 
 #: ui/settings.slint:69
 msgctxt "SettingsView"
-msgid "메뉴 막대"
-msgstr "Menu bar"
+msgid "메뉴 막대 위젯"
+msgstr "Menu bar widget"
 
 #: ui/settings.slint:69
 msgctxt "SettingsView"
@@ -1448,12 +1448,16 @@ msgid "배치"
 msgstr "Layout"
 
 msgctxt "SettingsView"
-msgid "클릭하면 메뉴, 우클릭하면 다음 계정"
-msgstr "Click for the menu, right-click for the next account"
+msgid "클릭하면 다음 계정, 로고를 누르면 설정, 우클릭하면 메뉴"
+msgstr "Click for the next account, the logo for settings, right-click for the menu"
 
 msgctxt "SettingsView"
-msgid "모든 계정을 함께 표시"
-msgstr "Shows every account together"
+msgid "로고를 누르면 설정, 다른 곳을 클릭하면 메뉴"
+msgstr "Click the logo for settings, elsewhere for the menu"
+
+msgctxt "SettingsView"
+msgid "꺼 두면 토끼 아이콘만 표시"
+msgstr "When off, only the rabbit icon is shown"
 
 msgctxt "SettingsView"
 msgid "클릭하면 다음 계정, 아래 아이콘을 누르면 그 계정. 끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시"

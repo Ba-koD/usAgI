@@ -1,8 +1,9 @@
-import { FocusOut, Theme, CenterItem, NavItem, UiButton, Segments, Toggle } from "style.slint";
+import { FocusOut, Motion, Theme, CenterItem, NavItem, UiButton, Segments, Toggle } from "style.slint";
+export { Motion } from "style.slint";
 import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import { RuleEditor } from "rule-editor.slint";
-import { Account, AccountCard, LookTabs, PlaceCard, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Motion, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
-export { Account, Look, MonitorPick, Shot, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Motion, Widgets } from "components.slint";
+import { Account, AccountCard, LookTabs, PlaceCard, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
+export { Account, Look, MonitorPick, Shot, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Widgets } from "components.slint";
 
 export struct Preferences {
     // 다른 창 위에 떠 있는 화면 위젯
@@ -71,7 +72,7 @@ export component SettingsView inherits Window {
     callback preview-target(string, string);
     private property <string> previewed: root.page != 1 ? "" : Widgets.target;
     private property <string> preview-focus: root.page != 1 ? "" : Widgets.focus;
-    changed previewed => { scroll.content-y = 0px; root.preview-target(root.previewed, root.preview-focus); }
+    changed previewed => { root.to-top(); root.preview-target(root.previewed, root.preview-focus); }
     changed preview-focus => { root.preview-target(root.previewed, root.preview-focus); }
     private property <int> jump: Widgets.jump;
     changed jump => { root.page = 1; }
@@ -91,6 +92,21 @@ export component SettingsView inherits Window {
         }
     }
     Timer { interval: 100ms; running: Reorder.placed; triggered => { Reorder.placed = false; } }
+    // 누른 뒤 잠깐만 움직임을 켬
+    private property <int> presses: Motion.count;
+    changed presses => { press-done.restart(); }
+    press-done := Timer { interval: 400ms; running: false; triggered => { Motion.pressed = false; Motion.swapping = false; self.stop(); } }
+    // 위젯을 바꾸면 맨 위로 미끄러지듯 올라감
+    private property <length> rise-from;
+    private property <bool> rising;
+    private property <float> rise: 1;
+    animate rise { duration: root.rising ? 260ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    changed rise => { if root.rising { scroll.content-y = max(root.scroll-end, root.rise-from * (1 - root.rise)); root.rising = root.rise < 1; } }
+    function to-top() {
+        root.rise-from = scroll.content-y; root.rising = false; root.rise = 0;
+        root.rising = Motion.swapping && root.rise-from < 0px; root.rise = 1;
+        if !root.rising { scroll.content-y = 0px; }
+    }
     // 긴 내용이 짧아지면 (탭 전환, 접기, 창 키우기) 아래에 빈자리가 남지 않게 끝까지만 내린 상태로
     private property <length> scroll-end: min(0px, scroll.visible-height - scroll.content-height);
     changed scroll-end => { if scroll.content-y < root.scroll-end { scroll.content-y = root.scroll-end; } }
@@ -113,7 +129,7 @@ export component SettingsView inherits Window {
     private property <string> dbg: Debug.open;
     changed dbg => { if root.dbg == "notes" { root.show-notes = true; } }
     private property <[string]> pages: [@tr("사용량"), @tr("위젯"), @tr("알림"), @tr("일반"), @tr("정보")];
-    private property <string> bar-name: root.windows ? @tr("작업 표시줄 위젯") : @tr("메뉴 막대");
+    private property <string> bar-name: root.windows ? @tr("작업 표시줄 위젯") : @tr("메뉴 막대 위젯");
     private property <string> heading: root.page != 1 ? root.pages[root.page] : root.card ? @tr("화면 위젯") : root.bar-name;
     private property <string> description: root.page == 2 ? @tr("사용량·한도·만료에 대한 {} 알림 설정", root.windows ? "Windows" : "macOS")
         : root.page == 4 ? "usAgI v" + root.version : "";
@@ -135,6 +151,9 @@ export component SettingsView inherits Window {
     private property <length> pane-width: root.window-width - root.sidebar-space;
     private property <length> content-max: root.page == 0 ? 1040px : 780px;
     private property <length> gutter: max(root.small ? Theme.gap-l : 32px, (root.pane-width - root.content-max) / 2);
+    private property <length> nav-at: root.page * 42px;
+    private property <float> nav-titles: root.page >= 4 ? 2 : root.page >= 1 ? 1 : 0;
+    animate nav-at, nav-titles { duration: Motion.pressed ? 240ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     private property <[image]> icons: [@image-url("icons/usage.svg"), @image-url("icons/widget.svg"), @image-url("icons/alerts.svg"), @image-url("icons/general.svg"), @image-url("icons/about.svg")];
     changed width => {
         root.window-width = root.width; root.narrow = root.width <= 820px; root.small = root.width <= 680px;
@@ -196,7 +215,8 @@ export component SettingsView inherits Window {
             spacing: 0px;
             // 고정 헤더와 스크롤 본문의 경계가 계속 보이도록 배경과 구분선을 둠
             Rectangle {
-                background: Theme.side; height: page-header.preferred-height + 1px;
+                background: Theme.side; height: page-header.preferred-height + 1px; clip: true;
+                animate height { duration: Motion.pressed && !Motion.resizing ? 260ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
                 page-header := VerticalLayout {
                     x: 0; y: 0; width: parent.width; height: self.preferred-height;
                     padding-left: root.gutter; padding-right: root.gutter;
@@ -224,7 +244,7 @@ export component SettingsView inherits Window {
                     // 위젯 고르기와 미리 보기는 아래 설정을 내려도 계속 보임
                     if root.page == 1: VerticalLayout { spacing: Theme.gap-s; padding-top: 2px; padding-bottom: 4px;
                         HorizontalLayout { spacing: Theme.gap-s;
-                            WidgetTab { title: root.bar-name; key: root.windows ? "widget" : ""; checked: Widgets.bar; selected: !root.card; picked => { root.card = false; }
+                            WidgetTab { title: root.bar-name; key: "widget"; checked: Widgets.bar; selected: !root.card; picked => { root.card = false; }
                                 warn: Widgets.squeezed && Widgets.squeeze == 3 ? @tr("자리가 모자라 숨겨짐") : ""; }
                             WidgetTab { title: @tr("화면 위젯"); key: "screenWidget"; checked: root.prefs.screen-widget; selected: root.card; picked => { root.card = true; } }
                         }
@@ -341,48 +361,54 @@ export component SettingsView inherits Window {
                             }
                         }
                         // 배치는 위젯 전체에 하나. 계정·그래프마다 다르게 할 수 있는 것은 모양에
-                        if root.page == 1 && !root.card && root.windows: PlaceCard {
-                            dim: !Widgets.live;
-                            cells: 3; stacked: root.small;
-                            note: root.prefs.bar-one ? @tr("클릭하면 다음 계정, 로고를 누르면 설정") : @tr("로고를 누르면 설정");
-                            titles: [@tr("모니터"), @tr("작업 표시줄 내 위치"), @tr("계정 보기")];
-                            icons: [@image-url("icons/monitor.svg"), @image-url("icons/side.svg"), @image-url("icons/people.svg")];
-                            Dropdown { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; label: @tr("위젯을 표시할 모니터"); enabled: Widgets.live;
-                                popup-start: true; popup-width: min(420px, root.pane-width - 2 * root.gutter - 2 * Theme.gap-l);
-                                note: @tr("선택한 모니터가 없으면 주 모니터에 표시");
-                                model: [@tr("주 모니터"), @tr("모든 모니터")]; current: root.monitor-current;
-                                picks: root.monitor-picks; summary: root.monitor-summary;
-                                selected(i) => { Actions.pref("monitor", i == 0 ? "primary" : "all"); }
-                                picked(i) => { Actions.pick-monitor(i); } }
-                            Segments { x: parent.at[1].x; y: parent.at[1].y; width: parent.at[1].w; enabled: Widgets.live; options: [@tr("왼쪽"), @tr("오른쪽")]; index: root.prefs.side == "left" ? 0 : 1;
-                                selected(i) => { Actions.pref("side", i == 0 ? "left" : "right"); } }
-                            Segments { x: parent.at[2].x; y: parent.at[2].y; width: parent.at[2].w; enabled: Widgets.live; options: [@tr("모두"), @tr("하나씩")]; index: root.prefs.bar-one ? 1 : 0;
-                                selected(i) => { Actions.pref("widgetView", i == 1 ? "one" : "all"); } }
-                        }
-                        if root.page == 1 && !root.card && !root.windows: Group { title: @tr("배치");
-                            SettingRow { icon: @image-url("icons/people.svg"); title: @tr("계정 보기"); subtitle: root.prefs.bar-one ? @tr("클릭하면 메뉴, 우클릭하면 다음 계정") : @tr("모든 계정을 함께 표시");
-                                Segments { options: [@tr("모두"), @tr("하나씩")]; index: root.prefs.bar-one ? 1 : 0;
-                                    selected(i) => { Actions.pref("widgetView", i == 1 ? "one" : "all"); } } }
-                        }
-                        if root.page == 1 && root.card: PlaceCard {
-                            dim: !Widgets.live;
-                            cells: 4;
-                            note: root.prefs.screen-one ? @tr("클릭하면 다음 계정, 아래 아이콘을 누르면 그 계정. 끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시")
-                                : @tr("끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시");
-                            titles: [@tr("크기"), @tr("불투명도"), @tr("위치"), @tr("계정 보기")];
-                            icons: [@image-url("icons/resize.svg"), @image-url("icons/opacity.svg"), @image-url("icons/move.svg"), @image-url("icons/people.svg")];
-                            SliderInput { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; height: 36px; track: parent.at[0].w - 144px;
-                                label: @tr("크기"); unit: "%"; value: root.prefs.screen-size; minimum: 50; maximum: 200; enabled: Widgets.live;
-                                preview(v, active) => { Actions.draft(active ? "screenWidgetSize" : "", v); }
-                                commit(v) => { Actions.pref("screenWidgetSize", "" + v); } }
-                            SliderInput { x: parent.at[1].x; y: parent.at[1].y; width: parent.at[1].w; height: 36px; track: parent.at[1].w - 144px;
-                                label: @tr("불투명도"); unit: "%"; value: root.prefs.screen-opacity; minimum: 10; maximum: 100; enabled: Widgets.live;
-                                preview(v, active) => { root.solid = active ? v : root.prefs.screen-opacity; Actions.draft(active ? "screenWidgetOpacity" : "", v); }
-                                commit(v) => { root.solid = v; Actions.pref("screenWidgetOpacity", "" + v); } }
-                            UiButton { x: parent.at[2].x; y: parent.at[2].y; width: parent.at[2].w; height: 36px; text: @tr("처음 위치로"); enabled: Widgets.live;
-                                clicked => { Actions.pref("screenWidgetAt", ""); } }
-                            Segments { x: parent.at[3].x; y: parent.at[3].y; width: parent.at[3].w; enabled: Widgets.live; options: [@tr("세로"), @tr("가로"), @tr("card" => "하나씩")]; index: root.prefs.screen-one ? 2 : root.prefs.screen-across ? 1 : 0;
-                                selected(i) => { Actions.pref("screenWidgetView", i == 2 ? "one" : i == 1 ? "across" : "all"); } }
+                        if root.page == 1: Rectangle {
+                            height: place.preferred-height; clip: true;
+                            animate height { duration: Motion.swapping && !Motion.resizing ? 260ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+                            place := VerticalLayout { y: 0; width: parent.width; height: self.preferred-height;
+                                if !root.card && root.windows: PlaceCard {
+                                    dim: !Widgets.live;
+                                    cells: 3; stacked: root.small;
+                                    note: root.prefs.bar-one ? @tr("클릭하면 다음 계정, 로고를 누르면 설정") : @tr("로고를 누르면 설정");
+                                    titles: [@tr("모니터"), @tr("작업 표시줄 내 위치"), @tr("계정 보기")];
+                                    icons: [@image-url("icons/monitor.svg"), @image-url("icons/side.svg"), @image-url("icons/people.svg")];
+                                    Dropdown { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; label: @tr("위젯을 표시할 모니터"); enabled: Widgets.live;
+                                        popup-start: true; popup-width: min(420px, root.pane-width - 2 * root.gutter - 2 * Theme.gap-l);
+                                        note: @tr("선택한 모니터가 없으면 주 모니터에 표시");
+                                        model: [@tr("주 모니터"), @tr("모든 모니터")]; current: root.monitor-current;
+                                        picks: root.monitor-picks; summary: root.monitor-summary;
+                                        selected(i) => { Actions.pref("monitor", i == 0 ? "primary" : "all"); }
+                                        picked(i) => { Actions.pick-monitor(i); } }
+                                    Segments { x: parent.at[1].x; y: parent.at[1].y; width: parent.at[1].w; enabled: Widgets.live; options: [@tr("왼쪽"), @tr("오른쪽")]; index: root.prefs.side == "left" ? 0 : 1;
+                                        selected(i) => { Actions.pref("side", i == 0 ? "left" : "right"); } }
+                                    Segments { x: parent.at[2].x; y: parent.at[2].y; width: parent.at[2].w; enabled: Widgets.live; options: [@tr("모두"), @tr("하나씩")]; index: root.prefs.bar-one ? 1 : 0;
+                                        selected(i) => { Actions.pref("widgetView", i == 1 ? "one" : "all"); } }
+                                }
+                                if !root.card && !root.windows: Group { title: @tr("배치"); dim: !Widgets.live;
+                                    SettingRow { icon: @image-url("icons/people.svg"); title: @tr("계정 보기"); subtitle: !Widgets.live ? @tr("꺼 두면 토끼 아이콘만 표시") : root.prefs.bar-one ? @tr("클릭하면 다음 계정, 로고를 누르면 설정, 우클릭하면 메뉴") : @tr("로고를 누르면 설정, 다른 곳을 클릭하면 메뉴");
+                                        Segments { enabled: Widgets.live; options: [@tr("모두"), @tr("하나씩")]; index: root.prefs.bar-one ? 1 : 0;
+                                            selected(i) => { Actions.pref("widgetView", i == 1 ? "one" : "all"); } } }
+                                }
+                                if root.card: PlaceCard {
+                                    dim: !Widgets.live;
+                                    cells: 4;
+                                    note: root.prefs.screen-one ? @tr("클릭하면 다음 계정, 아래 아이콘을 누르면 그 계정. 끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시")
+                                        : @tr("끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시");
+                                    titles: [@tr("크기"), @tr("불투명도"), @tr("위치"), @tr("계정 보기")];
+                                    icons: [@image-url("icons/resize.svg"), @image-url("icons/opacity.svg"), @image-url("icons/move.svg"), @image-url("icons/people.svg")];
+                                    SliderInput { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; height: 36px; track: parent.at[0].w - 144px;
+                                        label: @tr("크기"); unit: "%"; value: root.prefs.screen-size; minimum: 50; maximum: 200; enabled: Widgets.live;
+                                        preview(v, active) => { Actions.draft(active ? "screenWidgetSize" : "", v); }
+                                        commit(v) => { Actions.pref("screenWidgetSize", "" + v); } }
+                                    SliderInput { x: parent.at[1].x; y: parent.at[1].y; width: parent.at[1].w; height: 36px; track: parent.at[1].w - 144px;
+                                        label: @tr("불투명도"); unit: "%"; value: root.prefs.screen-opacity; minimum: 10; maximum: 100; enabled: Widgets.live;
+                                        preview(v, active) => { root.solid = active ? v : root.prefs.screen-opacity; Actions.draft(active ? "screenWidgetOpacity" : "", v); }
+                                        commit(v) => { root.solid = v; Actions.pref("screenWidgetOpacity", "" + v); } }
+                                    UiButton { x: parent.at[2].x; y: parent.at[2].y; width: parent.at[2].w; height: 36px; text: @tr("처음 위치로"); enabled: Widgets.live;
+                                        clicked => { Actions.pref("screenWidgetAt", ""); } }
+                                    Segments { x: parent.at[3].x; y: parent.at[3].y; width: parent.at[3].w; enabled: Widgets.live; options: [@tr("세로"), @tr("가로"), @tr("card" => "하나씩")]; index: root.prefs.screen-one ? 2 : root.prefs.screen-across ? 1 : 0;
+                                        selected(i) => { Actions.pref("screenWidgetView", i == 2 ? "one" : i == 1 ? "across" : "all"); } }
+                                }
+                            }
                         }
                         // 전체 → 계정 → 그래프. 따로 설정을 켠 것만 다르게 표시
                         if root.page == 1: LookTabs { accounts: root.accounts; small: root.small; room: root.pane-width - 2 * root.gutter;
@@ -531,6 +557,12 @@ export component SettingsView inherits Window {
                 if !self.has-hover && root.narrow && root.sidebar-flipped { root.sidebar-flipped = false; }
             }
             pointer-event(e) => { if e.kind == PointerEventKind.down { FocusOut.release(); } }
+            // 고른 페이지 표시: 항목 사이를 미끄러짐 (항목 높이 40px + 간격 2px, 구역 제목 높이는 사이드바 폭을 따름)
+            Rectangle {
+                x: 10px; width: parent.width - 20px; height: 40px; border-radius: 8px; background: Theme.soft;
+                y: Theme.gap-m + 40px + 2px + Theme.gap-s + 2px + root.nav-at + root.nav-titles * (12px + root.sidebar-progress * 22px);
+                Rectangle { x: 0; width: 3px; height: 18px; background: Theme.accent; border-radius: 2px; }
+            }
             VerticalLayout {
                 padding: 10px; padding-top: Theme.gap-m; spacing: 2px;
                 // 앱 이름 + 접기 단추. 접으면 이름은 사라지고 단추가 아이콘 줄 가운데로 옮겨 감

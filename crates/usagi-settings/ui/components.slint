@@ -1,4 +1,4 @@
-import { FocusOut, Theme, CenterItem, ClickTarget, UiButton, Toggle, SegmentKey, Segments } from "style.slint";
+import { FocusOut, Motion, Theme, CenterItem, ClickTarget, UiButton, Toggle, SegmentKey, Segments, SlideMark } from "style.slint";
 import { ScrollView } from "std-widgets.slint";
 
 // 원형 아이콘 단추 (칩 안의 종류 아이콘·삭제, 팝업 닫기)
@@ -268,7 +268,7 @@ export struct Shot { source: image, width: length, height: length, light: bool, 
 // 위젯의 상태와, 위젯 페이지에서 지금 고른 것
 export global Widgets {
     in-out property <bool> windows;
-    // 위젯이 켜져 있는지 (macOS 메뉴 막대는 항상 켜짐)
+    // 위젯이 켜져 있는지
     in-out property <bool> bar: true;
     in-out property <bool> screen;
     // 막대 길이와 줄 수의 범위
@@ -297,13 +297,6 @@ export global Widgets {
         self.account = account; self.graph = key;
         self.jump += 1;
     }
-}
-
-// 창 크기를 바꾸는 중인지 (그동안은 높이 애니메이션 없이 바로 맞춤)
-export global Motion {
-    in-out property <bool> resizing;
-    // 창 크기를 끄는 동안에도 애니메이션이 도는지 (Windows는 앱이 시계를 직접 돌림)
-    in-out property <bool> live-clock;
 }
 
 // 계정 카드 순서 바꾸기. 끄는 동안에는 목록을 그대로 두고 카드를 그리는 위치만 옮기고, 놓은 카드가 자리에 들어간 뒤 실제 순서를 바꿈
@@ -466,6 +459,15 @@ export component Fold inherits Rectangle {
     body := VerticalLayout { x: 0; y: root.gap; width: parent.width; height: self.preferred-height; @children }
 }
 
+// 탭을 바꿔 새로 나타나는 내용: 살짝 올라오며 진해짐
+export component Arrive inherits Rectangle {
+    private property <float> k: Motion.swapping ? 0 : 1;
+    animate k { duration: 240ms; easing: ease-out; }
+    init => { root.k = 1; }
+    opacity: root.k; height: body.preferred-height;
+    body := VerticalLayout { x: 0; y: (1 - root.k) * 8px; width: parent.width; height: self.preferred-height; @children }
+}
+
 // 구역 제목 + 패널
 export component Group inherits VerticalLayout {
     in property <string> title;
@@ -507,7 +509,7 @@ export component WidgetTab inherits Rectangle {
     in property <string> title;
     // 이름 옆 주의 글자 (켰지만 자리가 없어 숨겨짐)
     in property <string> warn;
-    // 켜고 끄는 설정. 비어 있으면 항상 켜짐 (macOS 메뉴 막대)
+    // 켜고 끄는 설정
     in property <string> key;
     in property <bool> checked: true;
     // 지금 설정을 보고 있는 위젯
@@ -518,13 +520,13 @@ export component WidgetTab inherits Rectangle {
         border-radius: 10px; border-width: 1px; border-color: self.focused || root.selected ? Theme.accent : Theme.line;
         background: root.selected ? Theme.soft : self.hovered ? Theme.raised-hot : Theme.raised;
         animate background, border-color { duration: 150ms; }
-        clicked => { root.picked(); }
-        HorizontalLayout { padding-left: 14px; padding-right: root.key != "" ? 66px : 14px; spacing: Theme.gap-s;
+        clicked => { if !root.selected { Motion.swap(); } root.picked(); }
+        HorizontalLayout { padding-left: 14px; padding-right: 66px; spacing: Theme.gap-s;
             Caption { text: root.title; color: root.selected ? Theme.ink : Theme.sub; wrap: no-wrap; horizontal-stretch: 0; }
             Hint { text: root.warn; color: Theme.warn; wrap: no-wrap; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
         }
     }
-    if root.key != "": Toggle { x: root.width - self.width - 14px; label: root.title; checked: root.checked;
+    Toggle { x: root.width - self.width - 14px; label: root.title; checked: root.checked;
         clicked => { Actions.pref(root.key, !root.checked ? "true" : "false"); } }
 }
 
@@ -582,6 +584,28 @@ component SideScroll inherits Rectangle {
 }
 
 // 화면 위젯 미리 보기: 창이 열린 바탕 화면 위에 카드. 불투명도만큼 뒤가 비쳐 보임
+// 설정을 눌러 미리 보기 그림이 바뀌면 이전 그림 위로 서서히 바뀜
+component ShotFade inherits Rectangle {
+    in property <Shot> shot;
+    in property <float> k: 1;
+    in property <float> solid: 1;
+    private property <Shot> now: root.shot;
+    private property <Shot> was;
+    private property <bool> mixing;
+    private property <float> mix: 1;
+    animate mix { duration: root.mixing ? 200ms : 0ms; easing: ease-out; }
+    init => { root.now = root.shot; }
+    changed shot => {
+        if Motion.pressed && root.now.has { root.was = root.now; root.mixing = false; root.mix = 0; root.mixing = true; root.mix = 1; }
+        root.now = root.shot;
+    }
+    changed mix => { if root.mix >= 1 { root.was = { has: false }; } }
+    if root.was.has: Image { width: root.was.width * root.k; height: root.was.height * root.k; source: root.was.source; image-fit: fill; image-rendering: smooth; 
+        // 크기가 같으면 새 그림이 다 덮을 때까지 그대로 (뒤가 비치지 않게)
+        opacity: root.solid >= 1 && root.was.width == root.shot.width && root.was.height == root.shot.height ? 1 : root.solid * (1 - root.mix); }
+    if root.shot.has: Image { width: root.shot.width * root.k; height: root.shot.height * root.k; source: root.shot.source; image-fit: fill; image-rendering: smooth; opacity: root.solid * root.mix; }
+}
+
 export component CardPreview inherits Rectangle {
     in property <Shot> shot;
     // 카드 불투명도 (%)
@@ -609,11 +633,7 @@ export component CardPreview inherits Rectangle {
     SideScroll {
         width: 100%; height: 100%; windows: root.windows; content-width: root.shot.has ? root.shot.width * root.k + 24px : 0px;
         thumb-color: Theme.dark ? #ffffff : #000000;
-        if root.shot.has: Image {
-            x: (max(root.width, root.shot.width * root.k + 24px) - self.width) / 2; y: (root.height - self.height) / 2;
-            width: root.shot.width * root.k; height: root.shot.height * root.k;
-            source: root.shot.source; image-fit: fill; image-rendering: smooth; opacity: root.solid / 100;
-        }
+        ShotFade { width: max(root.width, root.shot.width * root.k + 24px); height: root.height; shot: root.shot; k: root.k; solid: root.solid / 100; }
     }
     if !root.shot.has: Text {
         width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
@@ -645,11 +665,7 @@ export component WidgetPreview inherits Rectangle {
     for _ in (root.dim ? 2 : 0): Rectangle { background: root.strip; border-radius: root.border-radius; }
     view := SideScroll {
         width: 100%; height: 100%; windows: root.windows; content-width: root.content-width; thumb-color: root.shot.light ? #000000 : #ffffff;
-        if root.shot.has: Image {
-            x: (max(root.width, root.content-width) - self.width) / 2; y: (root.height - root.bar-room - self.height) / 2;
-            width: root.shot.width; height: root.shot.height;
-            source: root.shot.source; image-fit: fill; image-rendering: smooth;
-        }
+        ShotFade { width: max(root.width, root.content-width); height: root.height - root.bar-room; y: 0; shot: root.shot; }
     }
     // 가려진 쪽 가장자리를 흐리게 해서 더 있음을 알림
     Rectangle {
@@ -2173,21 +2189,24 @@ component AccountPane inherits VerticalLayout {
     if root.many: HorizontalLayout { alignment: start; padding-left: Theme.pad; padding-right: Theme.pad; padding-top: 12px; padding-bottom: 12px;
         // 좁으면 여러 줄로
         Rectangle { border-radius: 9px; border-width: 1px; border-color: Theme.line; background: Theme.segment; min-width: 0px;
+            mark := SlideMark { height: 30px; border-radius: 6px; background: Theme.selected; }
             VerticalLayout { padding: 3px; spacing: 2px;
                 for row in max(0, root.tab-rows.length - 1): HorizontalLayout { height: 30px; spacing: 2px;
-                    if row == 0: SegmentKey { text: @tr("모든 그래프"); active: Widgets.graph == ""; clicked => { Widgets.graph = ""; } }
+                    if row == 0: SegmentKey { text: @tr("모든 그래프"); active: Widgets.graph == ""; marked: mark.placed; clicked => { if Widgets.graph != "" { Motion.swap(); Widgets.graph = ""; } }
+                        moved(x, w) => { mark.go(x + 3px, 3px, w); } }
                     for col in root.tab-rows[row + 1] - root.tab-rows[row]: SegmentKey {
                         property <Meter> meter: root.entry.meters[root.tab-rows[row] + col];
                         text: self.meter.label; active: Widgets.graph == self.meter.key; min-width: 0px;
                         own: Widgets.card ? self.meter.screen-look.on : self.meter.bar-look.on; faded: !(Widgets.card ? self.meter.screen : self.meter.bar);
-                        clicked => { Widgets.graph = self.meter.key; }
+                        marked: mark.placed; moved(x, w) => { mark.go(x + 3px, 3px + row * 32px, w); }
+                        clicked => { if Widgets.graph != self.meter.key { Motion.swap(); Widgets.graph = self.meter.key; } }
                     }
                 }
             }
         }
     }
     if root.many: Rule {}
-    if !root.many || Widgets.graph == "": VerticalLayout { padding-left: Theme.pad; padding-right: Theme.pad; padding-top: 14px; padding-bottom: 14px; spacing: 12px;
+    if !root.many || Widgets.graph == "": Arrive { VerticalLayout { padding-left: Theme.pad; padding-right: Theme.pad; padding-top: 14px; padding-bottom: 14px; spacing: 12px;
         if root.many: VerticalLayout { spacing: 8px;
             SettingRow { icon: @image-url("icons/eye.svg"); title: @tr("표시할 그래프"); subtitle: @tr("새 그래프는 자동으로 표시");
                 if root.beside.length == 2: GraphChips { meters: root.entry.meters; starts: root.beside; enabled: Widgets.live; end: true; } }
@@ -2198,16 +2217,16 @@ component AccountPane inherits VerticalLayout {
                 clicked => { Actions.graph(Widgets.target, root.entry.id + ":", !self.checked); } } }
         Rule {}
         OwnLook { id: root.entry.id; name: root.entry.title; parent-name: @tr("전체"); look: root.look; enabled: Widgets.live && root.shown > 0; graphs: Widgets.card ? root.entry.screen-graphs : root.entry.bar-graphs; small: root.small; }
-    }
+    } }
     if root.many && Widgets.graph != "": VerticalLayout {
         for m in root.entry.meters: VerticalLayout {
-            if Widgets.graph == m.key: VerticalLayout { padding-left: Theme.pad; padding-right: Theme.pad; padding-top: 14px; padding-bottom: 14px; spacing: 12px;
+            if Widgets.graph == m.key: Arrive { VerticalLayout { padding-left: Theme.pad; padding-right: Theme.pad; padding-top: 14px; padding-bottom: 14px; spacing: 12px;
                 SettingRow { icon: @image-url("icons/eye.svg"); title: @tr("위젯에 표시");
                     Toggle { label: @tr("{} 위젯에 표시", m.label); checked: Widgets.card ? m.screen : m.bar; enabled: Widgets.live;
                         clicked => { Actions.graph(Widgets.target, m.key, !self.checked); } } }
                 Rule {}
                 OwnLook { id: m.key; name: m.label; parent-name: root.entry.tab; look: Widgets.card ? m.screen-look : m.bar-look; enabled: Widgets.live && (Widgets.card ? m.screen : m.bar); single: true; small: root.small; }
-            }
+            } }
         }
     }
 }
@@ -2219,7 +2238,16 @@ component TrayTab inherits ClickTarget {
     in property <bool> active; in property <bool> own; in property <bool> faded;
     label: root.text; accessible-role: tab; accessible-item-selected: root.active;
     height: 44px; min-width: 40px;
-    if root.active: Rectangle { x: 10px; y: parent.height - 2px; width: parent.width - 20px; height: 2px; border-radius: 1px; background: Theme.accent; }
+    // 고른 탭의 밑줄을 미끄러지는 표시가 대신 그림
+    in property <bool> marked;
+    callback moved(length, length);
+    private property <length> mark-x: root.active ? root.x : -1px;
+    private property <length> mark-w: root.active ? root.width : -1px;
+    changed mark-x => { root.tell(); }
+    changed mark-w => { root.tell(); }
+    function tell() { if root.active { root.moved(root.x, root.width); } }
+    Timer { interval: 1ms; running: root.active && !root.marked; triggered => { root.tell(); self.running = false; } }
+    if root.active && !root.marked: Rectangle { x: 10px; y: 42px; width: parent.width - 20px; height: 2px; border-radius: 1px; background: Theme.accent; }
     if root.focused || (root.hovered && !root.active): Rectangle { x: 3px; y: 5px; width: parent.width - 6px; height: parent.height - 10px; border-radius: 8px; background: Theme.track;
         border-width: root.focused ? 1px : 0px; border-color: Theme.accent; }
     HorizontalLayout { padding-left: 14px; padding-right: 14px; spacing: 8px;
@@ -2240,21 +2268,24 @@ export component LookTabs inherits VerticalLayout {
     in property <length> room;
     spacing: 10px;
     Section { text: @tr("모양"); opacity: Widgets.live ? 1 : 0.5; }
-    Panel { inset: 0px; gap: 0px; dim: !Widgets.live;
+    Panel { inset: 0px; gap: 0px; dim: !Widgets.live; smooth: Motion.swapping;
         Rectangle { height: 44px; clip: true;
             Rule { y: parent.height - 1px; }
+            line := SlideMark { height: 2px; border-radius: 1px; background: Theme.accent; }
             HorizontalLayout { alignment: start; padding-left: 8px; padding-right: 8px;
-                TrayTab { text: @tr("전체"); active: Widgets.account == ""; clicked => { Widgets.account = ""; Widgets.graph = ""; } }
-                for a in root.accounts: TrayTab { text: a.tab; provider: a.provider; active: Widgets.account == a.id;
+                TrayTab { text: @tr("전체"); marked: line.placed; active: Widgets.account == ""; clicked => { Motion.swap(); Widgets.account = ""; Widgets.graph = ""; }
+                    moved(x, w) => { line.go(x + 10px, 42px, w - 20px); } }
+                for a in root.accounts: TrayTab { text: a.tab; marked: line.placed; provider: a.provider; active: Widgets.account == a.id;
                     own: Widgets.card ? a.screen-look.on : a.bar-look.on; faded: (Widgets.card ? a.screen : a.bar) == 0;
-                    clicked => { if Widgets.account != a.id { Widgets.graph = ""; Widgets.account = a.id; } } }
+                    clicked => { if Widgets.account != a.id { Motion.swap(); Widgets.graph = ""; Widgets.account = a.id; } }
+                    moved(x, w) => { line.go(x + 10px, 42px, w - 20px); } }
             }
         }
-        if Widgets.account == "": VerticalLayout { padding-left: Theme.pad; padding-right: Theme.pad; padding-top: 14px; padding-bottom: 14px;
+        if Widgets.account == "": Arrive { VerticalLayout { padding-left: Theme.pad; padding-right: Theme.pad; padding-top: 14px; padding-bottom: 14px;
             LookRows { look: root.look; one: root.one; graphs: root.most-graphs; small: root.small; enabled: Widgets.live; }
-        }
+        } }
         for a in root.accounts: VerticalLayout {
-            if Widgets.account == a.id: AccountPane { entry: a; small: root.small; room: root.room - 2 * Theme.pad; }
+            if Widgets.account == a.id: Arrive { AccountPane { entry: a; small: root.small; room: root.room - 2 * Theme.pad; } }
         }
     }
 }

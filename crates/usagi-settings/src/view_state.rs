@@ -497,7 +497,7 @@ pub fn apply(view: &SettingsView, state: &Value) {
     apply_monitors(view, &prefs["monitor"], list(&state["monitors"]));
     let widgets = view.global::<Widgets>();
     widgets.set_windows(text(state, "platform") == "windows");
-    widgets.set_bar(text(state, "platform") != "windows" || flag(prefs, "widget"));
+    widgets.set_bar(flag(prefs, "widget"));
     widgets.set_screen(flag(prefs, "screenWidget"));
     let bar_default = px(&prefs["barDefault"], 77);
     widgets.set_bar_default(bar_default);

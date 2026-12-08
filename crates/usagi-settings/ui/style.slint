@@ -63,6 +63,21 @@ export global FocusOut {
     public function release() { self.tick += 1; }
 }
 
+// 움직임을 켜고 끄는 상태
+export global Motion {
+    // 창 크기를 바꾸는 중 (그동안은 높이 애니메이션 없이 바로 맞춤)
+    in-out property <bool> resizing;
+    // 창 크기를 끄는 동안에도 애니메이션이 도는지 (Windows는 앱이 시계를 직접 돌림)
+    in-out property <bool> live-clock;
+    // 방금 무언가 눌렀음: 그 결과로 바뀌는 것만 움직임 (창을 열 때나 사용량이 새로 올 때는 그대로)
+    in-out property <bool> pressed;
+    // 방금 탭을 바꿨음: 카드 높이가 따라 움직이고 새 내용이 서서히 나타남
+    in-out property <bool> swapping;
+    out property <int> count;
+    public function press() { self.pressed = true; self.count += 1; }
+    public function swap() { self.swapping = true; self.press(); }
+}
+
 export component ClickTarget inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
@@ -72,18 +87,18 @@ export component ClickTarget inherits Rectangle {
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: enabled;
-    accessible-action-default => { if root.enabled { root.clicked(); } }
+    accessible-action-default => { if root.enabled { Motion.press(); root.clicked(); } }
     forward-focus: keys;
     @children
     // 마우스로 누를 때는 포커스를 가져가지 않음 (테두리는 키보드로 옮겨 왔을 때만)
     touch := TouchArea {
         enabled: root.enabled; mouse-cursor: pointer;
-        clicked => { FocusOut.release(); root.clicked(); }
+        clicked => { FocusOut.release(); Motion.press(); root.clicked(); }
     }
     keys := FocusScope {
         x: 0; width: 0; enabled: root.enabled;
         key-pressed(e) => {
-            if e.text == " " || e.text == Key.Return { root.clicked(); return accept; }
+            if e.text == " " || e.text == Key.Return { Motion.press(); root.clicked(); return accept; }
             return reject;
         }
     }
@@ -146,8 +161,18 @@ export component SegmentKey inherits ClickTarget {
     in property <bool> active;
     in property <bool> own;
     in property <bool> faded;
+    // 고른 칸의 바탕을 미끄러지는 표시(SlideMark)가 대신 그림
+    in property <bool> marked;
+    callback moved(length, length);
+    private property <length> mark-x: root.active ? root.x : -1px;
+    private property <length> mark-w: root.active ? root.width : -1px;
+    changed mark-x => { root.tell(); }
+    changed mark-w => { root.tell(); }
+    function tell() { if root.active { root.moved(root.x, root.width); } }
+    // 처음 자리는 배치가 끝난 뒤에 알림
+    Timer { interval: 1ms; running: root.active && !root.marked; triggered => { root.tell(); self.running = false; } }
     label: root.text; border-radius: 6px; border-width: self.focused ? 1px : 0px; border-color: Theme.accent;
-    background: root.active ? Theme.selected : self.hovered ? Theme.track : transparent;
+    background: root.active ? (root.marked ? transparent : Theme.selected) : self.hovered ? Theme.track : transparent;
     animate background { duration: 150ms; }
     HorizontalLayout { padding-left: 12px; padding-right: 12px; spacing: 6px; alignment: root.own ? LayoutAlignment.center : LayoutAlignment.stretch;
         Text { text: root.text; color: root.active ? Theme.ink : Theme.sub; opacity: root.faded ? 0.55 : 1;
@@ -156,14 +181,25 @@ export component SegmentKey inherits ClickTarget {
     }
 }
 
+// 고른 칸으로 미끄러지는 표시. 처음에는 바로 그 자리에
+export component SlideMark inherits Rectangle {
+    out property <bool> placed;
+    out property <length> to-x; out property <length> to-y; out property <length> wide;
+    animate to-x, to-y, wide { duration: root.placed && Motion.pressed && !Motion.resizing ? 220ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    public function go(x: length, y: length, w: length) { root.to-x = x; root.to-y = y; root.wide = w; root.placed = true; }
+    x: root.to-x; y: root.to-y; width: root.wide; visible: root.placed;
+}
+
 export component Segments inherits Rectangle {
     in property <[string]> options;
     in property <int> index;
     in property <bool> enabled: true;
     callback selected(int);
     height: 36px; border-radius: 9px; border-width: 1px; border-color: Theme.line; background: Theme.segment;
+    mark := SlideMark { height: root.height - 6px; border-radius: 6px; background: Theme.selected; }
     HorizontalLayout { padding: 3px; spacing: 2px;
-        for title[i] in root.options: SegmentKey { text: title; active: i == root.index; enabled: root.enabled; clicked => { root.selected(i); } }
+        for title[i] in root.options: SegmentKey { text: title; active: i == root.index; marked: mark.placed; enabled: root.enabled; clicked => { root.selected(i); }
+            moved(x, w) => { mark.go(x, 3px, w); } }
     }
 }
 
@@ -194,13 +230,14 @@ export component NavItem inherits ClickTarget {
     in property <bool> active;
     in property <float> label-opacity;
     label: text; height: 40px;
-    background: active ? Theme.soft : self.hovered ? Theme.track : transparent;
+    // 고른 항목의 바탕과 파란 막대는 사이드바가 그림 (항목 사이를 미끄러짐)
+    background: !root.active && self.hovered ? Theme.track : transparent;
     animate background { duration: 150ms; }
     border-color: Theme.accent; border-width: self.focused ? 1px : 0px; border-radius: 8px;
-    if active: Rectangle { x: 0; width: 3px; height: 18px; background: Theme.accent; border-radius: 2px; }
     Image {
         x: 13px; width: 18px; height: 18px;
         source: root.icon; colorize: root.active ? Theme.accent : Theme.sub;
+        animate colorize { duration: 150ms; }
     }
     Text {
         x: 44px; width: max(0px, parent.width - self.x - 8px); height: parent.height;

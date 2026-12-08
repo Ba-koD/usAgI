@@ -18,7 +18,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use tiny_skia::{LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use usagi_core::animator::Pose;
 use usagi_core::engine::ProviderId;
-use usagi_core::motion::{self, Gear, Step};
+use usagi_core::motion::{self, Fade, Gear, Step};
 use usagi_core::widget_graphs::{per_column, Pages};
 use usagi_core::widget_look::{Look, Show};
 use usagi_core::{logos, rabbit, texts};
@@ -248,6 +248,16 @@ impl Content {
     pub fn bars(&self) -> bool {
         self.sections.iter().any(Section::bars)
     }
+
+    /// 모양을 비교할 글자: 계정과 그래프, 줄 수, 막대, 글자 색, (`show`면) 표시 값. 사용량 숫자와 막대 길이는 뺌
+    pub fn shape(&self, show: bool) -> String {
+        let row = |s: &Section, r: &Row| {
+            let look = s.look_of(r);
+            format!("{}{}{:?}{:?}", r.key, look.bars, look.ink, show.then_some(look.show))
+        };
+        let section = |s: &Section| (s.key.clone(), s.note.clone(), s.look.lines, s.rows.iter().map(|r| row(s, r)).collect::<Vec<_>>());
+        format!("{:?}", (self.across, self.pages.is_some(), self.sections.iter().map(section).collect::<Vec<_>>()))
+    }
 }
 
 /// 그래프 하나의 너비 (논리 px). 표시 값이 같은 그래프끼리 같아서 막대 길이도 같음
@@ -286,8 +296,10 @@ struct Switch {
     start: std::time::Instant,
 }
 
-/// 계정을 넘기는 중: 나가는 계정의 그림과 그때의 자리
+/// 계정을 넘기거나 모양을 바꾸는 중: 이전 그림과 그때의 자리
 struct Turn {
+    /// 계정을 넘길 때만 위로 밀림. 모양을 바꿀 때는 제자리에서 섞임
+    slide: bool,
     img: Image,
     place: Place,
     start: std::time::Instant,
@@ -365,6 +377,7 @@ pub struct Widget {
     last_tick: Option<std::time::Instant>,
     switch: Option<Switch>,
     turn: Option<Turn>,
+    fade: Fade,
     gear: Gear,
     /// 로고마다 누를 수 있는 가로 범위 (창 안 좌표)
     logo_at: Vec<(i32, i32)>,
@@ -414,6 +427,7 @@ impl Widget {
             easing: false,
             last_tick: None,
             switch: None,
+            fade: Fade::default(),
             turn: None,
             gear: Gear::default(),
             logo_at: Vec::new(),
@@ -509,7 +523,22 @@ impl Widget {
 
     /// 움직이는 중이면 true (그동안 앱이 틱을 촘촘하게)
     pub fn animating(&self) -> bool {
-        self.easing || self.switch.is_some() || self.turn.is_some() || self.gear.moving()
+        self.easing || self.switch.is_some() || self.turn.is_some() || self.gear.moving() || self.fade.moving()
+    }
+
+    /// 끈 위젯이 사라지는 중
+    pub fn leaving(&self) -> bool {
+        !self.enabled && self.shown
+    }
+
+    /// 사라지는 다음 장면. 다 사라지면 숨김
+    pub fn leave(&mut self) {
+        self.fade.tick();
+        if self.fade.gone() {
+            self.reposition();
+        } else {
+            self.paint();
+        }
     }
 
     /// 마우스가 움직인 자리 (창 안 좌표), 위젯을 벗어났으면 None. 다시 그려야 하면 true
@@ -602,10 +631,12 @@ impl Widget {
         }
         (self.height, self.measured) = (height, measured);
         self.gear.tick();
+        self.fade.tick();
         if let Some((old, place)) = self.content.take().zip(self.place) {
             let account = |c: &Content| c.pages.as_ref().and(c.sections.first()).map(|s| s.key.clone());
-            if account(&old).zip(account(&content)).is_some_and(|(a, b)| a != b) {
-                self.turn = Some(Turn { img: self.draw_layout(&old, &place, None), place, start: std::time::Instant::now() });
+            let slide = account(&old).zip(account(&content)).is_some_and(|(a, b)| a != b);
+            if slide || old.shape(false) != content.shape(false) {
+                self.turn = Some(Turn { slide, img: self.draw_layout(&old, &place, None), place, start: std::time::Instant::now() });
             }
             self.content = Some(old);
         }
@@ -696,13 +727,20 @@ impl Widget {
         };
         self.no_room = matches!(spot, Spot::NoRoom);
         let Spot::At(place) = spot else {
+            // 설정에서 끄면 서서히 사라진 뒤에 숨김 (leave)
+            self.fade.set(false);
+            if self.leaving() && !self.fade.gone() {
+                return;
+            }
             if self.shown {
                 unsafe { ShowWindow(self.hwnd, SW_HIDE) };
                 self.shown = false;
             }
+            self.fade = Fade::default();
             self.place = None;
             return;
         };
+        self.fade.set(true);
         let moved = Some(place) != self.place;
         self.place = Some(place);
         if moved {
@@ -830,9 +868,10 @@ impl Widget {
         let progress = self.switch_progress();
         let step = progress.map(|t| (t * 1000.0) as u32);
         let turn = self.turn.as_ref().and_then(|t| motion::turn(t.start));
+        let opacity = (self.fade.level() * 255.0).round() as u8;
         let step = (step, turn.map(|s| (s.into.1 * 1000.0) as u32), self.gear.shown().map(|(i, t)| (i, (t * 1000.0) as u32)));
         let col: Vec<i32> = self.cols.iter().flatten().map(|c| (c.value * 10.0) as i32).collect();
-        let key = hash_of(&(format!("{:?}", content), place.w, place.h, place.fit, step, &col));
+        let key = hash_of(&(format!("{:?}", content), place.w, place.h, place.fit, step, &col, opacity));
         if Some(key) == self.last_key {
             return;
         }
@@ -862,7 +901,7 @@ impl Widget {
             img.blend_mask(x, (place.h - size as i32) / 2, mask, size, size, content.ink, 255);
         }
         // 자식 창은 위치를 SetWindowPos로만 정함 (여기서는 그림만 바꿈)
-        win::blit_layered(self.hwnd, (!self.child).then_some((place.x, place.y)), &img, 255);
+        win::blit_layered(self.hwnd, (!self.child).then_some((place.x, place.y)), &img, opacity);
         self.last_key = Some(key);
     }
 
@@ -1016,12 +1055,17 @@ impl Widget {
     }
 }
 
-/// 계정을 넘기는 한 장면: 점은 제자리에서, 로고와 그래프는 위로 밀리며 바뀜
+/// 계정을 넘기는 한 장면: 점은 제자리에서, 로고와 그래프는 위로 밀리며 바뀜. 모양을 바꿀 때는 전체가 제자리에서 섞임
 fn turned(old: &Turn, new: &Image, place: &Place, step: Step, ink: Rgb) -> Image {
     let mut img = Image::new(new.w, new.h);
     img.fill(ink, 1);
     for (src, from, (slide, alpha), dots) in [(&old.img, &old.place, step.out, 1.0 - step.into.1), (new, place, step.into, step.into.1)] {
-        let (x, split) = (from.x - place.x, from.dx + ((PAD + PAGES_W) * from.scale).round() as i32);
+        let x = from.x - place.x;
+        if !old.slide {
+            img.add(src, (x, 0), 0..src.w as i32, dots);
+            continue;
+        }
+        let split = from.dx + ((PAD + PAGES_W) * from.scale).round() as i32;
         img.add(src, (x, 0), 0..split, dots);
         img.add(src, (x, (slide * motion::SLIDE * from.scale).round() as i32), split..src.w as i32, alpha);
     }

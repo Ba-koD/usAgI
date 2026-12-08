@@ -28,8 +28,10 @@ use usagi_core::{b64, texts, time, ui};
 pub enum UserEvent {
     Snapshot,
     Menu(MenuEvent),
-    /// 메뉴 막대 항목 왼쪽 클릭 (버튼을 누를 때): 메뉴를 띄움. 누른 자리의 가로 위치 (화면 좌표, pt)
+    /// 메뉴 막대 항목 왼쪽 클릭 (버튼을 누를 때). 누른 자리의 가로 위치 (화면 좌표, pt)
     TrayClick(f64),
+    /// 메뉴 막대 항목 위에서 마우스가 움직인 가로 위치. 벗어나면 None
+    TrayHover(Option<f64>),
     /// 메뉴 막대 항목 우클릭 (버튼을 놓을 때)
     RightClick,
     SettingsInput,
@@ -60,10 +62,15 @@ struct App {
     /// 다른 창 위에 떠 있는 카드 (켰을 때만)
     screen: Option<ScreenWidget>,
     title_sig: String,
-    /// 메뉴 막대에 넣은 그림의 배치와, 하나씩 볼 때의 계정
-    title: Option<(std::rc::Rc<crate::title::Layout>, Option<String>)>,
-    /// 메뉴 막대에서 계정을 넘기는 중이면 나가는 계정의 그림과 시작한 때
-    title_turn: Option<(std::rc::Rc<crate::title::Layout>, Instant)>,
+    /// 메뉴 막대에 넣은 그림의 배치, 하나씩 볼 때의 계정, 모양
+    title: Option<(std::rc::Rc<crate::title::Layout>, Option<String>, String)>,
+    /// 메뉴 막대에서 계정을 넘기거나 모양을 바꾸는 중이면 이전 그림과 시작한 때, 밀리는지 (계정을 넘길 때)
+    title_turn: Option<(std::rc::Rc<crate::title::Layout>, Instant, bool)>,
+    /// 마우스를 올린 로고 → 톱니바퀴. 톱니바퀴가 아닌 자리를 누르면 그 근처(`title_rest`)에서는 바뀌지 않음
+    title_gear: usagi_core::motion::Gear,
+    /// 마지막으로 그린 톱니바퀴
+    title_gear_drawn: Option<(usize, f32)>,
+    title_rest: Option<f64>,
     menu_sig: String,
     settings: Option<SettingsWindow>,
     /// 설정 창에 마지막으로 보낸 메뉴 막대 미리 보기 (같으면 다시 그리지 않음)
@@ -138,7 +145,7 @@ pub fn run() {
     }
     {
         // 메뉴 막대 항목을 만들기 전에 등록 (먼저 이벤트가 나면 등록이 무시됨).
-        // 처리기가 없으면 tray-icon이 마우스 이동·클릭을 아무도 읽지 않는 큐에 계속 쌓으므로, 왼쪽 누름·우클릭만 넘기고 나머지는 버림
+        // 처리기가 없으면 tray-icon이 마우스 이동·클릭을 아무도 읽지 않는 큐에 계속 쌓으므로, 왼쪽 누름·우클릭·이동만 넘기고 나머지는 버림
         let proxy = proxy.clone();
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
             let event = match e {
@@ -147,6 +154,8 @@ pub fn run() {
                     UserEvent::TrayClick(objc2_app_kit::NSEvent::mouseLocation().x)
                 }
                 TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, .. } => UserEvent::RightClick,
+                TrayIconEvent::Enter { .. } | TrayIconEvent::Move { .. } => UserEvent::TrayHover(Some(objc2_app_kit::NSEvent::mouseLocation().x)),
+                TrayIconEvent::Leave { .. } => UserEvent::TrayHover(None),
                 _ => return,
             };
             let _ = proxy.send_event(event);
@@ -180,6 +189,9 @@ pub fn run() {
         title_sig: String::new(),
         title: None,
         title_turn: None,
+        title_gear: Default::default(),
+        title_gear_drawn: None,
+        title_rest: None,
         menu_sig: String::new(),
         settings: None,
         preview_sent: std::cell::Cell::new(0),
@@ -227,11 +239,8 @@ pub fn run() {
                 }
             }
             Event::UserEvent(UserEvent::Menu(e)) => app.on_menu(e.id().0.as_str()),
-            Event::UserEvent(UserEvent::TrayClick(x)) => {
-                if let Some(t) = &app.tray {
-                    crate::popup::show(t, &app.menu, x);
-                }
-            }
+            Event::UserEvent(UserEvent::TrayClick(x)) => app.on_click(x),
+            Event::UserEvent(UserEvent::TrayHover(x)) => app.on_hover(x),
             Event::UserEvent(UserEvent::RightClick) => app.on_right_click(),
             Event::UserEvent(UserEvent::ScreenWidget(action)) => match action {
                 Action::Moved => {
@@ -489,17 +498,31 @@ impl App {
             return;
         }
         self.refresh_screen_widget();
-        let content = self.content(Target::Bar, "");
+        self.refresh_title();
+        self.refresh_menu();
+    }
+
+    /// 메뉴 막대 그림을 설정과 사용량에 맞춤
+    fn refresh_title(&mut self) {
+        let on = self.ctl.state().pref_bool("widget", true);
+        let content = if on { self.content(Target::Bar, "") } else { crate::title::Content { parts: Vec::new(), pages: None, across: false } };
+        self.title_gear.tick();
+        let gear = self.title_gear.shown();
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
-        let sig = content.sig() + if dark { "D" } else { "L" };
-        if sig != self.title_sig {
-            let layout = crate::title::menubar(&content, dark);
+        let shape = format!("{on}{}", content.shape());
+        let sig = format!("{on}{}{dark}", content.sig());
+        let fresh = sig != self.title_sig;
+        if fresh || gear != self.title_gear_drawn {
+            self.title_gear_drawn = gear;
+            let layout = if on { crate::title::menubar(&content, dark, gear) } else { crate::title::rabbit(dark) };
             let account = content.pages.as_ref().and(content.parts.first()).map(|p| p.id.clone());
-            if let Some((old, _)) = self.title.take().filter(|(_, old)| old.is_some() && account.is_some() && *old != account) {
-                self.title_turn = Some((old, Instant::now()));
+            if let Some((old, before, _)) = self.title.take().filter(|old| old.2 != shape) {
+                self.title_turn = Some((old, Instant::now(), before.is_some() && account.is_some() && before != account));
             }
-            self.title = Some((layout, account));
+            self.title = Some((layout, account, shape));
             self.draw_title();
+        }
+        if fresh {
             // 진단: 메뉴 막대에 보인 글자 (바뀔 때만)
             let text = content
                 .parts
@@ -513,12 +536,20 @@ impl App {
             log(&format!("메뉴 막대: {}", if text.is_empty() { "(사용량 없음)" } else { &text }));
             self.title_sig = sig;
         }
+    }
 
-        // ---- 메뉴: 명령만 (사용량은 메뉴 막대와 설정 창에서 봄)
-        let mode = self.ctl.toggle_mode_label(Target::Bar);
+    /// 표시 값을 바꿀 위젯. 메뉴 막대 위젯이 꺼져 있고 화면 위젯만 켜져 있으면 화면 위젯 (Windows와 같음)
+    fn mode_target(&self) -> Target {
+        if !self.ctl.state().pref_bool("widget", true) && usagi_core::screen_widget::enabled(self.ctl.state()) { Target::Screen } else { Target::Bar }
+    }
+
+    /// 메뉴: 명령만 (사용량은 메뉴 막대와 설정 창에서 봄)
+    fn refresh_menu(&mut self) {
+        let mode = self.ctl.toggle_mode_label(self.mode_target());
+        let bar_on = self.ctl.state().pref_bool("widget", true);
         let screen_on = usagi_core::screen_widget::enabled(self.ctl.state());
         // 언어도 넣어 둠: 바뀌면 항목 글자를 새 언어로 다시 만듦
-        let sig = format!("{mode}{screen_on}{}", usagi_core::i18n::lang().code());
+        let sig = format!("{mode}{bar_on}{screen_on}{}", usagi_core::i18n::lang().code());
         if sig == self.menu_sig {
             return;
         }
@@ -527,6 +558,7 @@ impl App {
         let _ = menu.append(&MenuItem::with_id("settings", usagi_core::tr!("설정 열기…", "Open settings…"), true, None));
         let _ = menu.append(&MenuItem::with_id("refresh", usagi_core::tr!("지금 새로고침", "Refresh now"), true, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&CheckMenuItem::with_id("widget", usagi_core::tr!("메뉴 막대 위젯", "Menu bar widget"), true, bar_on, None));
         let _ = menu.append(&CheckMenuItem::with_id("screenWidget", usagi_core::tr!("화면 위젯", "On-screen widget"), true, screen_on, None));
         let _ = menu.append(&MenuItem::with_id("mode", mode, true, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
@@ -535,18 +567,21 @@ impl App {
     }
 
     fn draw_title(&mut self) {
-        let turn = self.title_turn.take().and_then(|(old, start)| Some((old, usagi_core::motion::turn(start)?, start)));
-        if let (Some(tray), Some((layout, _))) = (&self.tray, &self.title) {
-            crate::title::apply(tray, layout, turn.as_ref().map(|(old, step, _)| (old.clone(), *step)));
+        let turn = self.title_turn.take().and_then(|(old, start, slides)| Some((old, usagi_core::motion::turn(start)?, start, slides)));
+        if let (Some(tray), Some((layout, ..))) = (&self.tray, &self.title) {
+            crate::title::apply(tray, layout, turn.as_ref().map(|(old, step, _, slides)| (old.clone(), *step, *slides)));
         }
-        self.title_turn = turn.map(|(old, _, start)| (old, start));
+        self.title_turn = turn.map(|(old, _, start, slides)| (old, start, slides));
     }
 
     /// 움직이는 위젯의 다음 장면을 그림. 더 움직일 것이 없으면 false
     fn animate(&mut self) -> bool {
-        let moving = |app: &Self| (app.title_turn.is_some(), app.screen.as_ref().is_some_and(ScreenWidget::animating));
+        let moving = |app: &Self| (app.title_turn.is_some() || app.title_gear.moving(), app.screen.as_ref().is_some_and(ScreenWidget::animating));
         let (title, card) = moving(self);
-        if title {
+        if self.title_gear.moving() {
+            self.refresh_title();
+        }
+        if title && self.title_turn.is_some() {
             self.draw_title();
         }
         if card {
@@ -582,7 +617,10 @@ impl App {
     /// 화면 위젯을 설정대로 켜고 끄고, 내용과 자리를 맞춤
     fn refresh_screen_widget(&mut self) {
         if !usagi_core::screen_widget::enabled(self.ctl.state()) {
-            self.screen = None;
+            // 서서히 사라진 뒤에 없앰
+            if self.screen.as_mut().is_some_and(|w| w.leave(self.ctl.state())) {
+                self.screen = None;
+            }
             return;
         }
         if self.screen.is_none() {
@@ -602,10 +640,15 @@ impl App {
     /// 메뉴 누름
     fn on_menu(&mut self, id: &str) {
         match id {
-            "mode" => self.toggle_values(Target::Bar),
+            "mode" => self.toggle_values(self.mode_target()),
             "quit" => self.exit = true,
             "settings" => self.open_settings(),
             "refresh" => self.ctl.refresh_all(),
+            "widget" => {
+                let on = self.ctl.state().pref_bool("widget", true);
+                let fx = self.ctl.set_pref("widget", serde_json::json!(!on));
+                self.run(fx);
+            }
             "screenWidget" => {
                 let on = usagi_core::screen_widget::enabled(self.ctl.state());
                 let fx = self.ctl.set_pref("screenWidget", serde_json::json!(!on));
@@ -615,15 +658,59 @@ impl App {
         }
     }
 
-    /// 우클릭: 퍼센트 ↔ 남은 시간, 둘 다 보는 중이면 순서 바꾸기 (메뉴의 "보기 바꾸기"와 같음). 하나씩 볼 때는 다음 계정
+    /// 클릭: 톱니바퀴로 바뀐 로고는 설정, 하나씩 볼 때는 다음 계정, 나머지는 메뉴
+    fn on_click(&mut self, x: f64) {
+        self.on_hover(Some(x));
+        let gear = self.title_gear.is_over();
+        if !gear {
+            self.title_rest = Some(x);
+        }
+        if !gear && !self.paged() {
+            return self.show_menu(x);
+        }
+        if let Some(t) = &self.tray {
+            crate::title::unhighlight(t);
+        }
+        if gear {
+            self.open_settings();
+        } else {
+            self.turn_account(Target::Bar);
+        }
+    }
+
+    /// 우클릭: 퍼센트 ↔ 남은 시간, 둘 다 보는 중이면 순서 바꾸기 (메뉴의 "보기 바꾸기"와 같음).
+    /// 하나씩 볼 때(클릭은 다음 계정)와 위젯을 껐을 때는 메뉴
     fn on_right_click(&mut self) {
         if let Some(t) = &self.tray {
             crate::title::unhighlight(t);
         }
-        if self.turn_account(Target::Bar) {
-            return;
+        if self.paged() || !self.ctl.state().pref_bool("widget", true) {
+            return self.show_menu(objc2_app_kit::NSEvent::mouseLocation().x);
         }
         self.toggle_values(Target::Bar);
+    }
+
+    /// 메뉴 막대에서 계정을 하나씩 보는 중
+    fn paged(&self) -> bool {
+        self.title.as_ref().is_some_and(|t| t.1.is_some())
+    }
+
+    fn show_menu(&self, x: f64) {
+        if let Some(t) = &self.tray {
+            crate::popup::show(t, &self.menu, x);
+        }
+    }
+
+    /// 마우스를 올린 로고를 톱니바퀴로. 방금 누른 자리 근처에서는 그대로 (계정을 넘기면 로고가 마우스 밑으로 올 수 있음)
+    fn on_hover(&mut self, x: Option<f64>) {
+        if !self.title_rest.zip(x).is_some_and(|(rest, x)| (rest - x).abs() <= 8.0) {
+            self.title_rest = None;
+        }
+        let over = match (&self.tray, &self.title, x.filter(|_| self.title_rest.is_none())) {
+            (Some(tray), Some((layout, ..)), Some(x)) => crate::title::logo_under(tray, layout, x),
+            _ => None,
+        };
+        self.title_gear.hover(over);
     }
 
     // -------------------------------------------------------------- 설정 창

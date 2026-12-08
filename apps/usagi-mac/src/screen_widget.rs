@@ -6,7 +6,7 @@
 //! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정, 아래 아이콘을 클릭하면 그 계정 (로고는 제자리에서, 그래프는 옆으로 밀리며 바뀜). 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
 //! - 모든 데스크탑과 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위). 설정 창을 쓰는 동안만 설정 창 바로 뒤로
 
-use crate::title::{bar, dot_color, faded, gear_turn, logo, measured, put, text_colors, Content, Ink, Item, Layout, Mark, Size};
+use crate::title::{bar, dot_color, faded, faded_at, gear_turn, logo, measured, put, text_colors, Content, Ink, Item, Layout, Mark, Size};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
@@ -21,7 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 use usagi_core::config::State;
-use usagi_core::motion::{self, Gear, Step};
+use usagi_core::motion::{self, Fade, Gear, Step};
 use usagi_core::screen_widget::{self, Block, Graph, Metrics, Rect, Screen, Spot, View};
 use usagi_core::texts;
 use usagi_core::widget_look::Show;
@@ -101,6 +101,8 @@ struct Ivars {
     drag: Cell<Option<Drag>>,
     /// 하나씩 보는 중 (클릭하면 다음 계정)
     paged: Cell<bool>,
+    /// 모양이 바뀌는 중 (창이 두 모양을 합친 크기라 누르지 않은 것으로 봄)
+    busy: Cell<bool>,
     /// 로고와 아이콘을 누를 수 있는 자리 (왼쪽 아래가 원점), 누르는 중인 자리, 마우스를 올린 로고
     zones: RefCell<Vec<(CGRect, Zone)>>,
     zone: Cell<Zone>,
@@ -137,6 +139,9 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
+            if self.ivars().busy.get() {
+                return;
+            }
             let zone = self.ivars().zone_at(event.locationInWindow());
             self.ivars().zone.set(zone);
             // 하나씩 볼 때는 이어서 누른 것도 다음 계정
@@ -190,6 +195,15 @@ define_class!(
     }
 );
 
+/// 그린 카드: 배치, 화면 위 자리, 크기 배율, 모양
+#[derive(Clone)]
+struct Card {
+    layout: Rc<Layout>,
+    frame: CGRect,
+    zoom: f64,
+    shape: String,
+}
+
 pub struct ScreenWidget {
     panel: Retained<NSPanel>,
     view: Retained<CardView>,
@@ -199,6 +213,11 @@ pub struct ScreenWidget {
     account: Option<String>,
     turn: Option<(String, Instant)>,
     gear: Gear,
+    /// 지금 보이는 카드
+    now: Option<Card>,
+    /// 모양(보기·줄 수·표시 값·그래프)을 바꾸는 중이면 이전 카드와 시작한 때
+    morph: Option<(Card, Instant)>,
+    fade: Fade,
     /// 바로 뒤에 놓일 설정 창 번호. 없으면 항상 위
     under: Option<isize>,
 }
@@ -223,14 +242,14 @@ impl ScreenWidget {
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(true);
-        let view = CardView::alloc(mtm).set_ivars(Ivars { drag: Cell::new(None), paged: Cell::new(false), zones: RefCell::new(Vec::new()), zone: Cell::new(Zone::Card), over: Cell::new(None), act: Box::new(act) });
+        let view = CardView::alloc(mtm).set_ivars(Ivars { drag: Cell::new(None), paged: Cell::new(false), busy: Cell::new(false), zones: RefCell::new(Vec::new()), zone: Cell::new(Zone::Card), over: Cell::new(None), act: Box::new(act) });
         let view: Retained<CardView> = unsafe { msg_send![super(view), initWithFrame: frame] };
         // 다른 앱이 앞에 있어도 마우스가 로고 위에 있는지 앎
         let options = NSTrackingAreaOptions::MouseMoved | NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect;
         let area = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(), frame, options, Some(&view), None) };
         view.addTrackingArea(&area);
         panel.setContentView(Some(&view));
-        Some(Self { panel, view, drawn: String::new(), account: None, turn: None, gear: Gear::default(), under: None })
+        Some(Self { panel, view, drawn: String::new(), account: None, turn: None, gear: Gear::default(), now: None, morph: None, fade: Fade::default(), under: None })
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 끄는 동안에는 건드리지 않음 (놓을 때 다시 불림)
@@ -242,9 +261,12 @@ impl ScreenWidget {
         if content.parts.is_empty() {
             self.panel.orderOut(None);
             self.drawn.clear();
+            (self.now, self.morph, self.fade) = (None, None, Fade::default());
             return;
         }
         self.gear.tick();
+        self.fade.set(true);
+        self.fade.tick();
         let account = content.pages.as_ref().map(|p| content.parts[p.current].id.clone());
         if let (Some(old), Some(new)) = (&self.account, &account) {
             if old != new {
@@ -257,34 +279,59 @@ impl ScreenWidget {
         let step = turn.as_ref().map(|t| (t.0, t.1));
         self.turn = turn.map(|t| t.2);
         let zoom = screen_widget::zoom(state);
-        let drawn = format!("{}{zoom}{dark}{}{step:?}{:?}", content.sig(), usagi_core::i18n::lang().code(), self.gear.shown());
+        let mut mix = self.morph.as_ref().and_then(|m| motion::turn(m.1)).map(|s| s.into.1);
+        if mix.is_none() {
+            self.morph = None;
+        }
+        let drawn = format!("{}{zoom}{dark}{}{step:?}{:?}{mix:?}", content.sig(), usagi_core::i18n::lang().code(), self.gear.shown());
+        let (screens, top) = screens(self.panel.mtm());
+        let place = |size: CGSize| screen_widget::place(state, &screens, |_| (size.width, size.height)).map(|(_, r)| CGPoint::new(r.x, top - r.y - r.h));
         if drawn != self.drawn {
             let (new, size, zones) = layout(content, zoom, dark, "", current, self.gear.shown());
             self.view.ivars().zones.replace(zones);
             let new = Rc::new(new);
+            let shape = content.shape();
+            if let Some(old) = self.now.take().filter(|old| old.shape != shape && self.panel.isVisible()) {
+                self.morph = Some((old, Instant::now()));
+                mix = Some(0.0);
+            }
+            let card = Card { layout: new.clone(), frame: CGRect::new(place(size).unwrap_or(self.panel.frame().origin), size), zoom, shape };
+            self.now = Some(card.clone());
+            let morph = self.morph.as_ref().zip(mix).map(|((old, _), mix)| (old.clone(), card.clone(), mix));
+            let frame = morph.as_ref().map_or(card.frame, |(old, card, _)| union(old.frame, card.frame));
+            let size = card.frame.size;
             // 누른 아이콘 쪽에서 밀려 들어옴
             let turn = step.map(|(from, step)| (Rc::new(layout(content, zoom, dark, "", Some(from), self.gear.shown()).0), step, if current > Some(from) { 1.0 } else { -1.0 }));
             let draw = RcBlock::new(move |_: CGRect| {
+                if let Some((old, new, mix)) = &morph {
+                    for (card, alpha) in [(old, 1.0 - mix), (new, *mix)] {
+                        let at = CGPoint::new(card.frame.origin.x - frame.origin.x, card.frame.origin.y - frame.origin.y);
+                        let (card, size) = (card.clone(), card.frame.size);
+                        faded_at(at, size, alpha, NSCompositingOperation::PlusLighter, move || draw(&card.layout, size, card.zoom, dark));
+                    }
+                    return Bool::YES;
+                }
                 match &turn {
                     Some((old, step, way)) => draw_turn(old, &new, size, (zoom, dark), *step, way * motion::SLIDE as f64 * zoom),
                     None => draw(&new, size, zoom, dark),
                 }
                 Bool::YES
             });
-            self.view.setImage(Some(&NSImage::imageWithSize_flipped_drawingHandler(size, false, &draw)));
-            if self.panel.frame().size != size {
-                self.panel.setContentSize(size);
+            self.view.setImage(Some(&NSImage::imageWithSize_flipped_drawingHandler(frame.size, false, &draw)));
+            if self.panel.frame().size != frame.size || self.view.ivars().busy.get() {
+                self.panel.setFrame_display(frame, true);
                 self.panel.invalidateShadow();
             }
+            self.view.ivars().busy.set(self.morph.is_some());
             self.drawn = drawn;
         }
-        self.panel.setAlphaValue(screen_widget::opacity(state) / 100.0);
-        let size = self.panel.frame().size;
-        let (screens, top) = screens(self.panel.mtm());
-        if let Some((_, r)) = screen_widget::place(state, &screens, |_| (size.width, size.height)) {
-            let origin = CGPoint::new(r.x, top - r.y - r.h);
-            if origin != self.panel.frame().origin {
+        self.show_alpha(state);
+        if self.morph.is_none() {
+            if let Some(origin) = place(self.panel.frame().size).filter(|origin| *origin != self.panel.frame().origin) {
                 self.panel.setFrameOrigin(origin);
+            }
+            if let Some(now) = &mut self.now {
+                now.frame = self.panel.frame();
             }
         }
         if !self.panel.isVisible() {
@@ -292,9 +339,21 @@ impl ScreenWidget {
         }
     }
 
+    fn show_alpha(&self, state: &State) {
+        self.panel.setAlphaValue(screen_widget::opacity(state) / 100.0 * self.fade.level() as f64);
+    }
+
+    /// 설정에서 꺼서 사라지는 다음 장면. 다 사라졌으면 true
+    pub fn leave(&mut self, state: &State) -> bool {
+        self.fade.set(false);
+        self.fade.tick();
+        self.show_alpha(state);
+        self.fade.gone()
+    }
+
     /// 움직이는 중이면 true (끄는 동안에는 멈춤)
     pub fn animating(&self) -> bool {
-        self.view.ivars().drag.get().is_none() && (self.turn.is_some() || self.gear.moving())
+        self.view.ivars().drag.get().is_none() && (self.turn.is_some() || self.gear.moving() || self.morph.is_some() || self.fade.moving())
     }
 
     /// 마우스를 올린 로고
@@ -346,6 +405,13 @@ impl Drop for ScreenWidget {
         self.panel.orderOut(None);
         self.panel.close();
     }
+}
+
+/// 두 사각형을 모두 담는 사각형
+fn union(a: CGRect, b: CGRect) -> CGRect {
+    let (x, y) = (a.origin.x.min(b.origin.x), a.origin.y.min(b.origin.y));
+    let far = |r: CGRect| (r.origin.x + r.size.width, r.origin.y + r.size.height);
+    CGRect::new(CGPoint::new(x, y), CGSize::new(far(a).0.max(far(b).0) - x, far(a).1.max(far(b).1) - y))
 }
 
 /// 모니터 목록 (y가 아래로 늘어나는 좌표)과 좌표를 뒤집을 기준 높이 (첫 화면 = 메뉴 막대 기준 화면의 높이)
@@ -494,7 +560,7 @@ fn layout(Content { parts, pages, across }: &Content, zoom: f64, dark: bool, foc
             }
         }
     }
-    (Layout { marks, width: card.width, fixed }, card, zones)
+    (Layout { marks, width: card.width, fixed, logos: Vec::new() }, card, zones)
 }
 
 /// 계정을 넘기는 한 장면: 로고와 아이콘은 제자리에서 섞이고, 그래프는 `slide`만큼 옆으로 밀리며 바뀜

@@ -19,7 +19,7 @@ use crate::win::{self, Align, FontSpec, Image, TextRenderer};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 use usagi_core::config::State;
-use usagi_core::motion::{self, Gear, Step};
+use usagi_core::motion::{self, Fade, Gear, Step};
 use usagi_core::screen_widget::{self, Block, Graph, Metrics, Rect, Slot, Spot, View};
 use usagi_core::widget_look::Show;
 use usagi_core::{logos, texts};
@@ -96,13 +96,19 @@ pub struct ScreenWidget {
     account: Option<String>,
     turn: Option<(String, std::time::Instant)>,
     gear: Gear,
+    /// 마지막으로 그린 내용과, 모양(보기·줄 수·표시 값·그래프)을 바꾸는 중이면 이전 그림과 자리, 시작한 때
+    last: Option<Content>,
+    morph: Option<(Image, (i32, i32), std::time::Instant)>,
+    fade: Fade,
+    /// 설정에서 꺼서 사라지는 중
+    leaving: bool,
     /// 바로 뒤에 놓일 설정 창. 없으면(null) 항상 위
     under: HWND,
 }
 
 impl ScreenWidget {
     pub fn new(hwnd: HWND) -> Self {
-        Self { hwnd, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), zones: Vec::new(), shown: false, drag: None, pressed: Zone::Card, account: None, turn: None, gear: Gear::default(), under: std::ptr::null_mut() }
+        Self { hwnd, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), zones: Vec::new(), shown: false, drag: None, pressed: Zone::Card, account: None, turn: None, gear: Gear::default(), last: None, morph: None, fade: Fade::default(), leaving: false, under: std::ptr::null_mut() }
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 바뀐 것이 없으면 아무것도 하지 않음.
@@ -115,6 +121,8 @@ impl ScreenWidget {
             return self.hide();
         }
         self.gear.tick();
+        self.fade.set(!self.leaving);
+        self.fade.tick();
         let account = content.pages.as_ref().map(|p| content.sections[p.current].key.clone());
         if let (true, Some(old), Some(new)) = (self.shown, &self.account, &account) {
             if old != new {
@@ -126,8 +134,13 @@ impl ScreenWidget {
         let moving = Moving { turn: turn.as_ref().filter(|_| content.pages.is_some()).map(|t| (t.0, t.1)), gear: self.gear.shown() };
         self.turn = turn.map(|t| t.2);
         let (zoom, opacity) = (screen_widget::zoom(state) as f32, (screen_widget::opacity(state) / 100.0 * 255.0).round() as u8);
+        let opacity = (opacity as f32 * self.fade.level()).round() as u8;
+        let mut mix = self.morph.as_ref().and_then(|m| motion::turn(m.2)).map(|s| s.into.1);
+        if mix.is_none() {
+            self.morph = None;
+        }
         let mut h = DefaultHasher::new();
-        (format!("{content:?}{moving:?}"), (zoom * 100.0).round() as u32, opacity, light, usagi_core::i18n::is_en()).hash(&mut h);
+        (format!("{content:?}{moving:?}{mix:?}"), (zoom * 100.0).round() as u32, opacity, light, usagi_core::i18n::is_en()).hash(&mut h);
         let key = h.finish();
         if self.shown && self.drawn == Some(key) {
             return;
@@ -141,8 +154,18 @@ impl ScreenWidget {
         };
         let dpi = screens[i].1 as f64;
         let (at, layout) = (((rect.x * dpi).round() as i32, (rect.y * dpi).round() as i32), &sizes[i]);
+        if let Some(old) = self.last.take().filter(|old| self.shown && old.shape(true) != content.shape(true)) {
+            let before = Layout::new(&mut self.text, &old, layout.scale);
+            self.morph = Some((draw(&mut self.text, &old, &before, light, "", Moving::default()), self.at, std::time::Instant::now()));
+            mix = Some(0.0);
+        }
+        self.last = Some(content.clone());
         let img = draw(&mut self.text, content, layout, light, "", moving);
-        win::blit_layered(self.hwnd, Some(at), &img, opacity);
+        let (img, from) = match (&self.morph, mix) {
+            (Some((old, was, _)), Some(mix)) => blended((old, *was), (&img, at), mix),
+            _ => (img, at),
+        };
+        win::blit_layered(self.hwnd, Some(from), &img, opacity);
         (self.drawn, self.at, self.size) = (Some(key), at, (layout.w, layout.h));
         self.zones = layout.zones();
         if !self.shown {
@@ -168,7 +191,18 @@ impl ScreenWidget {
 
     /// 움직이는 중이면 true (그동안 앱이 틱을 촘촘하게)
     pub fn animating(&self) -> bool {
-        self.drag.is_none() && (self.turn.is_some() || self.gear.moving())
+        self.drag.is_none() && (self.turn.is_some() || self.gear.moving() || self.morph.is_some() || self.fade.moving())
+    }
+
+    /// 설정에서 켜고 끔. 끄면 서서히 사라짐
+    pub fn set_on(&mut self, on: bool) {
+        self.leaving = !on;
+        self.fade.set(on);
+    }
+
+    /// 꺼서 다 사라짐 (창을 없애도 됨)
+    pub fn gone(&self) -> bool {
+        self.leaving && (self.fade.gone() || !self.shown)
     }
 
     /// 하나씩 보는 중 (클릭하면 다음 계정)
@@ -205,12 +239,17 @@ impl ScreenWidget {
             unsafe { ShowWindow(self.hwnd, SW_HIDE) };
             self.shown = false;
         }
+        (self.last, self.morph, self.fade) = (None, None, Fade::default());
     }
 
     // -------------------------------------------------------------- 끌기
 
     /// `at`은 누른 자리 (창 안 좌표)
     pub fn drag_start(&mut self, at: (i32, i32)) {
+        // 모양이 바뀌는 짧은 동안은 창이 두 모양을 합친 크기라 누르지 않은 것으로 봄
+        if self.morph.is_some() {
+            return;
+        }
         let mut cursor = POINT { x: 0, y: 0 };
         unsafe {
             GetCursorPos(&mut cursor);
@@ -247,6 +286,18 @@ impl ScreenWidget {
         let px = |v: i32| v as f64 / dpi as f64;
         Some(Release::Moved(Spot::of(Rect { x: px(self.at.0), y: px(self.at.1), w: px(self.size.0), h: px(self.size.1) }, &screen)))
     }
+}
+
+/// 모양을 바꾸는 한 장면: 이전 그림과 새 그림(각각 화면 위 자리)을 합친 크기에 `mix`(0..1)만큼 섞음
+fn blended((old, a): (&Image, (i32, i32)), (new, b): (&Image, (i32, i32)), mix: f32) -> (Image, (i32, i32)) {
+    let from = (a.0.min(b.0), a.1.min(b.1));
+    let right = (a.0 + old.w as i32).max(b.0 + new.w as i32);
+    let bottom = (a.1 + old.h as i32).max(b.1 + new.h as i32);
+    let mut img = Image::new((right - from.0) as u32, (bottom - from.1) as u32);
+    for (src, at, alpha) in [(old, a, 1.0 - mix), (new, b, mix)] {
+        img.add(src, (at.0 - from.0, at.1 - from.1), 0..src.w as i32, alpha);
+    }
+    (img, from)
 }
 
 /// 칸 너비와 전체 크기 (실제 px)
@@ -555,6 +606,18 @@ mod tests {
             assert_eq!(one[0], one[1], "그래프 수가 다른 계정으로 넘겨도 같은 자리");
         }
         assert_eq!(logos(&content("5분", 3, Some("로그인 필요")), 1.0), [7 + 27, 7 + 54 + 9 + 18], "모두 볼 때는 계정마다 그래프들의 가운데. 한 줄이어도 로고가 들어감");
+    }
+
+    #[test]
+    fn changing_shape_starts_on_the_old_card_and_ends_on_the_new_one() {
+        let filled = |w, h, v| Image { w, h, px: vec![v; (w * h * 4) as usize] };
+        let (old, new) = (filled(4, 2, 200), filled(2, 6, 100));
+        let at = |img: &Image, x: u32, y: u32| img.px[((y * img.w + x) * 4) as usize];
+        let (img, from) = blended((&old, (10, 10)), (&new, (12, 6)), 0.0);
+        assert_eq!((img.w, img.h, from), (4, 6, (10, 6)));
+        assert_eq!((at(&img, 0, 4), at(&img, 2, 0)), (200, 0));
+        let img = blended((&old, (10, 10)), (&new, (12, 6)), 1.0).0;
+        assert_eq!((at(&img, 0, 4), at(&img, 2, 0)), (0, 100));
     }
 
     #[test]
