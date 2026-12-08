@@ -2034,6 +2034,43 @@ component RowsInput inherits HorizontalLayout {
     CenterItem { Text { width: max(16px, self.preferred-width); text: @tr("줄"); color: Theme.sub; font-size: Theme.size-small; } }
 }
 
+// 표시 값 아이콘: 퍼센트는 %, 남은 시간은 시계, 둘 다는 한쪽 원이 채운 시계인 % (퍼센트 먼저면 시계가 아래, 시간 먼저면 위).
+// 표시 값을 바꾸면 원이 시계로 커지거나 작아지고, 순서를 바꾸면 원과 시계가 사선을 돌아 자리를 바꿈
+component ValueIcon inherits Rectangle {
+    // 0 퍼센트 | 1 남은 시간 | 2 둘 다, 퍼센트 먼저 | 3 둘 다, 시간 먼저
+    in property <int> show;
+    private property <float> percent: root.show == 1 ? 0 : 1;
+    private property <float> dots: root.show == 0 ? 1 : 0;
+    private property <float> small: root.show >= 2 ? 1 : 0;
+    private property <float> large: root.show == 1 ? 1 : 0;
+    // 가운데에서 본 시계의 방향(원은 반대쪽)과 거리, 시계 지름, 사선이 비키는 거리
+    private property <angle> turn: root.show == 3 ? 225deg : 45deg;
+    private property <length> dot-far: root.show == 0 ? 5.3px : 5.7px;
+    private property <length> clock-far: root.show == 0 ? 5.3px : root.show == 1 ? 0px : 4.9px;
+    private property <length> clock: root.show == 0 ? 6.4px : root.show == 1 ? 18px : 11px;
+    private property <length> slash: root.show == 2 ? -0.75px : root.show == 3 ? 0.75px : 0px;
+    private property <length> clock-x: 9px + root.clock-far * cos(root.turn);
+    private property <length> clock-y: 9px + root.clock-far * sin(root.turn);
+    animate percent, dots, small, large, dot-far, clock-far, clock, slash { duration: 260ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    animate turn { duration: 360ms; easing: ease-in-out; }
+    width: 18px; height: 18px;
+    Image { x: root.slash; y: root.slash; width: 18px; height: 18px; source: @image-url("icons/value-slash.svg"); colorize: Theme.sub; opacity: root.percent; }
+    Image { x: -root.dot-far * cos(root.turn); y: -root.dot-far * sin(root.turn); width: 18px; height: 18px; source: @image-url("icons/value-dot.svg"); colorize: Theme.sub; opacity: root.percent; }
+    Image { x: root.clock-x - 9px; y: root.clock-y - 9px; width: 18px; height: 18px; source: @image-url("icons/value-dot.svg"); colorize: Theme.sub; opacity: root.dots; }
+    Image { x: root.clock-x - self.width / 2; y: root.clock-y - self.height / 2; width: root.clock; height: root.clock; source: @image-url("icons/clock-filled.svg"); colorize: Theme.sub; opacity: root.small; }
+    Image { x: root.clock-x - self.width / 2; y: root.clock-y - self.height / 2; width: root.clock; height: root.clock; source: @image-url("icons/clock.svg"); colorize: Theme.sub; opacity: root.large; }
+}
+
+// 글자 색 아이콘: 직접 고른 색이면 글자(A)만 그 색으로
+component InkIcon inherits Rectangle {
+    in property <color> ink;
+    private property <color> letter: root.ink;
+    animate letter { duration: 200ms; easing: ease-out; }
+    width: 18px; height: 18px;
+    Image { width: 18px; height: 18px; source: @image-url("icons/color-letter.svg"); colorize: root.letter; }
+    Image { width: 18px; height: 18px; source: @image-url("icons/color-line.svg"); colorize: Theme.sub; }
+}
+
 // 모양 설정 줄들: 표시 값, 글자 색, 막대 표시, 막대 길이, 줄 수. 위젯 전체·계정·그래프가 같은 줄을 씀
 component LookRows inherits VerticalLayout {
     // ""(위젯 전체) | 계정 | 그래프 키
@@ -2064,11 +2101,14 @@ component LookRows inherits VerticalLayout {
     spacing: root.top ? 12px : 5px;
     // 둘 다 볼 때만 순서를 고름 (앞의 값이 크고 진함)
     VerticalLayout {
-        SettingRow { icon: root.top ? @image-url("icons/value.svg") : @image-url(""); title: @tr("표시 값");
-            subtitle: !root.top ? "" : !root.right-click ? @tr("메뉴에서도 전환 가능")
-                : Widgets.card ? @tr("화면 위젯을 우클릭해도 전환 가능") : Widgets.windows ? @tr("작업 표시줄 위젯을 우클릭해도 전환 가능") : @tr("메뉴 막대 항목을 우클릭해도 전환 가능");
-            Segments { enabled: root.enabled; options: [@tr("퍼센트"), @tr("남은 시간"), @tr("둘 다")]; index: min(2, root.look.show);
-                selected(i) => { if i != self.index { root.set("show", i == 0 ? "percent" : i == 1 ? "time" : "both"); } } } }
+        HorizontalLayout { spacing: Theme.gap-l;
+            if root.top: CenterItem { ValueIcon { show: root.look.show; } }
+            SettingRow { title: @tr("표시 값");
+                subtitle: !root.top ? "" : !root.right-click ? @tr("메뉴에서도 전환 가능")
+                    : Widgets.card ? @tr("화면 위젯을 우클릭해도 전환 가능") : Widgets.windows ? @tr("작업 표시줄 위젯을 우클릭해도 전환 가능") : @tr("메뉴 막대 항목을 우클릭해도 전환 가능");
+                Segments { enabled: root.enabled; options: [@tr("퍼센트"), @tr("남은 시간"), @tr("둘 다")]; index: min(2, root.look.show);
+                    selected(i) => { if i != self.index { root.set("show", i == 0 ? "percent" : i == 1 ? "time" : "both"); } } } }
+        }
         Fold { k: root.both-k; gap: 4px;
             SettingRow { padding-left: root.indent; title: @tr("순서"); subtitle: @tr("앞의 값을 크게 표시");
                 Segments { enabled: root.enabled; options: [@tr("퍼센트 먼저"), @tr("시간 먼저")]; index: root.look.show == 3 ? 1 : 0;
@@ -2077,11 +2117,14 @@ component LookRows inherits VerticalLayout {
     }
     Rule {}
     VerticalLayout {
-        SettingRow { icon: root.top ? @image-url("icons/color.svg") : @image-url(""); title: @tr("글자 색");
-            subtitle: !root.top ? "" : root.ink-mode == 0 ? @tr("위젯 바탕 밝기에 맞춘 흰색·검은색") : root.ink-mode == 1 ? @tr("AI 플랫폼 대표 색. Codex는 흰색·검은색") : @tr("밝기가 바뀌어도 고른 색 유지");
-            // 직접 입력은 지금 바탕에서 잘 보이는 색부터
-            Segments { enabled: root.enabled; options: [@tr("기본"), @tr("자동"), @tr("직접 입력")]; index: root.ink-mode;
-                selected(i) => { if i != root.ink-mode { root.set("ink", i == 0 ? "plain" : i == 1 ? "brand" : Widgets.shot.light ? "#000000" : "#FFFFFF"); } } } }
+        HorizontalLayout { spacing: Theme.gap-l;
+            if root.top: CenterItem { InkIcon { ink: root.ink-mode == 2 ? root.look.ink-color : Theme.sub; } }
+            SettingRow { title: @tr("글자 색");
+                subtitle: !root.top ? "" : root.ink-mode == 0 ? @tr("위젯 바탕 밝기에 맞춘 흰색·검은색") : root.ink-mode == 1 ? @tr("AI 플랫폼 대표 색. Codex는 흰색·검은색") : @tr("밝기가 바뀌어도 고른 색 유지");
+                // 직접 입력은 지금 바탕에서 잘 보이는 색부터
+                Segments { enabled: root.enabled; options: [@tr("기본"), @tr("자동"), @tr("직접 입력")]; index: root.ink-mode;
+                    selected(i) => { if i != root.ink-mode { root.set("ink", i == 0 ? "plain" : i == 1 ? "brand" : Widgets.shot.light ? "#000000" : "#FFFFFF"); } } } }
+        }
         Fold { k: root.ink-k; gap: 4px;
             SettingRow { padding-left: root.indent; title: @tr("색");
                 if root.hard: CenterItem { Hint { text: @tr("잘 안 보이는 색"); color: Theme.warn; wrap: no-wrap; } }
