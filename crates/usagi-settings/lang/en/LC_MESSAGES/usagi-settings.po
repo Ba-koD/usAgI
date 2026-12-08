@@ -80,8 +80,8 @@ msgstr "Widget visibility, position, shown value and bar length go back to defau
 
 #: ui/settings.slint:147
 msgctxt "SettingsView"
-msgid "표시 값, 줄 수를 기본값으로 되돌림"
-msgstr "The shown value and rows go back to defaults"
+msgid "표시 값, 줄 수, 글자 색을 기본값으로 되돌림"
+msgstr "The shown value, rows and text color go back to defaults"
 
 #: ui/settings.slint:147
 msgctxt "SettingsView"
@@ -301,6 +301,106 @@ msgstr "Percent"
 msgctxt "SettingsView"
 msgid "남은 시간"
 msgstr "Time left"
+
+#: ui/settings.slint:345
+msgctxt "SettingsView"
+msgid "둘 다"
+msgstr "Both"
+
+#: ui/settings.slint:344
+msgctxt "SettingsView"
+msgid "퍼센트와 시간을 나란히 표시"
+msgstr "Shows percent and time side by side"
+
+#: ui/settings.slint:348
+msgctxt "SettingsView"
+msgid "순서"
+msgstr "Order"
+
+#: ui/settings.slint:348
+msgctxt "SettingsView"
+msgid "앞의 값을 크게 표시. 우클릭해도 전환 가능"
+msgstr "The first value is larger. Right-clicking also switches"
+
+#: ui/settings.slint:349
+msgctxt "SettingsView"
+msgid "퍼센트 먼저"
+msgstr "Percent first"
+
+#: ui/settings.slint:349
+msgctxt "SettingsView"
+msgid "시간 먼저"
+msgstr "Time first"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "글자 색"
+msgstr "Text color"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "메뉴 막대 밝기에 맞춘 흰색·검은색"
+msgstr "White or black to match the menu bar"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "AI 플랫폼 대표 색. Codex는 흰색·검은색"
+msgstr "Brand color of each AI platform. Codex stays white or black"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "밝기가 바뀌어도 고른 색 유지"
+msgstr "Same color on light and dark"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "기본"
+msgstr "Default"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "색"
+msgstr "Color"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "계정별 글자 색"
+msgstr "Text color by account"
+
+#: ui/components.slint
+msgctxt "ColorInput"
+msgid "색 고르기"
+msgstr "Pick a color"
+
+#: ui/components.slint
+msgctxt "ColorInput"
+msgid "색 (#RRGGBB)"
+msgstr "Color (#RRGGBB)"
+
+#: ui/components.slint
+msgctxt "AccountInk"
+msgid "{} 글자 색"
+msgstr "{} text color"
+
+#: ui/components.slint
+msgctxt "AccountInk"
+msgid "전체와 같게"
+msgstr "Overall"
+
+#: ui/components.slint
+msgctxt "AccountInk"
+msgid "기본"
+msgstr "Default"
+
+#: ui/components.slint
+msgctxt "AccountInk"
+msgid "자동"
+msgstr "Auto"
+
+#: ui/components.slint
+msgctxt "AccountInk"
+msgid "직접 입력"
+msgstr "Custom"
 
 #: ui/settings.slint:288
 msgctxt "SettingsView"

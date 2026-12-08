@@ -226,6 +226,8 @@ export struct Account {
     // 이 계정의 만료 알림 종류 (계정 종류에 맞는 것만), 하나라도 켜져 있는지
     expiry: [ExpiryItem], expiry-on: bool,
     show-widget: bool, collapsed: bool, meters: [Meter],
+    // 메뉴 막대 글자 색: "default"(전체 설정) | "plain" | "brand" | "#RRGGBB", 직접 입력한 색
+    ink: string, ink-color: color,
     route-head: string, routes: [RouteLine],
 }
 // 개발용 화면 캡처: 조건부로 열리는 팝업을 열 때 쓰는 신호 (개발 빌드에서만 바뀜)
@@ -323,6 +325,8 @@ export global Actions {
     in-out property <string> rule-summary;
     callback pref(string, string);
     callback widget-bar-preview(int, bool);
+    // 색 입력 정리: "#RRGGBB" (잘못된 값은 "")
+    pure callback hex(string) -> string;
     pure callback has-threshold([int], int) -> bool;
     in-out property <string> confirm-cmd;
     in-out property <string> confirm-id;
@@ -728,12 +732,12 @@ component AlertChip inherits Rectangle {
                     CenterItem { Rectangle { width: 34px; height: 34px; border-radius: 10px;
                         background: root.item.on ? Theme.accent.with-alpha(0.14) : Theme.track;
                         Image { width: 18px; height: 18px; source: root.kind-icon; colorize: root.item.on ? Theme.accent : Theme.faint; }
-                    }
+                    } }
                     VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 4px;
                         Caption { text: root.item.kind == 1 ? @tr("리셋 {}", root.item.text) : root.meter.left ? @tr("남은 양 {}%", root.shown) : @tr("사용량 {}%", root.shown);
                             font-size: 14.5px; font-weight: 600; }
                         Hint { text: root.item.on ? @tr("켜짐 · 기준 도달 시 알림") : @tr("꺼짐 · 알림 없음"); }
-                    } }
+                    }
                     CenterItem { Toggle { label: @tr("알림 켜기·끄기"); checked: root.item.on;
                         clicked => { Actions.alert("toggle", root.meter.key, root.item.kind, root.item.value, root.item.on ? 0 : 1); } } }
                 }
@@ -847,11 +851,11 @@ component ExpiryButton inherits ClickTarget {
                     CenterItem { Rectangle { width: 34px; height: 34px; border-radius: 10px;
                         background: root.live ? Theme.accent.with-alpha(0.14) : Theme.track;
                         Image { width: 18px; height: 18px; source: @image-url("icons/alerts.svg"); colorize: root.live ? Theme.accent : Theme.faint; }
-                    }
+                    } }
                     VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 4px;
                         Caption { text: @tr("만료 알림"); font-size: 14.5px; font-weight: 600; }
                         Hint { text: @tr("{} · 끝나기 전에 한 번 알림", root.entry.title); wrap: no-wrap; overflow: elide; }
-                    } }
+                    }
                     RoundIcon { size: 28px; radius: 8px; icon: @image-url("icons/x.svg"); tint: Theme.faint; label: @tr("닫기"); clicked => { pop.close(); } }
                 }
                 if !root.global: HorizontalLayout { padding-left: 16px; padding-right: 16px; padding-top: 6px; padding-bottom: 2px;
@@ -1598,6 +1602,76 @@ export component Dropdown inherits ClickTarget {
     }
 }
 
+// 글자 색 직접 입력: [색 동그라미(누르면 색 고르기)] [#RRGGBB]
+export component ColorInput inherits HorizontalLayout {
+    in property <string> value;
+    in property <color> color;
+    callback edited(string);
+    private property <[{hex: string, c: color}]> presets: [
+        { hex: "#FFFFFF", c: #FFFFFF }, { hex: "#000000", c: #000000 }, { hex: "#8E8E93", c: #8E8E93 }, { hex: "#D97757", c: #D97757 },
+        { hex: "#FF453A", c: #FF453A }, { hex: "#FFB020", c: #FFB020 }, { hex: "#FFD60A", c: #FFD60A }, { hex: "#34C759", c: #34C759 },
+        { hex: "#10A37F", c: #10A37F }, { hex: "#64D2FF", c: #64D2FF }, { hex: "#4285F4", c: #4285F4 }, { hex: "#BF5AF2", c: #BF5AF2 },
+    ];
+    spacing: 6px;
+    function submit() {
+        if Actions.hex(input.text) == "" { input.text = root.value; }
+        else if Actions.hex(input.text) != root.value { root.edited(Actions.hex(input.text)); }
+        else { input.text = root.value; }
+    }
+    changed value => { input.text = root.value; }
+    CenterItem { ClickTarget {
+        label: @tr("색 고르기"); width: 28px; height: 28px; border-radius: 14px;
+        border-width: 1px; border-color: self.focused ? Theme.accent : self.hovered ? Theme.line-hot : Theme.field-line;
+        clicked => { palette.show(); }
+        Rectangle { x: 4px; y: 4px; width: 20px; height: 20px; border-radius: 10px; background: root.color; border-width: 1px; border-color: Theme.line-hot; }
+        palette := PopupWindow {
+            close-policy: close-on-click-outside;
+            x: parent.width - self.width; y: parent.height + 6px; width: 212px; height: 84px;
+            PopupFrame {
+                dismiss => { palette.close(); }
+                for p[i] in root.presets: ClickTarget {
+                    label: p.hex; x: 10px + mod(i, 6) * 32px; y: 10px + floor(i / 6) * 32px; width: 32px; height: 32px; border-radius: 16px;
+                    border-width: p.hex == root.value || self.focused ? 2px : 0px; border-color: Theme.accent;
+                    background: self.hovered ? Theme.track : transparent;
+                    clicked => { root.edited(p.hex); palette.close(); }
+                    Rectangle { x: 5px; y: 5px; width: 22px; height: 22px; border-radius: 11px; background: p.c; border-width: 1px; border-color: Theme.line-hot; }
+                }
+            }
+        }
+    } }
+    CenterItem { Rectangle {
+        width: 88px; height: 34px; border-radius: 8px; border-width: 1px;
+        border-color: input.has-focus ? Theme.accent : Theme.field-line; background: Theme.field;
+        animate border-color { duration: 120ms; }
+        input := TextInput { x: 10px; width: parent.width - 20px; height: 100%; vertical-alignment: center; single-line: true;
+            text: root.value; color: Theme.ink; font-size: Theme.size-body; accessible-label: @tr("색 (#RRGGBB)");
+            accepted => { root.submit(); }
+            changed has-focus => { if !self.has-focus { root.submit(); } }
+        }
+    } }
+}
+
+// 계정 하나의 메뉴 막대 글자 색: [로고] 이름 [색] [전체와 같게 | 기본 | 자동 | 직접 입력]
+export component AccountInk inherits HorizontalLayout {
+    in property <Account> entry;
+    in property <string> first-color;
+    private property <int> mode: root.entry.ink == "default" ? 0 : root.entry.ink == "plain" ? 1 : root.entry.ink == "brand" ? 2 : 3;
+    height: 40px; spacing: Theme.gap-m;
+    CenterItem { Image {
+        width: 20px; height: 20px;
+        source: root.entry.provider == "claude" ? @image-url("icons/claude.svg")
+            : root.entry.provider == "antigravity" ? @image-url("icons/antigravity.svg") : @image-url("icons/codex.svg");
+        colorize: root.entry.provider == "claude" ? #d97757 : root.entry.provider == "antigravity" ? #4285f4 : Theme.ink;
+    } }
+    Caption { text: root.entry.title; font-size: Theme.size-body; horizontal-stretch: 1; min-width: 0px; vertical-alignment: center; wrap: no-wrap; overflow: elide; }
+    if root.mode == 3: ColorInput { value: root.entry.ink; color: root.entry.ink-color;
+        edited(v) => { Actions.account("accountInk", root.entry.id, v); } }
+    CenterItem { Dropdown {
+        width: 124px; label: @tr("{} 글자 색", root.entry.title);
+        model: [@tr("전체와 같게"), @tr("기본"), @tr("자동"), @tr("직접 입력")]; current: root.mode;
+        selected(i) => { if i != root.mode { Actions.account("accountInk", root.entry.id, i == 0 ? "default" : i == 1 ? "plain" : i == 2 ? "brand" : root.first-color); } }
+    } }
+}
 
 // 계정 추가 단추와 공급자 고르기 메뉴
 export component AddAccount inherits ClickTarget {

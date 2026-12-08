@@ -214,7 +214,27 @@ impl Controller {
 
     /// 위젯·메뉴 막대 값: 남은 시간으로 보기
     pub fn time_mode(&self) -> bool {
-        self.notices.state.pref_str("mode", "percent") == "time"
+        self.value_mode() == "time"
+    }
+
+    /// 메뉴 막대 값: 퍼센트와 남은 시간을 나란히 (macOS만)
+    pub fn both_mode(&self) -> bool {
+        self.value_mode() == "both"
+    }
+
+    /// 둘 다 볼 때 남은 시간을 앞에 (기본은 퍼센트가 앞)
+    pub fn time_first(&self) -> bool {
+        self.notices.state.pref_str("valueOrder", "percent") == "time"
+    }
+
+    /// 표시 값: "percent" | "time" | "both". Windows 위젯에는 둘 다 보기가 없어 퍼센트로
+    /// (macOS에서 쓰던 설정 파일을 옮겨 온 경우)
+    fn value_mode(&self) -> &'static str {
+        match self.notices.state.pref_str("mode", "percent").as_str() {
+            "time" => "time",
+            "both" if self.platform.name == "mac" => "both",
+            _ => "percent",
+        }
     }
 
     pub fn auto_update(&self) -> bool {
@@ -413,8 +433,12 @@ impl Controller {
         self.engine.check_logins();
     }
 
-    /// 퍼센트 ↔ 남은 시간 (위젯·메뉴 막대 항목 우클릭, 메뉴 막대 메뉴)
+    /// 퍼센트 ↔ 남은 시간 (위젯·메뉴 막대 항목 우클릭, 메뉴 막대 메뉴). 둘 다 보는 중이면 둘의 순서를 바꿈
     pub fn toggle_mode(&mut self) -> Vec<Effect> {
+        if self.both_mode() {
+            let first = if self.time_first() { "percent" } else { "time" };
+            return self.set_pref("valueOrder", json!(first));
+        }
         let next = if self.time_mode() { "percent" } else { "time" };
         self.set_pref("mode", json!(next))
     }
@@ -442,7 +466,9 @@ impl Controller {
                 "widget": st.pref_bool("widget", true),
                 "side": st.pref_str("side", "right"),
                 "monitor": st.pref_str("monitor", "primary"),
-                "mode": st.pref_str("mode", "percent"),
+                "mode": self.value_mode(),
+                // 둘 다 볼 때 앞에 둘 값 ("percent" | "time")
+                "valueOrder": if self.time_first() { "time" } else { "percent" },
                 "theme": st.pref_str("theme", "system"),
                 "logo": st.pref_str("logo", "auto"),
                 "locale": st.pref_str("locale", "system"),
@@ -455,6 +481,7 @@ impl Controller {
                 "bars": st.pref_bool("bars", true),
                 // macOS 메뉴 막대 줄 수 ("one" | "two")
                 "menubarRows": st.pref_str("menubarRows", "two"),
+                "menubarInk": st.pref_str("menubarInk", "plain"),
                 "basis": st.pref_str("basis", "used"),
                 "refresh": engine::refresh_minutes(st),
                 "rabbit": st.pref_bool("rabbit", true),
@@ -788,6 +815,13 @@ impl Controller {
                 return vec![Effect::Push];
             }
             "mode" => {
+                // 둘 다 보기는 macOS 메뉴 막대만
+                let allowed: &[&str] = if self.platform.name == "mac" { &["percent", "time", "both"] } else { &["percent", "time"] };
+                if let Some(v) = one_of(&value, allowed) {
+                    st.set_pref(key, v);
+                }
+            }
+            "valueOrder" => {
                 if let Some(v) = one_of(&value, &["percent", "time"]) {
                     st.set_pref(key, v);
                 }
@@ -795,6 +829,12 @@ impl Controller {
             "menubarRows" => {
                 if let Some(v) = one_of(&value, &["one", "two"]) {
                     st.set_pref(key, v);
+                }
+            }
+            // 메뉴 막대 글자 색 (macOS): 기본 / AI 플랫폼 대표 색 / 직접 입력한 색
+            "menubarInk" => {
+                if let Some(v) = value.as_str().and_then(ui::ink_value) {
+                    st.set_pref(key, json!(v));
                 }
             }
             "basis" => {
@@ -1323,7 +1363,7 @@ impl Controller {
     pub fn reset_scope(&mut self, scope: &str) -> Vec<Effect> {
         let previous = self.notices.state.clone();
         let keys: &[&str] = match scope {
-            "widget" => &["widget", "side", "monitor", "mode", "barPx", "bars", "menubarRows"],
+            "widget" => &["widget", "side", "monitor", "mode", "valueOrder", "barPx", "bars", "menubarRows", "menubarInk", "ink_accounts"],
             // 예전 한도·로그인·리필권 알림 설정도 함께 (만료 알림 기본값이 그 값을 따르지 않게)
             "alerts" => &["notify", "usageNotify", "expiryNotify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
             "general" => &["theme", "locale", "logo", "refresh_minutes", "poll"],
@@ -2050,12 +2090,65 @@ mod tests {
     }
 
     #[test]
+    fn menubar_text_color_follows_account_then_overall() {
+        use crate::ui::{text_ink, TextInk};
+        let mut c = ctl("mac", None);
+        let host = HostInfo::default();
+        assert_eq!(c.settings_state(&host)["prefs"]["menubarInk"], "plain");
+        assert_eq!(text_ink(c.state(), "claude-1"), TextInk::Plain, "기본은 메뉴 막대 밝기를 따름");
+        let fx = ipc(&mut c, json!({"cmd": "pref", "key": "menubarInk", "value": "brand"}));
+        assert!(fx.contains(&Effect::Redraw), "메뉴 막대에 바로 적용");
+        assert_eq!(text_ink(c.state(), "claude-1"), TextInk::Brand);
+        // 계정에 따로 정한 색이 먼저
+        ipc(&mut c, json!({"cmd": "accountInk", "id": "claude-1", "value": "f80"}));
+        assert_eq!(text_ink(c.state(), "claude-1"), TextInk::Custom(0xFF, 0x88, 0x00));
+        assert_eq!(text_ink(c.state(), "codex-1"), TextInk::Brand);
+        for bad in ["gold", "#12345", "#GGGGGG", ""] {
+            ipc(&mut c, json!({"cmd": "accountInk", "id": "claude-1", "value": bad}));
+            ipc(&mut c, json!({"cmd": "pref", "key": "menubarInk", "value": bad}));
+        }
+        assert_eq!(text_ink(c.state(), "claude-1"), TextInk::Custom(0xFF, 0x88, 0x00), "잘못된 값은 무시");
+        assert_eq!(text_ink(c.state(), "codex-1"), TextInk::Brand);
+        ipc(&mut c, json!({"cmd": "accountInk", "id": "claude-1", "value": "default"}));
+        assert_eq!(text_ink(c.state(), "claude-1"), TextInk::Brand, "전체 설정을 따라감");
+        ipc(&mut c, json!({"cmd": "accountInk", "id": "codex-1", "value": "plain"}));
+        assert_eq!(text_ink(c.state(), "codex-1"), TextInk::Plain);
+        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "widget"}));
+        assert_eq!(text_ink(c.state(), "claude-1"), TextInk::Plain);
+        assert!(c.state().0["prefs"].get("ink_accounts").is_none());
+    }
+
+    #[test]
     fn toggle_mode_flips() {
         let mut c = ctl("mac", None);
         c.toggle_mode();
         assert!(c.time_mode());
         c.toggle_mode();
         assert!(!c.time_mode());
+    }
+
+    #[test]
+    fn both_mode_swaps_order_and_is_mac_only() {
+        let host = HostInfo::default();
+        let mut c = ctl("mac", None);
+        ipc(&mut c, json!({"cmd": "pref", "key": "mode", "value": "both"}));
+        assert!(c.both_mode() && !c.time_mode() && !c.time_first(), "기본은 퍼센트가 앞");
+        c.toggle_mode();
+        assert!(c.both_mode() && c.time_first(), "둘 다 보는 중에는 순서만 바꿈");
+        assert_eq!(c.settings_state(&host)["prefs"]["valueOrder"], "time");
+        ipc(&mut c, json!({"cmd": "pref", "key": "valueOrder", "value": "bogus"}));
+        assert!(c.time_first(), "잘못된 값은 무시");
+        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "widget"}));
+        assert!(!c.both_mode() && !c.time_first());
+
+        let mut w = ctl("windows", None);
+        ipc(&mut w, json!({"cmd": "pref", "key": "mode", "value": "both"}));
+        assert_eq!(w.settings_state(&host)["prefs"]["mode"], "percent", "Windows 위젯에는 없음");
+        // macOS에서 쓰던 설정을 옮겨 와도 퍼센트로 보이고 우클릭 전환이 됨
+        w.notices.state.set_pref("mode", json!("both"));
+        assert!(!w.both_mode() && !w.time_mode());
+        w.toggle_mode();
+        assert!(w.time_mode());
     }
 
     #[test]

@@ -31,6 +31,56 @@ pub fn meter_in_widget(state: &State, key: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// 메뉴 막대 글자 색 (macOS)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextInk {
+    /// 기본: 메뉴 막대 밝기에 맞춘 흰색·검은색
+    Plain,
+    /// 자동: AI 플랫폼 대표 색
+    Brand,
+    /// 직접 입력한 색
+    Custom(u8, u8, u8),
+}
+
+/// 색 값 정리: "plain" | "brand" | "#RRGGBB" (3자리와 # 생략도 받음). 잘못된 값은 None
+pub fn ink_value(text: &str) -> Option<String> {
+    let text = text.trim();
+    if matches!(text, "plain" | "brand") {
+        return Some(text.into());
+    }
+    let hex = text.strip_prefix('#').unwrap_or(text);
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let hex: String = match hex.len() {
+        3 => hex.chars().flat_map(|c| [c, c]).collect(),
+        6 => hex.into(),
+        _ => return None,
+    };
+    Some(format!("#{}", hex.to_ascii_uppercase()))
+}
+
+/// "#RRGGBB" → (r, g, b)
+pub fn ink_rgb(value: &str) -> Option<(u8, u8, u8)> {
+    let n = u32::from_str_radix(value.strip_prefix('#').filter(|h| h.len() == 6)?, 16).ok()?;
+    Some(((n >> 16) as u8, (n >> 8) as u8, n as u8))
+}
+
+/// 계정에 따로 정한 글자 색 (없으면 전체 설정을 따름)
+fn own_ink<'a>(state: &'a State, account_id: &str) -> Option<&'a str> {
+    state.0.get("prefs")?.get("ink_accounts")?.get(account_id)?.as_str()
+}
+
+/// 이 계정의 메뉴 막대 글자 색: 계정 설정 → 전체 설정 → 기본
+pub fn text_ink(state: &State, account_id: &str) -> TextInk {
+    let value = own_ink(state, account_id).map_or_else(|| state.pref_str("menubarInk", "plain"), str::to_owned);
+    match ink_rgb(&value) {
+        Some((r, g, b)) => TextInk::Custom(r, g, b),
+        None if value == "brand" => TextInk::Brand,
+        None => TextInk::Plain,
+    }
+}
+
 /// 설정 화면의 계정 카드 정보
 pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: bool, now: f64) -> Vec<Value> {
     let list = accounts::load(state);
@@ -129,6 +179,8 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
                 .unwrap_or_default();
             json!({
                 "id": a.id, "provider": a.provider, "dir": a.dir, "label": a.label, "show": a.show,
+                // 메뉴 막대 글자 색 ("default"면 전체 설정을 따름)
+                "ink": own_ink(state, &a.id).unwrap_or("default"),
                 "email": email, "plan": view.and_then(|v| v.plan.as_deref())
                     .map(|p| if a.is_antigravity() { p.trim().to_owned() } else { codex::plan_label(p) })
                     .filter(|p| !p.is_empty()), "dup": dup,
@@ -394,6 +446,25 @@ pub fn apply_meter_ipc(state: &mut State, cmd: &str, msg: &Value) -> bool {
                 }
             }
         }
+        // 계정별 메뉴 막대 글자 색. "default" = 전체 설정을 따라감, 잘못된 값은 무시
+        "accountInk" => {
+            let value = msg.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            let ink = ink_value(value);
+            if id.is_empty() || (ink.is_none() && value != "default") {
+                return true;
+            }
+            let prefs = state.0.entry("prefs").or_insert_with(|| json!({}));
+            if let Some(m) = prefs.as_object_mut().map(|p| p.entry("ink_accounts").or_insert_with(|| json!({}))).and_then(|m| m.as_object_mut()) {
+                match ink {
+                    Some(v) => {
+                        m.insert(id, json!(v));
+                    }
+                    None => {
+                        m.remove(&id);
+                    }
+                }
+            }
+        }
         "collapse" => {
             let on = msg.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
             let mut list: Vec<String> = state
@@ -441,6 +512,9 @@ pub fn forget_account_settings(state: &mut State, a: &Account) {
             if let Some(map) = prefs.get_mut(field).and_then(|v| v.as_object_mut()) {
                 map.retain(|k, _| !k.starts_with(&prefix));
             }
+        }
+        if let Some(map) = prefs.get_mut("ink_accounts").and_then(|v| v.as_object_mut()) {
+            map.remove(&a.id);
         }
         if let Some(list) = prefs.get_mut("collapsed").and_then(|v| v.as_array_mut()) {
             list.retain(|x| x.as_str() != Some(a.id.as_str()));

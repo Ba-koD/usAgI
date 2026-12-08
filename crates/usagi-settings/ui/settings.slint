@@ -1,11 +1,11 @@
 import { FocusOut, Theme, CenterItem, NavItem, UiButton, Segments, Toggle } from "style.slint";
 import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import { RuleEditor } from "rule-editor.slint";
-import { Account, AccountCard, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, WidgetPreview, Dropdown, Motion, Reorder, ReorderSlot, IntervalInput, BarLength, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
+import { Account, AccountCard, AccountInk, ColorInput, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, WidgetPreview, Dropdown, Motion, Reorder, ReorderSlot, IntervalInput, BarLength, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
 export { Account, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Motion } from "components.slint";
 
 export struct Preferences {
-    widget: bool, side: string, monitor-index: int, mode: string, theme: string, locale: string, logo: string, bar-px: int, bar-min: int, bar-max: int, bar-default: int, bars: bool, menubar-rows: string, basis: string, refresh: int,
+    widget: bool, side: string, monitor-index: int, mode: string, value-order: string, theme: string, locale: string, logo: string, bar-px: int, bar-min: int, bar-max: int, bar-default: int, bars: bool, menubar-rows: string, menubar-ink: string, ink-color: color, basis: string, refresh: int,
     // 사용량 알림: 그래프별 알림 전체 켜기·끄기 / 만료 알림: 로그인·리필권·쿠폰·구독 기간 전체 켜기·끄기 (종류·시점은 계정별)
     notify: bool, usage: bool, expiry: bool,
     urgent: bool, urgent-supported: bool, urgent-status: string,
@@ -144,6 +144,13 @@ export component SettingsView inherits Window {
     private property <float> notify-k: root.prefs.notify ? 1 : 0;
     animate notify-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     animate bars-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    private property <float> both-k: root.prefs.mode == "both" ? 1 : 0;
+    animate both-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    // 메뉴 막대 글자 색: 0 기본, 1 자동(플랫폼 대표 색), 2 직접 입력. 직접 입력은 지금 메뉴 막대에서 잘 보이는 색부터
+    private property <int> ink-mode: root.prefs.menubar-ink == "brand" ? 1 : root.prefs.menubar-ink == "plain" || root.prefs.menubar-ink == "" ? 0 : 2;
+    private property <string> first-ink: root.preview-light ? "#000000" : "#FFFFFF";
+    private property <float> ink-k: root.ink-mode == 2 ? 1 : 0;
+    animate ink-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     // 갱신 주기(분): 미리 정한 값이면 그 칸, 아니면 직접 입력(5). 직접 입력을 누르면 값이 같아도 입력 칸을 엶
     private property <int> refresh-preset: root.prefs.refresh == 1 ? 0 : root.prefs.refresh == 3 ? 1 : root.prefs.refresh == 5 ? 2
         : root.prefs.refresh == 10 ? 3 : root.prefs.refresh == 15 ? 4 : 5;
@@ -199,7 +206,7 @@ export component SettingsView inherits Window {
                             text: root.small ? "" : @tr("초기화"); icon: @image-url("icons/reset.svg"); danger: true; label: @tr("{} 설정 초기화", root.pages[root.page]);
                             clicked => {
                                 Actions.ask("resetPage", root.page == 1 ? "widget" : root.page == 2 ? "alerts" : "general", @tr("{} 설정 초기화", root.pages[root.page]),
-                                    root.page == 1 ? (root.windows ? @tr("위젯 표시, 위치, 표시 값, 막대 길이를 기본값으로 되돌림") : @tr("표시 값, 줄 수를 기본값으로 되돌림")) : root.page == 2 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지")));
+                                    root.page == 1 ? (root.windows ? @tr("위젯 표시, 위치, 표시 값, 막대 길이를 기본값으로 되돌림") : @tr("표시 값, 줄 수, 글자 색을 기본값으로 되돌림")) : root.page == 2 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지")));
                             }
                         } }
                     }
@@ -332,14 +339,37 @@ export component SettingsView inherits Window {
                         }
                         if root.page == 1: Group {
                             title: @tr("모양"); dim: root.windows && !root.prefs.widget;
-                            SettingRow { title: @tr("표시 값"); subtitle: root.windows ? @tr("위젯을 우클릭해도 전환 가능") : @tr("메뉴 막대 항목을 우클릭해도 전환 가능");
+                            if root.windows: SettingRow { title: @tr("표시 값"); subtitle: @tr("위젯을 우클릭해도 전환 가능");
                                 Segments { options: [@tr("퍼센트"), @tr("남은 시간")]; index: root.prefs.mode == "time" ? 1 : 0;
                                     selected(i) => { Actions.pref("mode", i == 0 ? "percent" : "time"); } } }
+                            // 메뉴 막대는 둘 다 보기가 있고, 그때만 순서를 고름 (앞의 값이 크고 진함)
+                            if !root.windows: VerticalLayout {
+                                SettingRow { title: @tr("표시 값"); subtitle: root.prefs.mode == "both" ? @tr("퍼센트와 시간을 나란히 표시") : @tr("메뉴 막대 항목을 우클릭해도 전환 가능");
+                                    Segments { options: [@tr("퍼센트"), @tr("남은 시간"), @tr("둘 다")]; index: root.prefs.mode == "both" ? 2 : root.prefs.mode == "time" ? 1 : 0;
+                                        selected(i) => { Actions.pref("mode", i == 0 ? "percent" : i == 1 ? "time" : "both"); } } }
+                                Fold { k: root.both-k; gap: 8px;
+                                    SubRow { title: @tr("순서"); subtitle: @tr("앞의 값을 크게 표시. 우클릭해도 전환 가능");
+                                        Segments { options: [@tr("퍼센트 먼저"), @tr("시간 먼저")]; index: root.prefs.value-order == "time" ? 1 : 0;
+                                            selected(i) => { Actions.pref("valueOrder", i == 0 ? "percent" : "time"); } } }
+                                }
+                            }
                             Rule {}
                             // macOS 메뉴 막대만 (Windows 위젯은 작업 표시줄 높이에 맞춰 따로 배치)
                             if !root.windows: SettingRow { title: @tr("줄 수"); subtitle: @tr("2줄은 그래프를 두 개씩 위아래로 쌓아 폭을 줄임");
                                 Segments { options: [@tr("1줄"), @tr("2줄")]; index: root.prefs.menubar-rows == "one" ? 0 : 1;
                                     selected(i) => { Actions.pref("menubarRows", i == 0 ? "one" : "two"); } } }
+                            if !root.windows: Rule {}
+                            if !root.windows: VerticalLayout {
+                                SettingRow { title: @tr("글자 색");
+                                    subtitle: root.ink-mode == 0 ? @tr("메뉴 막대 밝기에 맞춘 흰색·검은색") : root.ink-mode == 1 ? @tr("AI 플랫폼 대표 색. Codex는 흰색·검은색") : @tr("밝기가 바뀌어도 고른 색 유지");
+                                    Segments { options: [@tr("기본"), @tr("자동"), @tr("직접 입력")]; index: root.ink-mode;
+                                        selected(i) => { if i != root.ink-mode { Actions.pref("menubarInk", i == 0 ? "plain" : i == 1 ? "brand" : root.first-ink); } } } }
+                                Fold { k: root.ink-k; gap: 8px;
+                                    SubRow { title: @tr("색");
+                                        ColorInput { value: root.ink-mode == 2 ? root.prefs.menubar-ink : ""; color: root.prefs.ink-color;
+                                            edited(v) => { Actions.pref("menubarInk", v); } } }
+                                }
+                            }
                             if !root.windows: Rule {}
                             VerticalLayout {
                                 PrefToggle { title: @tr("막대 표시"); subtitle: @tr("끄면 라벨과 값만 표시"); key: "bars"; checked: root.prefs.bars; }
@@ -363,6 +393,14 @@ export component SettingsView inherits Window {
                                     source: root.widget-preview; natural-width: root.preview-width; natural-height: root.preview-height;
                                     light: root.preview-light; has: root.has-preview;
                                 }
+                            }
+                        }
+                        // 전체 글자 색과 다르게 할 계정만 고름 (macOS 메뉴 막대)
+                        if root.page == 1 && !root.windows && root.accounts.length > 0: Group {
+                            title: @tr("계정별 글자 색");
+                            for a[i] in root.accounts: VerticalLayout { spacing: 12px;
+                                if i > 0: Rule {}
+                                AccountInk { entry: a; first-color: root.first-ink; }
                             }
                         }
                         if root.page == 3: Group {

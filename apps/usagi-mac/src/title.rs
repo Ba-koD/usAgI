@@ -4,6 +4,7 @@
 //! 2줄: [로고] 5h ▬▬ 53%  │  [로고] 5h ▬▬ 47%
 //!             7d ▬▬ 64%  │         7d ▬▬ 12%
 //! 1줄: [로고] 5h ▬▬ 53%  7d ▬▬ 64%  │  [로고] 5h ▬▬ 47%  7d ▬▬ 12%
+//! 둘 다 보기: [로고] 5h ▬▬ 53% 2h14m (뒤의 값은 작고 옅게)
 //! ```
 //!
 //! 메뉴 막대 버튼에는 그리는 함수를 단 이미지를 넣음: AppKit이 그릴 때마다 불러서
@@ -32,14 +33,17 @@ pub struct Part {
     pub items: Vec<Item>,
     /// 그래프 대신 보일 글자 (로그아웃된 계정: "로그인 필요")
     pub note: Option<String>,
+    /// 글자 색 (없으면 메뉴 막대 밝기에 맞춤). 막대·로고·알림 글자에는 쓰지 않음
+    pub ink: Option<(u8, u8, u8)>,
 }
 
-/// 그래프 하나: 짧은 라벨, 막대 (막대 표시를 끄면 없음), 값
+/// 그래프 하나: 짧은 라벨, 막대 (막대 표시를 끄면 없음), 값, 둘 다 볼 때 뒤에 붙는 값
 #[derive(Debug)]
 pub struct Item {
     pub label: String,
     pub bar: Option<Bar>,
     pub value: String,
+    pub second: Option<String>,
 }
 
 /// 메뉴 막대 줄 수 (설정 값 "menubarRows": "one" | "two", 기본 2줄)
@@ -72,28 +76,30 @@ const ROW_GAP: f64 = 11.0;
 /// 크기 (pt): 로고, 계정 사이 세로선 높이
 const LOGO: f64 = 14.0;
 const RULE_H: f64 = 16.0;
-/// 간격 (pt): 로고 → 라벨, 라벨 → 막대 → 값, 1줄의 그래프 사이, 2줄 묶음 사이 (그래프가 셋 이상), 계정과 세로선 사이
+/// 간격 (pt): 로고 → 라벨, 라벨 → 막대 → 값, 값 → 뒤의 값, 1줄의 그래프 사이, 2줄 묶음 사이 (그래프가 셋 이상), 계정과 세로선 사이
 const GAP_LOGO: f64 = 4.0;
 const GAP_CELL: f64 = 3.0;
+const GAP_SECOND: f64 = 4.0;
 const GAP_ITEM: f64 = 6.0;
 const GAP_COLUMN: f64 = 8.0;
 const GAP_PART: f64 = 7.0;
 /// 계정이 없을 때 보이는 이름 글자 크기 (pt)
 const NAME_PT: f64 = 13.0;
 
-/// 줄 수마다 다른 크기 (pt): 라벨·값·로그인 필요 글자, 막대
+/// 줄 수마다 다른 크기 (pt): 라벨·값·뒤의 값·로그인 필요 글자, 막대
 struct Size {
     label: f64,
     value: f64,
+    second: f64,
     note: f64,
     bar_w: f64,
     bar_h: f64,
 }
 
 /// 1줄: 메뉴 막대 높이를 한 줄이 다 씀
-const ONE_ROW: Size = Size { label: 11.0, value: 13.0, note: 11.0, bar_w: 24.0, bar_h: 4.0 };
+const ONE_ROW: Size = Size { label: 11.0, value: 13.0, second: 11.0, note: 11.0, bar_w: 24.0, bar_h: 4.0 };
 /// 2줄: 두 줄이 붙어 보이지 않게 작게 (줄 사이 약 4pt)
-const TWO_ROWS: Size = Size { label: 8.0, value: 9.5, note: 10.0, bar_w: 20.0, bar_h: 3.0 };
+const TWO_ROWS: Size = Size { label: 8.0, value: 9.5, second: 8.5, note: 10.0, bar_w: 20.0, bar_h: 3.0 };
 /// 미리 보기 그림: 메뉴 막대 높이, 좌우 여백 (pt), 배율
 const STRIP_H: f64 = 24.0;
 const STRIP_PAD: f64 = 10.0;
@@ -104,7 +110,8 @@ pub fn short_label(label: &str) -> String {
     usagi_core::texts::short_meter_label(label)
 }
 
-/// 글자 색. 메뉴 막대는 시스템 색 (막대 밝기에 맞춰 바뀜), 미리 보기 그림은 정해진 색
+/// 글자 색. 메뉴 막대는 시스템 색 (막대 밝기에 맞춰 바뀜), 미리 보기 그림은 정해진 색.
+/// 설정에서 계정 글자 색을 골랐으면 라벨·값은 그 색
 struct Ink {
     label: Retained<NSColor>,
     value: Retained<NSColor>,
@@ -133,6 +140,15 @@ impl Ink {
             alert: NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 69.0 / 255.0, 58.0 / 255.0, 1.0),
         }
     }
+}
+
+/// 고른 글자 색: 라벨과 뒤의 값은 같은 색을 옅게
+const DIM_ALPHA: f64 = 0.8;
+
+fn text_colors(part: &Part, ink: &Ink) -> (Retained<NSColor>, Retained<NSColor>) {
+    let Some((r, g, b)) = part.ink else { return (ink.label.clone(), ink.value.clone()) };
+    let color = |alpha| NSColor::colorWithSRGBRed_green_blue_alpha(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0, alpha);
+    (color(DIM_ALPHA), color(1.0))
 }
 
 fn styled(text: &str, font: &NSFont, color: &NSColor) -> Retained<NSAttributedString> {
@@ -246,7 +262,7 @@ fn measured(text: &str, font: &NSFont, color: &NSColor) -> (Retained<NSAttribute
 
 /// 계정마다: 로고, 그래프(라벨 · 막대 · 값). 계정 사이는 세로선
 /// - 1줄: 그래프를 옆으로 이어 붙임
-/// - 2줄: 그래프 두 개씩 위아래로 (값은 오른쪽 맞춤)
+/// - 2줄: 그래프 두 개씩 위아래로 (값과 뒤의 값은 각각 오른쪽 맞춤)
 fn layout(parts: &[Part], rows: Rows, dark: bool, ink: &Ink) -> Layout {
     let size = match rows {
         Rows::One => &ONE_ROW,
@@ -254,6 +270,7 @@ fn layout(parts: &[Part], rows: Rows, dark: bool, ink: &Ink) -> Layout {
     };
     let label_font = NSFont::systemFontOfSize_weight(size.label, unsafe { NSFontWeightMedium });
     let value_font = NSFont::monospacedDigitSystemFontOfSize_weight(size.value, unsafe { NSFontWeightSemibold });
+    let second_font = NSFont::monospacedDigitSystemFontOfSize_weight(size.second, unsafe { NSFontWeightMedium });
     let note_font = NSFont::systemFontOfSize_weight(size.note, unsafe { NSFontWeightMedium });
     let mid = HEIGHT / 2.0;
     let mut marks = Vec::new();
@@ -274,21 +291,28 @@ fn layout(parts: &[Part], rows: Rows, dark: bool, ink: &Ink) -> Layout {
             x += w;
             continue;
         }
+        let (dim, strong) = text_colors(part, ink);
         if rows == Rows::One {
             for (j, item) in part.items.iter().enumerate() {
                 if j > 0 {
                     x += GAP_ITEM;
                 }
-                let (label, w) = measured(&item.label, &label_font, &ink.label);
+                let (label, w) = measured(&item.label, &label_font, &dim);
                 put(&mut marks, label, &label_font, x, mid);
                 x += w + GAP_CELL;
                 if let Some(img) = item.bar.and_then(|b| bar(b, size, dark)) {
                     marks.push(Mark::Image(img, CGRect::new(CGPoint::new(x, mid - size.bar_h / 2.0), CGSize::new(size.bar_w, size.bar_h))));
                     x += size.bar_w + GAP_CELL;
                 }
-                let (value, w) = measured(&item.value, &value_font, &ink.value);
+                let (value, w) = measured(&item.value, &value_font, &strong);
                 put(&mut marks, value, &value_font, x, mid);
                 x += w;
+                if let Some(second) = &item.second {
+                    let (second, w) = measured(second, &second_font, &dim);
+                    x += GAP_SECOND;
+                    put(&mut marks, second, &second_font, x, mid);
+                    x += w;
+                }
             }
             continue;
         }
@@ -298,10 +322,12 @@ fn layout(parts: &[Part], rows: Rows, dark: bool, ink: &Ink) -> Layout {
             }
             // 두 개면 위아래 두 줄, 하나만 남으면 가운데 한 줄
             let rows: &[f64] = if column.len() == 2 { &[mid + ROW_GAP / 2.0, mid - ROW_GAP / 2.0] } else { &[mid] };
-            let labels: Vec<_> = column.iter().map(|it| measured(&it.label, &label_font, &ink.label)).collect();
-            let values: Vec<_> = column.iter().map(|it| measured(&it.value, &value_font, &ink.value)).collect();
+            let labels: Vec<_> = column.iter().map(|it| measured(&it.label, &label_font, &dim)).collect();
+            let values: Vec<_> = column.iter().map(|it| measured(&it.value, &value_font, &strong)).collect();
             let label_w = labels.iter().map(|l| l.1).fold(0.0, f64::max);
             let value_w = values.iter().map(|v| v.1).fold(0.0, f64::max);
+            let seconds: Vec<_> = column.iter().map(|it| it.second.as_ref().map(|s| measured(s, &second_font, &dim))).collect();
+            let second_w = seconds.iter().flatten().map(|s| s.1).fold(0.0, f64::max);
             let bar_x = x + label_w + GAP_CELL;
             let value_x = if column.iter().any(|it| it.bar.is_some()) { bar_x + size.bar_w + GAP_CELL } else { bar_x };
             for ((item, (label, _)), ((value, w), &y)) in column.iter().zip(labels).zip(values.into_iter().zip(rows)) {
@@ -312,6 +338,14 @@ fn layout(parts: &[Part], rows: Rows, dark: bool, ink: &Ink) -> Layout {
                 put(&mut marks, value, &value_font, value_x + value_w - w, y);
             }
             x = value_x + value_w;
+            if second_w > 0.0 {
+                x += GAP_SECOND + second_w;
+                for (second, &y) in seconds.into_iter().zip(rows) {
+                    if let Some((second, w)) = second {
+                        put(&mut marks, second, &second_font, x - w, y);
+                    }
+                }
+            }
         }
     }
     if parts.is_empty() {

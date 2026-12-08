@@ -320,16 +320,19 @@ impl App {
         self.ctl.time_mode()
     }
 
-    /// 메뉴 막대 글자 값 (짧게)
-    fn short_value(&self, acc: &str, m: &Meter, now: f64) -> String {
+    /// 메뉴 막대 글자 값 (짧게)과, 둘 다 볼 때 뒤에 붙는 값
+    fn short_values(&self, acc: &str, m: &Meter, now: f64) -> (String, Option<String>) {
         if !m.exact {
-            return "–".into();
+            return ("–".into(), None);
         }
-        if self.time_mode() {
-            return m.resets_at.filter(|&r| r > now).map(|r| texts::fmt_hm_short(r - now)).unwrap_or_else(|| "–".into());
+        let time = || m.resets_at.filter(|&r| r > now).map(|r| texts::fmt_hm_short(r - now)).unwrap_or_else(|| "–".into());
+        let percent = || texts::fmt_usage(m.ratio, ui::meter_left(self.ctl.state(), &alert_key(acc, &m.label)));
+        match (self.ctl.both_mode(), self.ctl.time_first()) {
+            (true, true) => (time(), Some(percent())),
+            (true, false) => (percent(), Some(time())),
+            _ if self.time_mode() => (time(), None),
+            _ => (percent(), None),
         }
-        let left = ui::meter_left(self.ctl.state(), &alert_key(acc, &m.label));
-        texts::fmt_usage(m.ratio, left)
     }
 
     /// 메뉴 막대 칸: [로고] 5h ▬▬ 53%  7d ▬▬ 64%  │  [로고] 7d ▬▬ 92% (사용량을 받기 전엔 빈 목록)
@@ -340,15 +343,21 @@ impl App {
         let mut parts = Vec::new();
         for acc in accounts::load(state).iter().filter(|a| a.show) {
             let Some(v) = view(snap, acc) else { continue };
+            // Codex 대표 색은 흑백 로고라 메뉴 막대 밝기에 맞춘 색 (기본과 같음)
+            let ink = match ui::text_ink(state, &acc.id) {
+                ui::TextInk::Plain => None,
+                ui::TextInk::Brand => usagi_core::logos::brand_color(v.id),
+                ui::TextInk::Custom(r, g, b) => Some((r, g, b)),
+            };
             // 로그아웃: 예전 값 대신 "로그인 필요"
             if snap.logged_out(&acc.id) {
-                parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(texts::login_needed().into()) });
+                parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(texts::login_needed().into()), ink });
                 continue;
             }
             // 마지막 확인 실패: 예전 값 대신 "연결 오류" 등. 메뉴 막대 그래프를 모두 끈 계정은 그대로 빠짐
             if let Some(trouble) = v.trouble {
                 if v.meters.is_empty() || v.meters.iter().any(|m| ui::meter_in_widget(state, &alert_key(&acc.id, &m.label))) {
-                    parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(trouble.text().into()) });
+                    parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(trouble.text().into()), ink });
                 }
                 continue;
             }
@@ -360,15 +369,17 @@ impl App {
                     let left = ui::meter_left(state, &alert_key(&acc.id, &m.label));
                     // 남은 양 기준이면 줄어드는 막대 (색은 사용량 기준 그대로, Windows 위젯과 같음)
                     let fill = if !m.exact { 0.0 } else if left { (1.0 - m.ratio).max(0.0) } else { m.ratio };
+                    let (value, second) = self.short_values(&acc.id, m, now);
                     crate::title::Item {
                         label: crate::title::short_label(&m.label),
                         bar: bars.then_some(crate::title::Bar { fill, level: texts::level(m.ratio) }),
-                        value: self.short_value(&acc.id, m, now),
+                        value,
+                        second,
                     }
                 })
                 .collect();
             if !items.is_empty() {
-                parts.push(crate::title::Part { provider: v.id, items, note: None });
+                parts.push(crate::title::Part { provider: v.id, items, note: None, ink });
             }
         }
         parts
@@ -381,7 +392,7 @@ impl App {
         let parts = self.title_parts(time::now());
         let rows = self.rows();
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
-        let sig = parts.iter().map(|p| format!("{:?}{:?}{:?}", p.provider, p.items, p.note)).collect::<Vec<_>>().join("|")
+        let sig = parts.iter().map(|p| format!("{:?}{:?}{:?}{:?}", p.provider, p.items, p.note, p.ink)).collect::<Vec<_>>().join("|")
             + &format!("{rows:?}")
             + if dark { "D" } else { "L" };
         if sig != self.title_sig {
@@ -392,7 +403,7 @@ impl App {
             let text = parts
                 .iter()
                 .map(|p| {
-                    let items = p.items.iter().map(|i| format!("{}{} {}", i.label, if i.bar.is_some() { " ▬" } else { "" }, i.value));
+                    let items = p.items.iter().map(|i| format!("{}{} {}{}", i.label, if i.bar.is_some() { " ▬" } else { "" }, i.value, i.second.as_ref().map(|s| format!(" {s}")).unwrap_or_default()));
                     format!("[{}] {}{}", p.provider.name(), items.collect::<Vec<_>>().join("  "), p.note.as_deref().unwrap_or(""))
                 })
                 .collect::<Vec<_>>()
@@ -402,7 +413,13 @@ impl App {
         }
 
         // ---- 메뉴: 명령만 (사용량은 메뉴 막대와 설정 창에서 봄)
-        let mode = if self.time_mode() {
+        let mode = if self.ctl.both_mode() {
+            if self.ctl.time_first() {
+                usagi_core::tr!("퍼센트를 앞에 보기", "Show percent first")
+            } else {
+                usagi_core::tr!("남은 시간을 앞에 보기", "Show remaining time first")
+            }
+        } else if self.time_mode() {
             usagi_core::tr!("퍼센트로 보기", "Show percent")
         } else {
             usagi_core::tr!("남은 시간으로 보기", "Show remaining time")
@@ -437,7 +454,7 @@ impl App {
         }
     }
 
-    /// 우클릭: 퍼센트 ↔ 남은 시간 (메뉴의 "보기 바꾸기"와 같음)
+    /// 우클릭: 퍼센트 ↔ 남은 시간, 둘 다 보는 중이면 순서 바꾸기 (메뉴의 "보기 바꾸기"와 같음)
     fn on_right_click(&mut self) {
         if let Some(t) = &self.tray {
             crate::title::unhighlight(t);
@@ -485,7 +502,7 @@ impl App {
         let rows = self.rows();
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         let mut h = DefaultHasher::new();
-        (parts.iter().map(|p| format!("{:?}{:?}{:?}", p.provider, p.items, p.note)).collect::<Vec<_>>(), rows, dark, usagi_core::i18n::lang().code()).hash(&mut h);
+        (parts.iter().map(|p| format!("{:?}{:?}{:?}{:?}", p.provider, p.items, p.note, p.ink)).collect::<Vec<_>>(), rows, dark, usagi_core::i18n::lang().code()).hash(&mut h);
         let key = h.finish() | 1;
         if self.preview_sent.get() == key {
             return Some(serde_json::json!({ "keep": true }));
@@ -542,7 +559,7 @@ pub fn notify(title: &str, msg: &str) {
     }
 }
 
-/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, loggedout, antigravity, one)
+/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, one)
 #[cfg(debug_assertions)]
 pub fn write_menubar_preview(args: &[String]) {
     use crate::title::{Bar, Item, Part};
@@ -550,22 +567,27 @@ pub fn write_menubar_preview(args: &[String]) {
     let has = |f: &str| args.iter().any(|a| a == f);
     let path = args.first().cloned().unwrap_or_else(|| "menubar.png".into());
     let (bars, time_mode) = (!has("nobars"), has("time"));
-    let item = |label: &str, ratio: f64, left: f64| Item {
-        label: label.into(),
-        bar: bars.then_some(Bar { fill: ratio, level: texts::level(ratio) }),
-        value: if time_mode { texts::fmt_hm_short(left) } else { texts::fmt_usage(ratio, false) },
+    let item = |label: &str, ratio: f64, left: f64| {
+        let (percent, time) = (texts::fmt_usage(ratio, false), texts::fmt_hm_short(left));
+        let (value, second) = if time_mode || has("timefirst") { (time, percent) } else { (percent, time) };
+        Item { label: label.into(), bar: bars.then_some(Bar { fill: ratio, level: texts::level(ratio) }), value, second: has("both").then_some(second) }
     };
     let first = if has("spent") { 1.0 } else { 0.62 };
     let claude = if has("loggedout") {
-        Part { provider: ProviderId::Claude, items: vec![], note: Some(texts::login_needed().into()) }
+        Part { provider: ProviderId::Claude, items: vec![], note: Some(texts::login_needed().into()), ink: None }
     } else {
-        Part { provider: ProviderId::Claude, items: vec![item("5h", first, 2.0 * 3600.0 + 14.0 * 60.0), item("7d", 0.38, 4.0 * 86400.0 + 17.0 * 3600.0)], note: None }
+        Part { provider: ProviderId::Claude, items: vec![item("5h", first, 2.0 * 3600.0 + 14.0 * 60.0), item("7d", 0.38, 4.0 * 86400.0 + 17.0 * 3600.0)], note: None, ink: None }
     };
-    let mut parts = vec![claude, Part { provider: ProviderId::Codex, items: vec![item("5h", 0.47, 3.0 * 3600.0), item("7d", 0.12, 5.0 * 86400.0)], note: None }];
+    let mut parts = vec![claude, Part { provider: ProviderId::Codex, items: vec![item("5h", 0.47, 3.0 * 3600.0), item("7d", 0.12, 5.0 * 86400.0)], note: None, ink: None }];
     if has("antigravity") {
         // Antigravity 계정 하나는 값, 하나는 마지막 확인 실패
-        parts.push(Part { provider: ProviderId::Antigravity, items: vec![item("5h", 0.21, 3.0 * 3600.0), item("7d", 0.09, 6.0 * 86400.0)], note: None });
-        parts.push(Part { provider: ProviderId::Antigravity, items: vec![], note: Some(usagi_core::engine::Trouble::Connection.text().into()) });
+        parts.push(Part { provider: ProviderId::Antigravity, items: vec![item("5h", 0.21, 3.0 * 3600.0), item("7d", 0.09, 6.0 * 86400.0)], note: None, ink: None });
+        parts.push(Part { provider: ProviderId::Antigravity, items: vec![], note: Some(usagi_core::engine::Trouble::Connection.text().into()), ink: None });
+    }
+    if has("brand") {
+        for p in &mut parts {
+            p.ink = usagi_core::logos::brand_color(p.provider);
+        }
     }
     let rows = if has("one") { crate::title::Rows::One } else { crate::title::Rows::Two };
     let Some(p) = crate::title::preview(&parts, rows, !has("light")) else {

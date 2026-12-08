@@ -172,6 +172,11 @@ fn balance(b: &Value) -> String {
     }
 }
 
+/// 직접 입력한 글자 색 (아니면 투명)
+fn ink_color(value: &str) -> slint::Color {
+    usagi_core::ui::ink_rgb(value).map_or_else(Default::default, |(r, g, b)| slint::Color::from_rgb_u8(r, g, b))
+}
+
 fn account(v: &Value, previous: Option<Account>) -> Account {
     let login = &v["login"];
     let probe = &v["probe"];
@@ -306,6 +311,8 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
         trouble_detail: text(probe, "error").into(),
         collapsed: flag(v, "collapsed"),
         show_widget: flag(v, "show"),
+        ink: text(v, "ink").into(),
+        ink_color: ink_color(text(v, "ink")),
         meters: rows(old_meters, meters),
         route_head: text(route, "head").into(),
         routes: rows(old_routes, route_lines),
@@ -427,6 +434,7 @@ pub fn apply(view: &SettingsView, state: &Value) {
         monitor_index,
         side: text(prefs, "side").into(),
         mode: text(prefs, "mode").into(),
+        value_order: if text(prefs, "valueOrder") == "time" { "time" } else { "percent" }.into(),
         theme: match text(prefs, "theme") {
             "light" | "dark" => text(prefs, "theme"),
             _ => "system",
@@ -438,6 +446,8 @@ pub fn apply(view: &SettingsView, state: &Value) {
         bar_default: prefs["barDefault"].as_f64().unwrap_or(77.0).round() as i32,
         bars: prefs["bars"].as_bool().unwrap_or(true),
         menubar_rows: if text(prefs, "menubarRows") == "one" { "one" } else { "two" }.into(),
+        menubar_ink: text(prefs, "menubarInk").into(),
+        ink_color: ink_color(text(prefs, "menubarInk")),
         locale: match text(prefs, "locale") {
             "ko" | "en" => text(prefs, "locale"),
             _ => "system",

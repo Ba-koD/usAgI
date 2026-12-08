@@ -18,6 +18,7 @@ fn wire_actions(view: &SettingsView) {
     view.on_preview_visibility(|visible| send(json!({"cmd":"widgetPreview","visible":visible})));
     let actions = view.global::<Actions>();
     actions.on_has_threshold(|values, threshold| values.iter().any(|v| v == threshold));
+    actions.on_hex(|text| usagi_core::ui::ink_value(&text).filter(|v| v.starts_with('#')).unwrap_or_default().into());
     actions.on_command(|cmd| send(json!({"cmd":cmd.as_str()})));
     actions.on_reset_page(|scope| send(json!({"cmd":"resetPrefs","scope":scope.as_str()})));
     actions.on_widget_bar_preview(|px, active| send(json!({"cmd":"widgetBarLength","value":active.then_some(px)})));
@@ -31,7 +32,7 @@ fn wire_actions(view: &SettingsView) {
                 .upgrade()
                 .and_then(|v| v.get_monitor_ids().row_data(value.parse().ok()?))
                 .map(|id| json!(id.as_str())),
-            "side" | "mode" | "basis" | "theme" | "logo" | "locale" | "menubarRows" => Some(json!(value.as_str())),
+            "side" | "mode" | "valueOrder" | "basis" | "theme" | "logo" | "locale" | "menubarRows" | "menubarInk" => Some(json!(value.as_str())),
             // 막대 길이(px). "default"면 기본으로
             "barPx" => Some(value.parse::<f64>().ok().filter(|v| v.is_finite()).map_or(Value::Null, |v| json!(v))),
             _ => value.parse::<bool>().ok().map(Value::Bool),
@@ -47,6 +48,7 @@ fn wire_actions(view: &SettingsView) {
             "addNew" => json!({"cmd":cmd,"provider":id,"preferExisting":value=="preferExisting"}),
             "openUsage" | "openGuide" => json!({"cmd":cmd,"provider":id}),
             "loginCode" => json!({"cmd":cmd,"code":value}),
+            "accountInk" => json!({"cmd":cmd,"id":id,"value":value}),
             "label" => json!({"cmd":"account","id":id,"field":cmd,"value":value}),
             "show" => json!({"cmd":"account","id":id,"field":cmd,"value":value=="true"}),
             "collapse" => json!({"cmd":cmd,"id":id,"value":value=="true"}),
