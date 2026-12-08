@@ -665,9 +665,12 @@ fn cli_result(out: &str, err: &str) -> Result<Vec<AgyGroup>, CliError> {
     }
 }
 
+/// 로그인하라는 답인지. 인터넷이 끊기면 agy가 로그인돼 있어도 "timed out waiting for authentication"이라고 하므로
+/// 연결 실패의 글은 로그아웃으로 보지 않음
 fn asks_sign_in(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
-    ["sign in", "log in", "login", "not logged in", "authenticat"].iter().any(|w| text.contains(w))
+    let offline = ["timed out", "timeout", "deadline exceeded", "dial tcp", "no such host", "connection refused", "connection reset", "unreachable", "no route to host"];
+    !offline.iter().any(|w| text.contains(w)) && ["sign in", "log in", "login", "not logged in", "authenticat"].iter().any(|w| text.contains(w))
 }
 
 /// 버전에 맞는 사용량 명령: 전용 `usage` 명령이 있으면 그것 (출력 모양은 `-p /usage`와 같음)
@@ -952,6 +955,9 @@ mod tests {
         let signed_out = "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n";
         assert_eq!(cli_result("", signed_out), Err(CliError::LoggedOut));
         assert_eq!(cli_result("", "Error: network is unreachable\n"), Err(CliError::Failed));
+        // 로그인돼 있어도 인터넷이 끊기면 나오는 글 (agy 1.5.23)
+        assert_eq!(cli_result("", "Error: timed out waiting for authentication\n"), Err(CliError::Failed));
+        assert_eq!(cli_result("", "Error: authentication required. Run 'agy' to log in, then retry.\n"), Err(CliError::LoggedOut));
         assert_eq!(cli_result(&report.to_string(), signed_out).map(|g| g.len()), Ok(1));
     }
 
