@@ -5,8 +5,9 @@ use crate::accounts::{self, Account};
 use crate::config::State;
 use crate::engine::{alert_key, alert_set, lead_in_range, pct_in_range, reset_lead_max, AlertSet, Snapshot};
 use crate::login::LoginSession;
+use crate::pace::Paces;
 use crate::widget_graphs::{account_shown, graph_shown, Target};
-use crate::{codex, texts};
+use crate::{codex, texts, widget_look};
 use serde_json::{json, Value};
 
 /// 그래프별 기준: 남은 양으로 볼지 (따로 정하지 않았으면 전체 기준)
@@ -70,23 +71,22 @@ pub fn hard_to_see((r, g, b): (u8, u8, u8), light: bool) -> bool {
     text.max(back) / text.min(back) < 2.5
 }
 
-/// 이 위젯에서 계정에 따로 정한 글자 색 (없으면 위젯 설정을 따름)
-fn own_ink<'a>(state: &'a State, target: Target, account_id: &str) -> Option<&'a str> {
-    state.0.get("prefs")?.get(target.keys().account_inks)?.get(account_id)?.as_str()
-}
-
-/// 이 위젯에서 계정의 글자 색: 계정 설정 → 위젯 설정 → 기본
-pub fn text_ink(state: &State, target: Target, account_id: &str) -> TextInk {
-    let value = own_ink(state, target, account_id).map_or_else(|| state.pref_str(target.keys().ink, "plain"), str::to_owned);
-    match ink_rgb(&value) {
+/// 저장된 글자 색 값 → 색. 모르는 값은 기본
+pub(crate) fn text_ink(value: &str) -> TextInk {
+    match ink_rgb(value) {
         Some((r, g, b)) => TextInk::Custom(r, g, b),
         None if value == "brand" => TextInk::Brand,
         None => TextInk::Plain,
     }
 }
 
+/// 위젯마다 이 계정이나 그래프에 따로 정한 모양
+fn looks(state: &State, id: &str) -> Value {
+    json!({ "bar": widget_look::json(state, Target::Bar, id), "screen": widget_look::json(state, Target::Screen, id) })
+}
+
 /// 설정 화면의 계정 카드 정보
-pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: bool, now: f64) -> Vec<Value> {
+pub(crate) fn accounts_json(state: &State, snap: Option<&Snapshot>, paces: &Paces, login_checking: bool, now: f64) -> Vec<Value> {
     let list = accounts::load(state);
     // 계정 이메일 (Claude는 로그인 상태, Codex는 app-server)
     let email_of = |a: &Account| -> Option<String> {
@@ -154,6 +154,8 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
                             };
                             let key = alert_key(&a.id, &m.label);
                             let alert = alert_set(state, &key);
+                            // 지금 속도로 언제 다 쓰는지. 값을 못 받는 동안은 예전 값이라 빼 둠
+                            let pace = view.filter(|v| v.trouble.is_none()).and_then(|_| paces.line(&key, m, now));
                             json!({
                                 "alertKey": key,
                                 "alertOn": alert.on,
@@ -167,6 +169,9 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
                                 // 작업 표시줄 위젯(메뉴 막대)과 화면 위젯에 표시하는지
                                 "bar": a.show && graph_shown(state, Target::Bar, &key),
                                 "screen": a.show && graph_shown(state, Target::Screen, &key),
+                                "looks": looks(state, &key),
+                                "pace": pace.as_ref().map(|p| &p.0),
+                                "runsOut": pace.as_ref().is_some_and(|p| p.1),
                                 "hasOwnBasis": state.0.get("prefs").and_then(|p| p.get("basis_meters")).and_then(|m| m.get(&key)).is_some(),
                                 "label": texts::meter_label(&m.label),
                                 "ratio": m.ratio,
@@ -189,9 +194,7 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
             json!({
                 "id": a.id, "provider": a.provider, "dir": a.dir, "label": a.label,
                 "bar": bar, "screen": screen,
-                // 위젯별 글자 색 ("default"면 위젯 설정을 따름)
-                "ink": own_ink(state, Target::Bar, &a.id).unwrap_or("default"),
-                "screenInk": own_ink(state, Target::Screen, &a.id).unwrap_or("default"),
+                "looks": looks(state, &a.id),
                 "email": email, "plan": view.and_then(|v| v.plan.as_deref())
                     .map(|p| if a.is_antigravity() { p.trim().to_owned() } else { codex::plan_label(p) })
                     .filter(|p| !p.is_empty()), "dup": dup,
@@ -232,7 +235,6 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
                 "note": view.and_then(|v| v.note.clone()),
                 // 마지막 확인이 실패해 값이 정확하지 않은 이유 (연결 오류·조회 제한·다시 연결 필요)
                 "trouble": view.and_then(|v| v.trouble).map(|t| t.text()),
-                "forecast": view.and_then(|v| v.forecast.clone()),
                 "login": login,
                 "route": route_json(&probe.route, view, logged_out, now),
                 "probe": {
@@ -454,26 +456,7 @@ pub fn apply_meter_ipc(state: &mut State, cmd: &str, msg: &Value) -> bool {
                 }
             }
         }
-        // 위젯 하나의 계정별 글자 색. "default" = 위젯 설정을 따라감, 잘못된 값은 무시
-        "accountInk" => {
-            let value = msg.get("value").and_then(|v| v.as_str()).unwrap_or("");
-            let ink = ink_value(value);
-            let target = msg["target"].as_str().and_then(Target::of).unwrap_or(Target::Bar);
-            if id.is_empty() || (ink.is_none() && value != "default") {
-                return true;
-            }
-            let prefs = state.0.entry("prefs").or_insert_with(|| json!({}));
-            if let Some(m) = prefs.as_object_mut().map(|p| p.entry(target.keys().account_inks).or_insert_with(|| json!({}))).and_then(|m| m.as_object_mut()) {
-                match ink {
-                    Some(v) => {
-                        m.insert(id, json!(v));
-                    }
-                    None => {
-                        m.remove(&id);
-                    }
-                }
-            }
-        }
+        "accountLook" => widget_look::apply(state, msg),
         "collapse" => {
             let on = msg.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
             let mut list: Vec<String> = state

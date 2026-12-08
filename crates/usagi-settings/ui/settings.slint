@@ -1,15 +1,15 @@
 import { FocusOut, Theme, CenterItem, NavItem, UiButton, Segments, Toggle } from "style.slint";
 import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import { RuleEditor } from "rule-editor.slint";
-import { Account, AccountCard, AccountPicks, ColorInput, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Motion, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
-export { Account, Look, MonitorPick, Shot, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Motion } from "components.slint";
+import { Account, AccountCard, LookTabs, PlaceCard, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Motion, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
+export { Account, Look, MonitorPick, Shot, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Motion, Widgets } from "components.slint";
 
 export struct Preferences {
     // 다른 창 위에 떠 있는 화면 위젯
     screen-widget: bool, screen-size: int, screen-opacity: int,
-    // 작업 표시줄 위젯·메뉴 막대와 화면 위젯의 모양
-    bar-look: Look, screen-look: Look,
-    widget: bool, side: string, theme: string, locale: string, logo: string, bar-px: int, bar-min: int, bar-max: int, bar-default: int, menubar-rows: int, menubar-rows-max: int, most-graphs: int, basis: string, refresh: int,
+    // 작업 표시줄 위젯·메뉴 막대와 화면 위젯의 모양, 계정을 하나씩 보는지
+    bar-look: Look, screen-look: Look, bar-one: bool, screen-one: bool,
+    widget: bool, side: string, theme: string, locale: string, logo: string, most-graphs: int, basis: string, refresh: int,
     // 사용량 알림: 그래프별 알림 전체 켜기·끄기 / 만료 알림: 로그인·리필권·쿠폰·구독 기간 전체 켜기·끄기 (종류·시점은 계정별)
     notify: bool, usage: bool, expiry: bool,
     urgent: bool, urgent-supported: bool, urgent-status: string,
@@ -28,63 +28,6 @@ component Backdrop inherits Rectangle {
     animate appear { duration: 180ms; easing: ease-out; }
     init => { root.appear = 1; }
     @children
-}
-
-// 위젯 하나의 배치(위젯마다 다른 줄은 children)와 모양. 작업 표시줄 위젯·메뉴 막대와 화면 위젯이 같은 설정을 따로 가짐
-component WidgetLook inherits VerticalLayout {
-    in property <Look> look;
-    in property <bool> screen;
-    in property <bool> windows;
-    in property <bool> enabled: true;
-    // 직접 입력을 고르면 처음 쓸 색
-    in property <string> first-color;
-    // 위젯 바탕이 밝은지, 그걸 아는지 (미리 보기가 있을 때)
-    in property <bool> light; in property <bool> light-known;
-    private property <bool> one: root.look.view == "one";
-    // 우클릭으로 표시 값 전환. macOS 메뉴 막대를 하나씩 볼 때만 우클릭이 다음 계정
-    private property <bool> right-click: root.screen || root.windows || !root.one;
-    private property <float> both-k: root.look.mode == "both" ? 1 : 0;
-    private property <int> ink-mode: root.look.ink == "brand" ? 1 : root.look.ink == "plain" || root.look.ink == "" ? 0 : 2;
-    private property <float> ink-k: root.ink-mode == 2 ? 1 : 0;
-    animate both-k, ink-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-    function set-ink(value: string) { Actions.pref(root.screen ? "screenWidgetInk" : "menubarInk", value); }
-    Group { title: @tr("배치와 모양"); dim: !root.enabled;
-        @children
-        Rule {}
-        SettingRow { title: @tr("계정 보기");
-            subtitle: !root.one ? @tr("모든 계정을 함께 표시") : root.screen || root.windows ? @tr("클릭하면 다음 계정, 더블클릭하면 설정") : @tr("클릭하면 메뉴, 우클릭하면 다음 계정");
-            Segments { enabled: root.enabled; options: [@tr("모두"), @tr("하나씩")]; index: root.one ? 1 : 0;
-                selected(i) => { Actions.pref(root.screen ? "screenWidgetView" : "widgetView", i == 1 ? "one" : "all"); } } }
-        Rule {}
-        // 둘 다 볼 때만 순서를 고름 (앞의 값이 크고 진함)
-        VerticalLayout {
-            SettingRow { title: @tr("표시 값");
-                subtitle: root.look.mode == "both" ? @tr("퍼센트와 시간을 나란히 표시") : !root.right-click ? @tr("메뉴에서도 전환 가능")
-                    : root.screen ? @tr("화면 위젯을 우클릭해도 전환 가능") : root.windows ? @tr("작업 표시줄 위젯을 우클릭해도 전환 가능") : @tr("메뉴 막대 항목을 우클릭해도 전환 가능");
-                Segments { enabled: root.enabled; options: [@tr("퍼센트"), @tr("남은 시간"), @tr("둘 다")]; index: root.look.mode == "both" ? 2 : root.look.mode == "time" ? 1 : 0;
-                    selected(i) => { Actions.pref(root.screen ? "screenWidgetMode" : "mode", i == 0 ? "percent" : i == 1 ? "time" : "both"); } } }
-            Fold { k: root.both-k; gap: 8px;
-                SubRow { title: @tr("순서"); subtitle: root.right-click ? @tr("앞의 값을 크게 표시. 우클릭해도 전환 가능") : @tr("앞의 값을 크게 표시. 메뉴에서도 전환 가능");
-                    Segments { enabled: root.enabled; options: [@tr("퍼센트 먼저"), @tr("시간 먼저")]; index: root.look.order == "time" ? 1 : 0;
-                        selected(i) => { Actions.pref(root.screen ? "screenWidgetOrder" : "valueOrder", i == 0 ? "percent" : "time"); } } }
-            }
-        }
-        Rule {}
-        VerticalLayout {
-            SettingRow { title: @tr("글자 색");
-                subtitle: root.ink-mode == 0 ? @tr("위젯 바탕 밝기에 맞춘 흰색·검은색") : root.ink-mode == 1 ? @tr("AI 플랫폼 대표 색. Codex는 흰색·검은색") : @tr("밝기가 바뀌어도 고른 색 유지");
-                Segments { enabled: root.enabled; options: [@tr("기본"), @tr("자동"), @tr("직접 입력")]; index: root.ink-mode;
-                    selected(i) => { if i != root.ink-mode { root.set-ink(i == 0 ? "plain" : i == 1 ? "brand" : root.first-color); } } } }
-            Fold { k: root.ink-k; gap: 8px;
-                SubRow { title: @tr("색"); warn: true;
-                    subtitle: root.ink-mode == 2 && root.light-known && Actions.hard-to-see(root.look.ink-color, root.light) ? @tr("위젯 바탕과 색이 비슷해 잘 안 보임") : "";
-                    ColorInput { enabled: root.enabled; value: root.ink-mode == 2 ? root.look.ink : ""; color: root.look.ink-color;
-                        edited(v) => { root.set-ink(v); } } }
-            }
-        }
-        Rule {}
-        PrefToggle { title: @tr("막대 표시"); subtitle: @tr("끄면 라벨과 값만 표시"); key: root.screen ? "screenWidgetBars" : "bars"; checked: root.look.bars; enabled: root.enabled; }
-    }
 }
 
 export component SettingsView inherits Window {
@@ -114,12 +57,6 @@ export component SettingsView inherits Window {
     // 변경 내용: 이 버전(빌드에 들어 있는 CHANGELOG)과 받을 새 버전(릴리스 노트)
     in property <[NoteLine]> version-notes;
     in property <[NoteLine]> update-notes;
-    // 위젯 미리 보기 (본체가 그려 보낸 그림): 작업 표시줄 위젯·메뉴 막대, 화면 위젯
-    in property <Shot> bar-shot;
-    in property <Shot> card-shot;
-    // 작업 표시줄 자리가 모자라 실제 위젯이 줄어든 정도 (Windows): 0 그대로, 1 막대 없음, 2 짧은 라벨, 3 숨김. some은 일부 모니터만
-    in property <int> widget-squeeze;
-    in property <bool> widget-squeeze-some;
     in property <string> error;
     in property <string> install-help;
     in property <bool> windows;
@@ -129,11 +66,15 @@ export component SettingsView inherits Window {
     in property <bool> can-install;
     in-out property <int> page;
     // 위젯 페이지에서 화면 위젯을 보는 중 (아니면 작업 표시줄 위젯·메뉴 막대)
-    in-out property <bool> card;
-    // 미리 보기가 필요한 위젯: "bar" | "screen" | "" 없음
-    callback preview-target(string);
-    private property <string> previewed: root.page != 1 ? "" : root.card ? "screen" : "bar";
-    changed previewed => { scroll.content-y = 0px; root.preview-target(root.previewed); }
+    in-out property <bool> card <=> Widgets.card;
+    // 미리 보기가 필요한 위젯("bar" | "screen" | "" 없음)과 테두리로 표시할 계정·그래프
+    callback preview-target(string, string);
+    private property <string> previewed: root.page != 1 ? "" : Widgets.target;
+    private property <string> preview-focus: root.page != 1 ? "" : Widgets.focus;
+    changed previewed => { scroll.content-y = 0px; root.preview-target(root.previewed, root.preview-focus); }
+    changed preview-focus => { root.preview-target(root.previewed, root.preview-focus); }
+    private property <int> jump: Widgets.jump;
+    changed jump => { root.page = 1; }
     changed page => { Reorder.reset(); scroll.content-y = 0px; }
     // 계정 순서 바꾸기: 끄는 중에 계정이 늘거나 줄면 처음부터 (계속 누르고 있으면 바뀐 목록 기준으로 다시 끌림)
     private property <int> account-count: root.accounts.length;
@@ -212,27 +153,12 @@ export component SettingsView inherits Window {
     }
     changed narrow => { root.sidebar-flipped = false; }
     // 조건부 줄이 생기고 없어질 때 (높이·투명도)
-    // 작업 표시줄 위젯을 끄면 딸린 설정 비활성화 (메뉴 막대는 끄는 설정이 없음)
-    private property <bool> widget-live: !root.windows || root.prefs.widget;
-    // 지금 보는 위젯의 켜짐, 모양, 미리 보기. 글자 색 직접 입력은 지금 바탕에서 잘 보이는 색부터
-    private property <bool> live: root.card ? root.prefs.screen-widget : root.widget-live;
-    private property <Shot> shot: root.card ? root.card-shot : root.bar-shot;
-    private property <string> first-ink: root.shot.light ? "#000000" : "#FFFFFF";
     // 화면 위젯 불투명도. 슬라이더를 끄는 동안 미리 보기에 바로 보임
     private property <int> saved-solid: root.prefs.screen-opacity;
     private property <int> solid: root.prefs.screen-opacity;
     changed saved-solid => { root.solid = root.saved-solid; }
-    // 크기 슬라이더를 끄는 동안 미리 보기 배율. 새 크기로 그린 그림이 오면 1로
-    private property <float> grow: 1;
-    private property <int> saved-size: root.prefs.screen-size;
-    changed saved-size => { root.grow = 1; }
-    // 작업 표시줄 자리가 모자라 실제 위젯이 미리 보기보다 줄어든 상태
-    private property <bool> squeezed: root.windows && root.widget-live && root.bar-shot.has && root.widget-squeeze > 0;
     private property <float> notify-k: root.prefs.notify ? 1 : 0;
     animate notify-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-    private property <string> squeeze-text: root.widget-squeeze == 1 ? @tr("작업 표시줄 자리가 모자라 실제 위젯은 막대 없이 표시 중. 막대 길이나 그래프 수를 줄이면 막대 표시")
-        : root.widget-squeeze == 2 ? @tr("작업 표시줄 자리가 모자라 실제 위젯은 짧은 라벨과 값만 표시 중. 그래프 수를 줄이면 전체 표시")
-        : @tr("작업 표시줄 자리가 모자라 위젯이 숨겨진 상태. 그래프 수를 줄이면 표시");
     // 갱신 주기(분): 미리 정한 값이면 그 칸, 아니면 직접 입력(5). 직접 입력을 누르면 값이 같아도 입력 칸을 엶
     private property <int> refresh-preset: root.prefs.refresh == 1 ? 0 : root.prefs.refresh == 3 ? 1 : root.prefs.refresh == 5 ? 2
         : root.prefs.refresh == 10 ? 3 : root.prefs.refresh == 15 ? 4 : 5;
@@ -288,19 +214,19 @@ export component SettingsView inherits Window {
                             text: root.small ? "" : @tr("초기화"); icon: @image-url("icons/reset.svg"); danger: true; label: @tr("{} 설정 초기화", root.heading);
                             clicked => {
                                 Actions.ask("resetPage", root.page == 1 ? root.previewed : root.page == 2 ? "alerts" : "general", @tr("{} 설정 초기화", root.heading),
-                                    root.page == 1 ? @tr("배치와 모양, 계정별 그래프와 글자 색을 기본값으로 되돌림. 켜기·끄기와 다른 위젯 설정은 유지") : root.page == 2 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지")));
+                                    root.page == 1 ? @tr("배치와 모양, 계정·그래프별 설정을 기본값으로 되돌림. 켜기·끄기와 다른 위젯 설정은 유지") : root.page == 2 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지")));
                             }
                         } }
                     }
                     // 위젯 고르기와 미리 보기는 아래 설정을 내려도 계속 보임
                     if root.page == 1: VerticalLayout { spacing: Theme.gap-s; padding-top: 2px; padding-bottom: 4px;
                         HorizontalLayout { spacing: Theme.gap-s;
-                            WidgetTab { title: root.bar-name; key: root.windows ? "widget" : ""; checked: root.widget-live; selected: !root.card; picked => { root.card = false; }
-                                warn: root.squeezed && root.widget-squeeze == 3 ? @tr("자리가 모자라 숨겨짐") : ""; }
+                            WidgetTab { title: root.bar-name; key: root.windows ? "widget" : ""; checked: Widgets.bar; selected: !root.card; picked => { root.card = false; }
+                                warn: Widgets.squeezed && Widgets.squeeze == 3 ? @tr("자리가 모자라 숨겨짐") : ""; }
                             WidgetTab { title: @tr("화면 위젯"); key: "screenWidget"; checked: root.prefs.screen-widget; selected: root.card; picked => { root.card = true; } }
                         }
-                        if !root.card: WidgetPreview { shot: root.bar-shot; windows: root.windows; dim: !root.live; opacity: self.dim ? 0.5 : 1; }
-                        if root.card: CardPreview { shot: root.card-shot; solid: root.solid; dim: !root.live; grow: root.grow; height: clamp(root.window-height * 19%, 100px, 180px); }
+                        if !root.card: WidgetPreview { shot: Widgets.bar-shot; windows: root.windows; dim: !Widgets.live; opacity: self.dim ? 0.5 : 1; }
+                        if root.card: CardPreview { shot: Widgets.card-shot; solid: root.solid; dim: !Widgets.live; height: clamp(root.window-height * 19%, 100px, 180px); }
                     }
                     if root.error != "": Banner { text: root.error; }
                     if root.install-help != "": HorizontalLayout {
@@ -365,7 +291,7 @@ export component SettingsView inherits Window {
                         if root.page == 2: Group {
                             // 알림 받기 + 하위 항목(방해 금지 중에도 알림). 알림을 끄면 하위 항목을 접음
                             VerticalLayout {
-                                PrefToggle { title: @tr("알림 받기"); subtitle: @tr("끄면 usAgI 알림이 모두 꺼짐"); key: "notify"; checked: root.prefs.notify; }
+                                PrefToggle { icon: @image-url("icons/alerts.svg"); title: @tr("알림 받기"); subtitle: @tr("끄면 usAgI 알림이 모두 꺼짐"); key: "notify"; checked: root.prefs.notify; }
                                 if root.windows && root.prefs.urgent-supported: Fold { k: root.notify-k; gap: 8px;
                                     SubToggle { title: @tr("방해 금지 중에도 알림"); subtitle: @tr("Windows 중요 알림으로 보내 방해 금지 중에도 표시");
                                         key: "urgent"; checked: root.prefs.urgent; }
@@ -376,16 +302,16 @@ export component SettingsView inherits Window {
                                 }
                             }
                             Rule {}
-                            PrefToggle { title: @tr("사용량 알림"); subtitle: @tr("그래프마다 추가한 사용량·한도 도달·리셋 전 알림. 기준은 아래 카드에서 추가");
+                            PrefToggle { icon: @image-url("icons/gauge.svg"); title: @tr("사용량 알림"); subtitle: @tr("그래프마다 추가한 사용량·한도 도달·리셋 전 알림. 기준은 아래 카드에서 추가");
                                 key: "usageNotify"; checked: root.prefs.usage; enabled: root.prefs.notify; dim: !root.prefs.notify; }
                             Rule {}
-                            PrefToggle { title: @tr("만료 알림"); subtitle: @tr("로그인·리필권·쿠폰·구독 기간이 끝나기 전에 알림. 종류·시점은 카드의 [만료 알림]에서 설정");
+                            PrefToggle { icon: @image-url("icons/clock.svg"); title: @tr("만료 알림"); subtitle: @tr("로그인·리필권·쿠폰·구독 기간이 끝나기 전에 알림. 종류·시점은 카드의 [만료 알림]에서 설정");
                                 key: "expiryNotify"; checked: root.prefs.expiry; enabled: root.prefs.notify; dim: !root.prefs.notify; }
                             if root.windows: Rule {}
-                            if root.windows: SettingRow { title: @tr("Windows 알림 설정"); subtitle: root.prefs.urgent-status;
+                            if root.windows: SettingRow { icon: @image-url("icons/external.svg"); title: @tr("Windows 알림 설정"); subtitle: root.prefs.urgent-status;
                                 UiButton { text: @tr("Windows 설정 열기"); clicked => { Actions.command("openNotifySettings"); } } }
                             if !root.windows: Rule {}
-                            if !root.windows: SettingRow { title: @tr("macOS 알림 설정"); subtitle: @tr("알림 허용, 배너 모양, 소리 설정");
+                            if !root.windows: SettingRow { icon: @image-url("icons/external.svg"); title: @tr("macOS 알림 설정"); subtitle: @tr("알림 허용, 배너 모양, 소리 설정");
                                 UiButton { text: @tr("알림 설정 열기"); clicked => { Actions.command("openNotifySettings"); } } }
                         }
                         if root.page == 0 || root.page == 2: VerticalLayout {
@@ -411,93 +337,66 @@ export component SettingsView inherits Window {
                                 }
                             }
                         }
-                        if root.page == 1 && !root.card: WidgetLook { look: root.prefs.bar-look; windows: root.windows; enabled: root.live;
-                            first-color: root.first-ink; light: root.shot.light; light-known: root.shot.has;
-                            if root.windows: SettingRow { title: @tr("모니터"); subtitle: @tr("여러 개 선택 가능. 선택한 모니터가 없으면 주 모니터에 표시");
-                                Dropdown {
-                                    width: root.small ? 170px : 220px; label: @tr("위젯을 표시할 모니터"); enabled: root.live;
-                                    popup-width: min(420px, root.pane-width - 2 * root.gutter - 2 * Theme.pad);
-                                    model: [@tr("주 모니터"), @tr("모든 모니터")]; current: root.monitor-current;
-                                    picks: root.monitor-picks; summary: root.monitor-summary;
-                                    selected(i) => { Actions.pref("monitor", i == 0 ? "primary" : "all"); }
-                                    picked(i) => { Actions.pick-monitor(i); }
-                                }
-                            }
-                            if root.windows: Rule {}
-                            if root.windows: SettingRow { title: @tr("작업 표시줄 내 위치"); subtitle: @tr("왼쪽은 작업 표시줄 왼쪽 끝, 오른쪽은 알림 영역(^) 바로 왼쪽");
-                                Segments { enabled: root.live; options: [@tr("왼쪽"), @tr("오른쪽")]; index: root.prefs.side == "left" ? 0 : 1;
-                                    selected(i) => { Actions.pref("side", i == 0 ? "left" : "right"); } } }
-                            if root.windows: Rule {}
-                            if root.windows: VerticalLayout { spacing: Theme.gap-s;
-                                SettingRow { title: @tr("막대 길이"); subtitle: @tr("남은 시간이 보일 때 적용 · 기본 {}px", root.prefs.bar-default); dim: root.live && !root.prefs.bar-look.bars;
-                                    SliderInput {
-                                        label: @tr("막대 길이"); unit: "px"; value: root.prefs.bar-px; minimum: root.prefs.bar-min; maximum: root.prefs.bar-max; small: root.small;
-                                        enabled: root.live && root.prefs.bar-look.bars;
-                                        preview(v, active) => { Actions.widget-bar-preview(v, active); }
-                                        commit(v) => { Actions.pref("barPx", "" + v); }
-                                    }
-                                }
-                                // 미리 보기와 실제 위젯이 다른 이유 (막대 길이를 끄는 동안 슬라이더가 밀리지 않게 그 아래)
-                                if root.squeezed: Hint {
-                                    color: Theme.warn;
-                                    text: root.widget-squeeze-some ? @tr("일부 모니터: {}", root.squeeze-text) : root.squeeze-text;
-                                }
-                            }
-                            if root.windows: Rule {}
-                            SettingRow { title: @tr("줄 수");
-                                subtitle: root.prefs.most-graphs > 0 && root.prefs.menubar-rows > root.prefs.most-graphs ? @tr("한 계정에 표시하는 그래프가 최대 {}개라 그만큼만 쌓음", root.prefs.most-graphs)
-                                    : @tr("계정마다 그래프를 위아래로 쌓음. 3줄부터 글자가 작아짐");
-                                HorizontalLayout { spacing: 8px;
-                                    Stepper { label: @tr("줄 수"); minimum: 1; maximum: root.prefs.menubar-rows-max; value: root.prefs.menubar-rows; field-width: 40px; enabled: root.live;
-                                        committed(v) => { if v != root.prefs.menubar-rows { Actions.pref("menubarRows", "" + v); } } }
-                                    CenterItem { Text { text: @tr("줄"); color: Theme.sub; font-size: Theme.size-small; } }
-                                }
-                            }
+                        // 배치는 위젯 전체에 하나. 계정·그래프마다 다르게 할 수 있는 것은 모양에
+                        if root.page == 1 && !root.card && root.windows: PlaceCard {
+                            dim: !Widgets.live;
+                            cells: 3; stacked: root.small;
+                            note: root.prefs.bar-one ? @tr("클릭하면 다음 계정, 더블클릭하면 설정") : "";
+                            titles: [@tr("모니터"), @tr("작업 표시줄 내 위치"), @tr("계정 보기")];
+                            icons: [@image-url("icons/monitor.svg"), @image-url("icons/side.svg"), @image-url("icons/people.svg")];
+                            Dropdown { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; label: @tr("위젯을 표시할 모니터"); enabled: Widgets.live;
+                                popup-start: true; popup-width: min(420px, root.pane-width - 2 * root.gutter - 2 * Theme.gap-l);
+                                note: @tr("선택한 모니터가 없으면 주 모니터에 표시");
+                                model: [@tr("주 모니터"), @tr("모든 모니터")]; current: root.monitor-current;
+                                picks: root.monitor-picks; summary: root.monitor-summary;
+                                selected(i) => { Actions.pref("monitor", i == 0 ? "primary" : "all"); }
+                                picked(i) => { Actions.pick-monitor(i); } }
+                            Segments { x: parent.at[1].x; y: parent.at[1].y; width: parent.at[1].w; enabled: Widgets.live; options: [@tr("왼쪽"), @tr("오른쪽")]; index: root.prefs.side == "left" ? 0 : 1;
+                                selected(i) => { Actions.pref("side", i == 0 ? "left" : "right"); } }
+                            Segments { x: parent.at[2].x; y: parent.at[2].y; width: parent.at[2].w; enabled: Widgets.live; options: [@tr("모두"), @tr("하나씩")]; index: root.prefs.bar-one ? 1 : 0;
+                                selected(i) => { Actions.pref("widgetView", i == 1 ? "one" : "all"); } }
                         }
-                        if root.page == 1 && root.card: WidgetLook { look: root.prefs.screen-look; screen: true; windows: root.windows; enabled: root.live;
-                            first-color: root.first-ink; light: root.shot.light; light-known: root.shot.has;
-                            SettingRow { title: @tr("위치"); subtitle: @tr("끌어서 이동. 톱니바퀴를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시");
-                                UiButton { text: @tr("처음 위치로"); enabled: root.live; clicked => { Actions.pref("screenWidgetAt", ""); } }
-                            }
-                            Rule {}
-                            SettingRow { title: @tr("크기"); subtitle: @tr("기본 100%");
-                                SliderInput {
-                                    label: @tr("크기"); unit: "%"; value: root.prefs.screen-size; minimum: 50; maximum: 200; small: root.small; enabled: root.live;
-                                    preview(v, active) => { root.grow = active ? v / root.prefs.screen-size : 1; }
-                                    commit(v) => { root.grow = v / root.prefs.screen-size; Actions.pref("screenWidgetSize", "" + v); }
-                                }
-                            }
-                            Rule {}
-                            SettingRow { title: @tr("불투명도"); subtitle: @tr("낮을수록 뒤의 창이 비쳐 보임");
-                                SliderInput {
-                                    label: @tr("불투명도"); unit: "%"; value: root.prefs.screen-opacity; minimum: 10; maximum: 100; small: root.small; enabled: root.live;
-                                    preview(v, active) => { root.solid = active ? v : root.prefs.screen-opacity; Actions.screen-opacity-preview(v, active); }
-                                    commit(v) => { root.solid = v; Actions.pref("screenWidgetOpacity", "" + v); }
-                                }
-                            }
+                        if root.page == 1 && !root.card && !root.windows: Group { title: @tr("배치");
+                            SettingRow { icon: @image-url("icons/people.svg"); title: @tr("계정 보기"); subtitle: root.prefs.bar-one ? @tr("클릭하면 메뉴, 우클릭하면 다음 계정") : @tr("모든 계정을 함께 표시");
+                                Segments { options: [@tr("모두"), @tr("하나씩")]; index: root.prefs.bar-one ? 1 : 0;
+                                    selected(i) => { Actions.pref("widgetView", i == 1 ? "one" : "all"); } } }
                         }
-                        // 기본은 모두 표시. 뺄 것만 체크 해제
-                        if root.page == 1 && root.accounts.length > 0: Group {
-                            title: @tr("계정"); dim: !root.live;
-                            Hint { text: @tr("펼치면 그래프와 글자 색 선택. 새 계정과 그래프는 자동으로 표시"); }
-                            for a in root.accounts: VerticalLayout { spacing: 12px;
-                                Rule {}
-                                AccountPicks { entry: a; screen: root.card; first-color: root.first-ink; enabled: root.live; light: root.shot.light; light-known: root.shot.has; }
-                            }
+                        if root.page == 1 && root.card: PlaceCard {
+                            dim: !Widgets.live;
+                            cells: 4;
+                            note: root.prefs.screen-one ? @tr("클릭하면 다음 계정, 아래 아이콘을 누르면 그 계정. 끌어서 이동, 톱니바퀴를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시")
+                                : @tr("끌어서 이동, 톱니바퀴를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시");
+                            titles: [@tr("크기"), @tr("불투명도"), @tr("계정 보기"), @tr("위치")];
+                            icons: [@image-url("icons/resize.svg"), @image-url("icons/opacity.svg"), @image-url("icons/people.svg"), @image-url("icons/move.svg")];
+                            SliderInput { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; height: 36px; track: parent.at[0].w - 144px;
+                                label: @tr("크기"); unit: "%"; value: root.prefs.screen-size; minimum: 50; maximum: 200; enabled: Widgets.live;
+                                preview(v, active) => { Actions.draft(active ? "screenWidgetSize" : "", v); }
+                                commit(v) => { Actions.pref("screenWidgetSize", "" + v); } }
+                            SliderInput { x: parent.at[1].x; y: parent.at[1].y; width: parent.at[1].w; height: 36px; track: parent.at[1].w - 144px;
+                                label: @tr("불투명도"); unit: "%"; value: root.prefs.screen-opacity; minimum: 10; maximum: 100; enabled: Widgets.live;
+                                preview(v, active) => { root.solid = active ? v : root.prefs.screen-opacity; Actions.draft(active ? "screenWidgetOpacity" : "", v); }
+                                commit(v) => { root.solid = v; Actions.pref("screenWidgetOpacity", "" + v); } }
+                            Segments { x: parent.at[2].x; y: parent.at[2].y; width: parent.at[2].w; enabled: Widgets.live; options: [@tr("모두"), @tr("하나씩")]; index: root.prefs.screen-one ? 1 : 0;
+                                selected(i) => { Actions.pref("screenWidgetView", i == 1 ? "one" : "all"); } }
+                            UiButton { x: parent.at[3].x; y: parent.at[3].y; width: parent.at[3].w; height: 36px; text: @tr("처음 위치로"); enabled: Widgets.live;
+                                clicked => { Actions.pref("screenWidgetAt", ""); } }
                         }
+                        // 전체 → 계정 → 그래프. 따로 설정을 켠 것만 다르게 표시
+                        if root.page == 1: LookTabs { accounts: root.accounts; small: root.small; room: root.pane-width - 2 * root.gutter;
+                            look: root.card ? root.prefs.screen-look : root.prefs.bar-look; one: root.card ? root.prefs.screen-one : root.prefs.bar-one; most-graphs: root.prefs.most-graphs; }
                         if root.page == 3: Group {
                             title: @tr("화면");
-                            SettingRow { title: @tr("화면 테마"); subtitle: @tr("시스템을 선택하면 OS의 라이트·다크 설정을 따름");
+                            SettingRow { icon: @image-url("icons/theme.svg"); title: @tr("화면 테마"); subtitle: @tr("시스템을 선택하면 OS의 라이트·다크 설정을 따름");
                                 Segments { options: [@tr("시스템"), @tr("라이트"), @tr("다크")];
                                     index: root.prefs.theme == "light" ? 1 : root.prefs.theme == "dark" ? 2 : 0;
                                     selected(i) => { Actions.pref("theme", i == 1 ? "light" : i == 2 ? "dark" : "system"); } } }
                             Rule {}
-                            SettingRow { title: @tr("언어"); subtitle: @tr("시스템을 선택하면 OS 언어를 따름");
+                            SettingRow { icon: @image-url("icons/globe.svg"); title: @tr("언어"); subtitle: @tr("시스템을 선택하면 OS 언어를 따름");
                                 Segments { options: [@tr("시스템"), "English", "한국어"];
                                     index: root.prefs.locale == "en" ? 1 : root.prefs.locale == "ko" ? 2 : 0;
                                     selected(i) => { Actions.pref("locale", i == 1 ? "en" : i == 2 ? "ko" : "system"); } } }
                             if root.windows: Rule {}
-                            if root.windows: SettingRow { title: @tr("로고 색"); subtitle: @tr("작업 표시줄·제목 표시줄·알림의 토끼 로고 색. 자동은 라이트·다크 모드를 따름");
+                            if root.windows: SettingRow { icon: @image-url("icons/rabbit.svg"); title: @tr("로고 색"); subtitle: @tr("작업 표시줄·제목 표시줄·알림의 토끼 로고 색. 자동은 라이트·다크 모드를 따름");
                                 Segments { options: [@tr("자동"), @tr("흰색"), @tr("검은색")];
                                     index: root.prefs.logo == "white" ? 1 : root.prefs.logo == "ink" ? 2 : 0;
                                     selected(i) => { Actions.pref("logo", i == 1 ? "white" : i == 2 ? "ink" : "auto"); } } }
@@ -505,7 +404,7 @@ export component SettingsView inherits Window {
                         if root.page == 3: Group {
                             title: @tr("동작");
                             VerticalLayout {
-                                SettingRow { title: @tr("갱신 주기"); subtitle: @tr("사용량을 다시 확인하는 간격");
+                                SettingRow { icon: @image-url("icons/refresh.svg"); title: @tr("갱신 주기"); subtitle: @tr("사용량을 다시 확인하는 간격");
                                     if !root.small: Segments { options: [@tr("1분"), @tr("3분"), @tr("5분"), @tr("10분"), @tr("15분"), @tr("직접 입력")];
                                         index: root.refresh-index;
                                         selected(i) => { root.pick-refresh(i); } }
@@ -516,33 +415,33 @@ export component SettingsView inherits Window {
                                     }
                                 }
                                 Fold { k: root.custom-k; gap: 12px;
-                                    SettingRow { title: @tr("간격"); subtitle: @tr("1분부터 60분까지 분 단위");
+                                    SettingRow { padding-left: 34px; title: @tr("간격"); subtitle: @tr("1분부터 60분까지 분 단위");
                                         IntervalInput { minutes: root.prefs.refresh; edited(v) => { Actions.pref("refresh", "" + v); } }
                                     }
                                 }
                                 // 3분 이하: 공식 CLI를 자주 띄우고 사용량 서버에도 자주 물어봄
                                 Fold { k: root.warn-k; gap: 10px;
-                                    Hint { text: @tr("3분 이하는 요청이 잦아 요청 제한에 걸릴 수 있음"); color: Theme.warn; }
+                                    HorizontalLayout { padding-left: 34px; Hint { text: @tr("3분 이하는 요청이 잦아 요청 제한에 걸릴 수 있음"); color: Theme.warn; } }
                                 }
                             }
                             Rule {}
-                            PrefToggle { title: root.windows ? @tr("Windows 시작 시 실행") : @tr("로그인 시 실행");
+                            PrefToggle { icon: @image-url("icons/power.svg"); title: root.windows ? @tr("Windows 시작 시 실행") : @tr("로그인 시 실행");
                                 subtitle: root.windows ? @tr("Windows에 로그인하면 usAgI 자동 실행") : @tr("Mac에 로그인하면 usAgI 자동 실행");
                                 key: "autostart"; checked: root.prefs.autostart; }
                             if root.location-note != "": Rule {}
-                            if root.location-note != "": SettingRow { title: @tr("실행 위치"); subtitle: root.location-note; alert: true;
+                            if root.location-note != "": SettingRow { icon: @image-url("icons/pin.svg"); title: @tr("실행 위치"); subtitle: root.location-note; alert: true;
                                 if root.can-install: UiButton { text: @tr("설치 위치로 옮기기"); clicked => { Actions.command("installCopy"); } }
                             }
                         }
                         if root.page == 3: Group {
                             title: @tr("데이터");
-                            SettingRow { title: @tr("설정 폴더"); subtitle: root.portable ? @tr("포터블 · {}", root.folder) : root.folder;
+                            SettingRow { icon: @image-url("icons/folder.svg"); title: @tr("설정 폴더"); subtitle: root.portable ? @tr("포터블 · {}", root.folder) : root.folder;
                                 UiButton { text: @tr("열기"); label: @tr("설정 폴더 열기"); clicked => { Actions.command("openFolder"); } } }
                             Rule {}
-                            SettingRow { title: @tr("고급 설정 파일"); subtitle: @tr("표시할 공급자, 추가 로그 폴더 등");
+                            SettingRow { icon: @image-url("icons/file.svg"); title: @tr("고급 설정 파일"); subtitle: @tr("표시할 공급자, 추가 로그 폴더 등");
                                 UiButton { text: @tr("열기"); label: @tr("고급 설정 파일 열기"); clicked => { Actions.command("openConfig"); } } }
                             Rule {}
-                            SettingRow { title: @tr("모든 설정 초기화"); subtitle: @tr("계정·로그인만 남기고 모든 설정과 알림 기준을 기본값으로 되돌림");
+                            SettingRow { icon: @image-url("icons/reset.svg"); title: @tr("모든 설정 초기화"); subtitle: @tr("계정·로그인만 남기고 모든 설정과 알림 기준을 기본값으로 되돌림");
                                 UiButton { text: @tr("초기화"); danger: true;
                                     clicked => { Actions.ask("resetSettings", "", @tr("모든 설정 초기화"), @tr("계정·로그인만 남기고 모든 설정과 알림 기준을 기본값으로 되돌림")); } } }
                         }
@@ -551,7 +450,7 @@ export component SettingsView inherits Window {
                             Hint { text: @tr("연결되지 않은 usAgI 프로필의 로그인 파일과 로컬 기록을 정리할 수 있음"); }
                             for profile in root.inactive-profiles: VerticalLayout {
                                 Rule {}
-                                SettingRow { title: profile;
+                                SettingRow { icon: @image-url("icons/people.svg"); title: profile;
                                     UiButton { text: @tr("다시 연결"); clicked => { Actions.account("restoreInactiveProfile", profile, ""); } }
                                     UiButton { text: @tr("프로필·기록 삭제"); danger: true;
                                         clicked => { Actions.ask("removeInactiveProfile", profile, @tr("{} 프로필·로컬 기록 삭제", profile),
@@ -561,25 +460,25 @@ export component SettingsView inherits Window {
                         }
                         if root.page == 3: Group {
                             title: @tr("종료");
-                            SettingRow { title: @tr("usAgI 종료"); subtitle: root.windows ? @tr("위젯과 알림 영역 아이콘 모두 닫기") : @tr("메뉴 막대에서 usAgI 종료");
+                            SettingRow { icon: @image-url("icons/exit.svg"); title: @tr("usAgI 종료"); subtitle: root.windows ? @tr("위젯과 알림 영역 아이콘 모두 닫기") : @tr("메뉴 막대에서 usAgI 종료");
                                 UiButton { text: @tr("종료"); danger: true; clicked => { Actions.confirm("quit", "", @tr("usAgI 종료 확인")); } } }
                         }
                         if root.page == 4: Group {
-                            SettingRow { title: @tr("업데이트"); subtitle: root.update.status; alert: root.update.failed;
+                            SettingRow { icon: @image-url("icons/download.svg"); title: @tr("업데이트"); subtitle: root.update.status; alert: root.update.failed;
                                 if root.update.install != "": UiButton { text: root.update.install; primary: true; clicked => { Actions.command("installUpdate"); } }
                                 UiButton { text: @tr("업데이트 확인"); enabled: !root.update.busy; clicked => { Actions.command("checkUpdate"); } } }
                             if !root.update.managed: Rule {}
-                            if !root.update.managed: PrefToggle { title: @tr("자동 업데이트"); subtitle: @tr("새 버전을 미리 받아 두고 설정 창을 닫으면 설치"); key: "autoUpdate"; checked: root.prefs.auto-update; }
+                            if !root.update.managed: PrefToggle { icon: @image-url("icons/refresh.svg"); title: @tr("자동 업데이트"); subtitle: @tr("새 버전을 미리 받아 두고 설정 창을 닫으면 설치"); key: "autoUpdate"; checked: root.prefs.auto-update; }
                             if root.version-notes.length > 0: Rule {}
                             if root.version-notes.length > 0: VerticalLayout {
-                                SettingRow { title: @tr("변경 내용"); subtitle: @tr("이 버전(v{})에서 바뀐 것", root.version);
+                                SettingRow { icon: @image-url("icons/file.svg"); title: @tr("변경 내용"); subtitle: @tr("이 버전(v{})에서 바뀐 것", root.version);
                                     UiButton { text: root.show-notes ? @tr("닫기") : @tr("보기"); label: @tr("변경 내용");
                                         clicked => { root.show-notes = !root.show-notes; } }
                                 }
                                 Fold { k: root.notes-k; gap: 14px; Notes { lines: root.version-notes; } }
                             }
                             Rule {}
-                            SettingRow { title: @tr("릴리스 노트"); subtitle: @tr("GitHub 릴리스 페이지");
+                            SettingRow { icon: @image-url("icons/external.svg"); title: @tr("릴리스 노트"); subtitle: @tr("GitHub 릴리스 페이지");
                                 UiButton { text: @tr("열기"); label: @tr("GitHub 릴리스 보기"); clicked => { Actions.command("openRelease"); } } }
                         }
                         if root.page == 4 && root.update-notes.length > 0: Group { title: @tr("새 버전 변경 내용"); Notes { lines: root.update-notes; } }
@@ -587,7 +486,7 @@ export component SettingsView inherits Window {
                             title: @tr("글꼴");
                             VerticalLayout {
                                 SettingRow {
-                                    title: "Pretendard"; subtitle: "SIL Open Font License 1.1";
+                                    icon: @image-url("icons/color.svg"); title: "Pretendard"; subtitle: "SIL Open Font License 1.1";
                                     UiButton {
                                         text: root.show-font-license ? @tr("닫기") : @tr("라이선스");
                                         clicked => { root.show-font-license = !root.show-font-license; }
@@ -662,20 +561,9 @@ export component SettingsView inherits Window {
                             color: Theme.faint; font-size: Theme.size-tiny; }
                     }
                     NavItem {
-                        text: name; icon: root.icons[i]; active: root.page == i && !self.within;
-                        within: i == 1 && root.page == 1 && root.sidebar-expanded;
+                        text: name; icon: root.icons[i]; active: root.page == i;
                         label-opacity: root.sidebar-label-opacity;
                         clicked => { root.page = i; }
-                    }
-                    // 위젯마다 하위 항목 (아이콘만 보이는 좁은 사이드바에서는 페이지 위쪽 칸으로 고름)
-                    if i == 1: Rectangle {
-                        height: 72px * root.sidebar-progress; clip: true;
-                        Rectangle { x: 21px; y: 4px; width: 1px; height: 66px; background: Theme.line2; opacity: root.sidebar-label-opacity; }
-                        for sub[n] in [root.windows ? @tr("작업 표시줄") : @tr("메뉴 막대"), @tr("화면 위젯")]: NavItem {
-                            x: 32px; y: 2px + n * 36px; width: parent.width - self.x; sub: true; enabled: root.sidebar-expanded;
-                            text: sub; active: root.page == 1 && root.card == (n == 1); label-opacity: root.sidebar-label-opacity;
-                            clicked => { root.card = n == 1; root.page = 1; }
-                        }
                     }
                 }
                 Rectangle { vertical-stretch: 1; }

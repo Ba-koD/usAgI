@@ -22,6 +22,7 @@ use usagi_core::controller::{Controller, Effect, HostInfo, Platform};
 use usagi_core::engine::{alert_key, Engine, Meter, ProviderView, Snapshot};
 use usagi_core::update::Release;
 use usagi_core::widget_graphs::{self, account_shown, graph_shown, Shown, Target};
+use usagi_core::widget_look::{self, Look, Show};
 use usagi_core::{b64, texts, time, ui};
 
 pub enum UserEvent {
@@ -223,6 +224,7 @@ pub fn run() {
                     app.open_settings();
                 }
                 Action::Gear => app.open_settings(),
+                Action::Account(i) => app.go_to_account(i),
             },
             Event::UserEvent(UserEvent::FrontApp) => app.sync_card_stack(),
             // 실행 중에 Finder·Launchpad에서 다시 열면 설정 창 (Windows에서 한 번 더 실행할 때와 같음)
@@ -283,6 +285,12 @@ impl App {
             match e {
                 Effect::Push => push = true,
                 Effect::Redraw => self.refresh_ui(),
+                Effect::Preview => {
+                    self.refresh_ui();
+                    if let (Some(settings), Some(preview)) = (&self.settings, self.widget_preview().filter(|p| p["keep"] != true)) {
+                        settings.push(serde_json::json!({ "widgetPreviewOnly": preview }).to_string());
+                    }
+                }
                 // 언어가 바뀜: 메뉴를 새 언어로 다시 만듦 (뒤따르는 Redraw가 사용량 메뉴를 다시 채움)
                 Effect::PlatformPref(key) if key == "locale" => {
                     self.menu_sig.clear();
@@ -291,7 +299,7 @@ impl App {
                     }
                 }
                 // 위젯 위치·모니터·중요 알림은 Windows 전용
-                Effect::PlatformPref(_) | Effect::WidgetBarLength => {}
+                Effect::PlatformPref(_) => {}
                 Effect::Open(target) => open(&target),
                 Effect::OpenText(path) => {
                     let _ = Command::new("/usr/bin/open").arg("-t").arg(path).spawn();
@@ -342,24 +350,19 @@ impl App {
 
     // -------------------------------------------------------------- 메뉴 막대·메뉴
 
-    /// 메뉴 막대 줄 수 (설정 → 위젯 → 메뉴 막대)
-    fn lines(&self) -> usize {
-        widget_graphs::lines(self.ctl.state())
-    }
-
     /// 그래프 값과, 둘 다 볼 때 뒤에 붙는 값. 남은 시간은 메뉴 막대에서 짧게(2h13m), 화면 위젯에서 전체(2시간 13분)
-    fn values(&self, target: Target, acc: &str, m: &Meter, now: f64) -> (String, Option<String>) {
+    fn values(&self, target: Target, show: Show, acc: &str, m: &Meter, now: f64) -> (String, Option<String>) {
         let long = target == Target::Screen;
         if !m.exact {
             return ("–".into(), None);
         }
         let time = || m.resets_at.filter(|&r| r > now).map(|r| if long { texts::fmt_hm(r - now) } else { texts::fmt_hm_short(r - now) }).unwrap_or_else(|| "–".into());
         let percent = || texts::fmt_usage(m.ratio, ui::meter_left(self.ctl.state(), &alert_key(acc, &m.label)));
-        match (self.ctl.both_mode(target), self.ctl.time_first(target)) {
-            (true, true) => (time(), Some(percent())),
-            (true, false) => (percent(), Some(time())),
-            _ if self.ctl.time_mode(target) => (time(), None),
-            _ => (percent(), None),
+        match show {
+            Show::Percent => (percent(), None),
+            Show::Time => (time(), None),
+            Show::Both { time_first: true } => (time(), Some(percent())),
+            Show::Both { time_first: false } => (percent(), Some(time())),
         }
     }
 
@@ -368,8 +371,7 @@ impl App {
     fn title_parts(&self, target: Target, now: f64) -> Vec<crate::title::Part> {
         let long = target == Target::Screen;
         let Some(snap) = &self.ctl.snap else { return Vec::new() };
-        let state = self.ctl.state();
-        let bars = self.ctl.bars(target);
+        let state = self.ctl.widget_state();
         let mut parts = Vec::new();
         for acc in accounts::load(state).iter().filter(|a| a.show) {
             let Some(v) = view(snap, acc) else { continue };
@@ -378,50 +380,55 @@ impl App {
                 continue;
             }
             // Codex 대표 색은 흑백 로고라 메뉴 막대 밝기에 맞춘 색 (기본과 같음)
-            let ink = match ui::text_ink(state, target, &acc.id) {
+            let color = |look: Look| match look.ink {
                 ui::TextInk::Plain => None,
                 ui::TextInk::Brand => usagi_core::logos::brand_color(v.id),
                 ui::TextInk::Custom(r, g, b) => Some((r, g, b)),
             };
+            let look = widget_look::account(state, target, &acc.id);
+            let lines = look.lines;
             // 로그아웃: 예전 값 대신 "로그인 필요"
             if snap.logged_out(&acc.id) {
-                parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(texts::login_needed().into()), ink, id: acc.id.clone(), level: Some(2) });
+                parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(texts::login_needed().into()), id: acc.id.clone(), level: Some(2), lines });
                 continue;
             }
             // 마지막 확인 실패: 예전 값 대신 "연결 오류" 등
             if let Some(trouble) = v.trouble {
-                parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(trouble.text().into()), ink, id: acc.id.clone(), level: Some(2) });
+                parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(trouble.text().into()), id: acc.id.clone(), level: Some(2), lines });
                 continue;
             }
             let graphs = || v.meters.iter().filter(|m| graph_shown(state, target, &alert_key(&acc.id, &m.label)));
             let level = graphs().filter(|m| m.exact).map(|m| texts::level(m.ratio)).max();
             let items: Vec<crate::title::Item> = graphs()
                 .map(|m| {
-                    let left = ui::meter_left(state, &alert_key(&acc.id, &m.label));
+                    let key = alert_key(&acc.id, &m.label);
+                    let (left, look) = (ui::meter_left(state, &key), widget_look::graph(state, target, &key).unwrap_or(look));
                     // 남은 양 기준이면 줄어드는 막대 (색은 사용량 기준 그대로, Windows 위젯과 같음)
                     let fill = if !m.exact { 0.0 } else if left { (1.0 - m.ratio).max(0.0) } else { m.ratio };
-                    let (value, second) = self.values(target, &acc.id, m, now);
+                    let (value, second) = self.values(target, look.show, &acc.id, m, now);
                     crate::title::Item {
+                        key: m.label.clone(),
+                        show: look.show,
+                        ink: color(look),
                         label: if long { texts::widget_row_label(v.id, &m.label) } else { crate::title::short_label(&m.label) },
-                        bar: bars.then_some(crate::title::Bar { fill, level: texts::level(m.ratio) }),
+                        bar: look.bars.then_some(crate::title::Bar { fill, level: texts::level(m.ratio) }),
                         value,
                         second,
-                        time_first: if self.ctl.both_mode(target) { self.ctl.time_first(target) } else { self.ctl.time_mode(target) },
                     }
                 })
                 .collect();
             if !items.is_empty() {
-                parts.push(crate::title::Part { provider: v.id, items, note: None, ink, id: acc.id.clone(), level });
+                parts.push(crate::title::Part { provider: v.id, items, note: None, id: acc.id.clone(), level, lines });
             }
         }
         parts
     }
 
-    /// 메뉴 막대나 화면 위젯에 보일 내용 (하나씩 볼 때의 계정 목록 포함)
-    fn content(&self, target: Target) -> crate::title::Content {
+    /// 메뉴 막대나 화면 위젯에 보일 내용 (하나씩 볼 때의 계정 목록 포함). `focus`는 설정 창 미리 보기에서 고른 계정
+    fn content(&self, target: Target, focus: &str) -> crate::title::Content {
         let mut parts = self.title_parts(target, time::now());
         let accounts: Vec<_> = parts.iter().map(|p| (p.id.as_str(), p.level)).collect();
-        let pages = widget_graphs::pages(self.ctl.state(), target, &accounts);
+        let pages = widget_graphs::pages(self.ctl.state(), target, &accounts, focus);
         if let (Target::Bar, Some(pages)) = (target, &pages) {
             parts = vec![parts.swap_remove(pages.current)];
         }
@@ -437,20 +444,24 @@ impl App {
         turned
     }
 
+    /// 하나씩 보는 화면 위젯에서 누른 아이콘의 계정으로
+    fn go_to_account(&mut self, to: usize) {
+        let ids: Vec<String> = self.title_parts(Target::Screen, time::now()).into_iter().map(|p| p.id).collect();
+        let fx = self.ctl.go_to_account(Target::Screen, &ids, to);
+        self.run(fx);
+    }
+
     fn refresh_ui(&mut self) {
         if self.ctl.snap.is_none() {
             return;
         }
         self.refresh_screen_widget();
-        let content = self.content(Target::Bar);
-        let lines = self.lines();
+        let content = self.content(Target::Bar, "");
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
-        let sig = content.sig()
-            + &lines.to_string()
-            + if dark { "D" } else { "L" };
+        let sig = content.sig() + if dark { "D" } else { "L" };
         if sig != self.title_sig {
             if let Some(t) = &self.tray {
-                crate::title::apply(t, &content, lines, dark);
+                crate::title::apply(t, &content, dark);
             }
             // 진단: 메뉴 막대에 보인 글자 (바뀔 때만)
             let text = content
@@ -522,10 +533,10 @@ impl App {
                 let _ = proxy.send_event(UserEvent::ScreenWidget(action));
             });
         }
-        let content = self.content(Target::Screen);
+        let content = self.content(Target::Screen, "");
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         if let Some(w) = &mut self.screen {
-            w.update(&content, self.ctl.state(), self.ctl.screen_widget_opacity(), dark);
+            w.update(&content, self.ctl.widget_state(), dark);
         }
         self.sync_card_stack();
     }
@@ -592,22 +603,23 @@ impl App {
             self.preview_sent.set(0);
             return None;
         };
-        let content = self.content(target);
+        let focus = self.ctl.preview_focus();
+        let content = self.content(target, focus);
         if target == Target::Screen && content.parts.is_empty() {
             self.preview_sent.set(0);
             return None;
         }
-        let (lines, zoom) = (self.lines(), usagi_core::screen_widget::zoom(self.ctl.state()));
+        let zoom = usagi_core::screen_widget::zoom(self.ctl.widget_state());
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         let mut h = DefaultHasher::new();
-        (target.keys().name, zoom.to_bits(), content.sig(), lines, dark, usagi_core::i18n::lang().code()).hash(&mut h);
+        (target.keys().name, focus, zoom.to_bits(), content.sig(), dark, usagi_core::i18n::lang().code()).hash(&mut h);
         let key = h.finish() | 1;
         if self.preview_sent.get() == key {
             return Some(serde_json::json!({ "keep": true }));
         }
         let p = match target {
-            Target::Bar => crate::title::preview(&content, lines, dark)?,
-            Target::Screen => crate::screen_widget::preview(&content, zoom, dark)?,
+            Target::Bar => crate::title::preview(&content, dark, focus)?,
+            Target::Screen => crate::screen_widget::preview(&content, zoom, dark, focus)?,
         };
         self.preview_sent.set(key);
         Some(serde_json::json!({ "target": target.keys().name, "w": p.w, "h": p.h, "scale": p.scale, "light": !dark, "rgba": b64::encode(&p.rgba) }))
@@ -660,43 +672,56 @@ pub fn notify(title: &str, msg: &str) {
     }
 }
 
-/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, fable, lines=<줄 수>, screen, page=<계정 번호>, named)
+/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, fable, lines=<줄 수>, mixed(계정마다 다른 모양), graphs(그래프마다 다른 모양), screen, page=<계정 번호>, named, focus=<codex 또는 codex:5h>)
 #[cfg(debug_assertions)]
 pub fn write_menubar_preview(args: &[String]) {
     use crate::title::{Bar, Item, Part};
     use usagi_core::engine::ProviderId;
     let has = |f: &str| args.iter().any(|a| a == f);
     let path = args.first().cloned().unwrap_or_else(|| "menubar.png".into());
-    let (bars, time_mode) = (!has("nobars"), has("time"));
-    let item = |label: &str, ratio: f64, left: f64| {
+    let time_first = has("time") || has("timefirst");
+    let look = Look {
+        show: if has("both") { Show::Both { time_first } } else if time_first { Show::Time } else { Show::Percent },
+        bars: !has("nobars"),
+        lines: args.iter().find_map(|a| a.strip_prefix("lines=")).and_then(|v| v.parse().ok()).unwrap_or(2),
+        ..Look::default()
+    };
+    let (one_line, plain) = if has("mixed") { (Look { show: Show::Both { time_first: true }, lines: 1, ..look }, Look { bars: false, lines: 4, show: Show::Time, ..look }) } else { (look, look) };
+    let item = |look: Look, label: &str, ratio: f64, left: f64| {
+        let (look, ink) = match label {
+            "5h" if has("graphs") => (look, Some((255, 176, 32))),
+            "7d" if has("graphs") => (Look { show: Show::Both { time_first: false }, ..look }, None),
+            _ if has("graphs") => (Look { bars: false, show: Show::Time, ..look }, None),
+            _ => (look, None),
+        };
         let (percent, time) = (texts::fmt_usage(ratio, false), if has("screen") { texts::fmt_hm(left) } else { texts::fmt_hm_short(left) });
-        let time_first = time_mode || has("timefirst");
+        let key = label.to_string();
         let label = if has("screen") { label.replace("5h", "5시간").replace("7d", "주간") } else { label.to_string() };
-        let (value, second) = if time_first { (time, percent) } else { (percent, time) };
-        Item { label, bar: bars.then_some(Bar { fill: ratio, level: texts::level(ratio) }), value, second: has("both").then_some(second), time_first }
+        let (value, second) = if look.show.time_first() { (time, percent) } else { (percent, time) };
+        Item { key, show: look.show, ink, label, bar: look.bars.then_some(Bar { fill: ratio, level: texts::level(ratio) }), value, second: matches!(look.show, Show::Both { .. }).then_some(second) }
     };
     let first = if has("spent") { 1.0 } else { 0.62 };
     let claude = if has("loggedout") {
-        Part { provider: ProviderId::Claude, items: vec![], note: Some(texts::login_needed().into()), ink: None, id: String::new(), level: Some(2) }
+        Part { provider: ProviderId::Claude, items: vec![], note: Some(texts::login_needed().into()), id: String::new(), level: Some(2), lines: look.lines }
     } else {
-        Part { provider: ProviderId::Claude, items: vec![item("5h", first, 2.0 * 3600.0 + 14.0 * 60.0), item("7d", 0.38, 4.0 * 86400.0 + 17.0 * 3600.0)], note: None, ink: None, id: String::new(), level: Some(1) }
+        Part { provider: ProviderId::Claude, items: vec![item(look, "5h", first, 2.0 * 3600.0 + 14.0 * 60.0), item(look, "7d", 0.38, 4.0 * 86400.0 + 17.0 * 3600.0)], note: None, id: String::new(), level: Some(1), lines: look.lines }
     };
     let mut claude = claude;
     if has("fable") {
-        claude.items.push(item("Fable", 0.18, 6.0 * 86400.0 + 11.0 * 3600.0));
+        claude.items.push(item(look, "Fable", 0.18, 6.0 * 86400.0 + 11.0 * 3600.0));
     }
-    let mut parts = vec![claude, Part { provider: ProviderId::Codex, items: vec![item("5h", 0.47, 3.0 * 3600.0), item("7d", 0.12, 5.0 * 86400.0)], note: None, ink: None, id: String::new(), level: Some(0) }];
+    let mut parts = vec![claude, Part { provider: ProviderId::Codex, items: vec![item(one_line, "5h", 0.47, 3.0 * 3600.0), item(one_line, "7d", 0.12, 5.0 * 86400.0)], note: None, id: "codex".into(), level: Some(0), lines: one_line.lines }];
     if has("antigravity") {
         // Antigravity 계정 하나는 값, 하나는 마지막 확인 실패
-        parts.push(Part { provider: ProviderId::Antigravity, items: vec![item("5h", 0.21, 3.0 * 3600.0), item("7d", 0.09, 6.0 * 86400.0), item("C/G 5h", 0.68, 3.0 * 3600.0), item("C/G 7d", 0.36, 6.0 * 86400.0)], note: None, ink: None, id: String::new(), level: Some(1) });
-        parts.push(Part { provider: ProviderId::Antigravity, items: vec![], note: Some(usagi_core::engine::Trouble::Connection.text().into()), ink: None, id: String::new(), level: Some(2) });
+        parts.push(Part { provider: ProviderId::Antigravity, items: vec![item(plain, "5h", 0.21, 3.0 * 3600.0), item(plain, "7d", 0.09, 6.0 * 86400.0), item(plain, "C/G 5h", 0.68, 3.0 * 3600.0), item(plain, "C/G 7d", 0.36, 6.0 * 86400.0)], note: None, id: String::new(), level: Some(1), lines: plain.lines });
+        parts.push(Part { provider: ProviderId::Antigravity, items: vec![], note: Some(usagi_core::engine::Trouble::Connection.text().into()), id: String::new(), level: Some(2), lines: look.lines });
     }
     if has("brand") {
         for p in &mut parts {
-            p.ink = usagi_core::logos::brand_color(p.provider);
+            let ink = usagi_core::logos::brand_color(p.provider);
+            p.items.iter_mut().for_each(|i| i.ink = ink);
         }
     }
-    let lines = args.iter().find_map(|a| a.strip_prefix("lines=")).and_then(|v| v.parse().ok()).unwrap_or(2);
     // 하나씩 보기: page=<지금 계정 번호>
     let mut content = crate::title::Content { parts, pages: None };
     if let Some(current) = args.iter().find_map(|a| a.strip_prefix("page=")).and_then(|v| v.parse::<usize>().ok()).filter(|p| *p < content.parts.len()) {
@@ -705,7 +730,8 @@ pub fn write_menubar_preview(args: &[String]) {
             content.parts = vec![content.parts.swap_remove(current)];
         }
     }
-    let image = if has("screen") { crate::screen_widget::preview(&content, 1.0, !has("light")) } else { crate::title::preview(&content, lines, !has("light")) };
+    let focus = args.iter().find_map(|a| a.strip_prefix("focus=")).unwrap_or("-").to_string();
+    let image = if has("screen") { crate::screen_widget::preview(&content, 1.0, !has("light"), &focus) } else { crate::title::preview(&content, !has("light"), &focus) };
     let Some(p) = image else {
         eprintln!("미리 보기 실패");
         return;

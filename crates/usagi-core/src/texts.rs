@@ -219,7 +219,7 @@ pub fn fmt_clock(ts: f64, now: f64) -> String {
 }
 
 /// 영어 문장 속 시각: at 4:20 PM / tomorrow at 2:10 AM / on Nov 29 (Sun) at 10:00 AM
-fn when_en(ts: f64, now: f64) -> String {
+pub(crate) fn when_en(ts: f64, now: f64) -> String {
     let t = time::local(ts);
     let n = time::local(now);
     let clock = clock_en(t.hour, t.minute);

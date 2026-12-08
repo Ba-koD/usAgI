@@ -249,16 +249,6 @@ msgstr "Color (#RRGGBB)"
 
 #: ui/settings.slint:288
 msgctxt "SettingsView"
-msgid "줄 수"
-msgstr "Rows"
-
-#: ui/settings.slint:278
-msgctxt "SettingsView"
-msgid "막대 길이"
-msgstr "Bar length"
-
-#: ui/settings.slint:288
-msgctxt "SettingsView"
 msgid "화면"
 msgstr "Display"
 
@@ -1159,11 +1149,6 @@ msgstr "Usage, limit-reached (100%) and before-reset alerts per graph, and expir
 
 #: ui/settings.slint
 msgctxt "SettingsView"
-msgid "왼쪽은 작업 표시줄 왼쪽 끝, 오른쪽은 알림 영역(^) 바로 왼쪽"
-msgstr "Left is the far left of the taskbar. Right is just left of the notification area (^)"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
 msgid "작업 표시줄·제목 표시줄·알림의 토끼 로고 색. 자동은 라이트·다크 모드를 따름"
 msgstr "Rabbit logo color on the taskbar, title bar and notifications. Auto follows light or dark mode"
 
@@ -1182,26 +1167,6 @@ msgctxt "MeterCard"
 msgid "알림 추가"
 msgstr "Add alert"
 
-#: ui/settings.slint
-msgctxt "SettingsView"
-msgid "작업 표시줄 자리가 모자라 실제 위젯은 막대 없이 표시 중. 막대 길이나 그래프 수를 줄이면 막대 표시"
-msgstr "The taskbar is short on room, so the widget shows no bars. Shorter bars or fewer graphs bring them back"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
-msgid "작업 표시줄 자리가 모자라 실제 위젯은 짧은 라벨과 값만 표시 중. 그래프 수를 줄이면 전체 표시"
-msgstr "The taskbar is short on room, so the widget shows short labels and values only. Fewer graphs bring the rest back"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
-msgid "작업 표시줄 자리가 모자라 위젯이 숨겨진 상태. 그래프 수를 줄이면 표시"
-msgstr "The taskbar has no room, so the widget is hidden. Fewer graphs bring it back"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
-msgid "일부 모니터: {}"
-msgstr "On some monitors: {}"
-
 msgctxt "SettingsView"
 msgid "화면 위젯"
 msgstr "On-screen widget"
@@ -1215,10 +1180,6 @@ msgid "불투명도"
 msgstr "Opacity"
 
 msgctxt "SettingsView"
-msgid "낮을수록 뒤의 창이 비쳐 보임"
-msgstr "Lower values let the windows behind show through"
-
-msgctxt "SettingsView"
 msgid "작업 표시줄 위젯"
 msgstr "Taskbar widget"
 
@@ -1227,148 +1188,12 @@ msgid "자리가 모자라 숨겨짐"
 msgstr "Hidden, not enough room"
 
 msgctxt "SettingsView"
-msgid "남은 시간이 보일 때 적용 · 기본 {}px"
-msgstr "Length when showing time left · default {}px"
-
-msgctxt "SettingsView"
 msgid "처음 위치로"
 msgstr "Reset position"
-
-msgctxt "SettingsView"
-msgid "작업 표시줄"
-msgstr "Taskbar"
 
 msgctxt "CardPreview"
 msgid "위젯에 표시할 사용량 없음"
 msgstr "No usage to show in the widget"
-
-msgctxt "WidgetLook"
-msgid "계정 보기"
-msgstr "Accounts"
-
-msgctxt "WidgetLook"
-msgid "모든 계정을 함께 표시"
-msgstr "Shows every account together"
-
-msgctxt "WidgetLook"
-msgid "모두"
-msgstr "All"
-
-msgctxt "WidgetLook"
-msgid "하나씩"
-msgstr "One at a time"
-
-msgctxt "WidgetLook"
-msgid "표시 값"
-msgstr "Shown value"
-
-msgctxt "WidgetLook"
-msgid "퍼센트와 시간을 나란히 표시"
-msgstr "Shows percent and time side by side"
-
-msgctxt "WidgetLook"
-msgid "메뉴에서도 전환 가능"
-msgstr "The menu also switches"
-
-msgctxt "WidgetLook"
-msgid "작업 표시줄 위젯을 우클릭해도 전환 가능"
-msgstr "Right-clicking the taskbar widget also switches"
-
-msgctxt "WidgetLook"
-msgid "메뉴 막대 항목을 우클릭해도 전환 가능"
-msgstr "Can also be switched by right-clicking the menu bar item"
-
-msgctxt "WidgetLook"
-msgid "퍼센트"
-msgstr "Percent"
-
-msgctxt "WidgetLook"
-msgid "남은 시간"
-msgstr "Time left"
-
-msgctxt "WidgetLook"
-msgid "둘 다"
-msgstr "Both"
-
-msgctxt "WidgetLook"
-msgid "순서"
-msgstr "Order"
-
-msgctxt "WidgetLook"
-msgid "앞의 값을 크게 표시. 우클릭해도 전환 가능"
-msgstr "The first value is larger. Right-clicking also switches"
-
-msgctxt "WidgetLook"
-msgid "앞의 값을 크게 표시. 메뉴에서도 전환 가능"
-msgstr "The first value is larger. The menu also switches"
-
-msgctxt "WidgetLook"
-msgid "퍼센트 먼저"
-msgstr "Percent first"
-
-msgctxt "WidgetLook"
-msgid "시간 먼저"
-msgstr "Time first"
-
-msgctxt "WidgetLook"
-msgid "글자 색"
-msgstr "Text color"
-
-msgctxt "WidgetLook"
-msgid "위젯 바탕 밝기에 맞춘 흰색·검은색"
-msgstr "White or black to match the widget background"
-
-msgctxt "WidgetLook"
-msgid "AI 플랫폼 대표 색. Codex는 흰색·검은색"
-msgstr "Brand color of each AI platform. Codex stays white or black"
-
-msgctxt "WidgetLook"
-msgid "밝기가 바뀌어도 고른 색 유지"
-msgstr "Same color on light and dark"
-
-msgctxt "WidgetLook"
-msgid "기본"
-msgstr "Default"
-
-msgctxt "WidgetLook"
-msgid "자동"
-msgstr "Auto"
-
-msgctxt "WidgetLook"
-msgid "직접 입력"
-msgstr "Custom"
-
-msgctxt "WidgetLook"
-msgid "색"
-msgstr "Color"
-
-msgctxt "WidgetLook"
-msgid "위젯 바탕과 색이 비슷해 잘 안 보임"
-msgstr "Hard to see against the widget background"
-
-msgctxt "WidgetLook"
-msgid "막대 표시"
-msgstr "Show bars"
-
-msgctxt "WidgetLook"
-msgid "끄면 라벨과 값만 표시"
-msgstr "When off, only labels and values are shown"
-
-msgctxt "WidgetLook"
-msgid "배치와 모양"
-msgstr "Layout and appearance"
-
-msgctxt "WidgetLook"
-msgid "클릭하면 메뉴, 우클릭하면 다음 계정"
-msgstr "Click for the menu, right-click for the next account"
-
-msgctxt "WidgetLook"
-msgid "클릭하면 다음 계정, 더블클릭하면 설정"
-msgstr "Click for the next account, double-click for settings"
-
-msgctxt "SettingsView"
-msgid "여러 개 선택 가능. 선택한 모니터가 없으면 주 모니터에 표시"
-msgstr "Choose one or more. Uses the primary monitor if none of them is connected"
 
 msgctxt "SettingsView"
 msgid "주 모니터"
@@ -1378,78 +1203,286 @@ msgctxt "SettingsView"
 msgid "모든 모니터"
 msgstr "All monitors"
 
-msgctxt "AccountPicks"
-msgid "{} 설정 접기"
-msgstr "Collapse {} settings"
+msgctxt "PlaceCheck"
+msgid "위젯 꺼짐"
+msgstr "Widget off"
 
-msgctxt "AccountPicks"
-msgid "{} 설정 펼치기"
-msgstr "Expand {} settings"
+msgctxt "MeterCard"
+msgid "{} 표시할 위젯"
+msgstr "Widgets that show {}"
 
-msgctxt "AccountPicks"
-msgid "{} 표시"
-msgstr "Show {}"
+msgctxt "MeterCard"
+msgid "위젯"
+msgstr "Widgets"
 
-msgctxt "AccountPicks"
-msgid "글자 색"
-msgstr "Text color"
+msgctxt "MeterCard"
+msgid "작업 표시줄"
+msgstr "Taskbar"
 
-msgctxt "AccountPicks"
-msgid "잘 안 보이는 색"
-msgstr "Hard to see"
+msgctxt "MeterCard"
+msgid "메뉴 막대"
+msgstr "Menu bar"
 
-msgctxt "AccountPicks"
-msgid "{} 글자 색"
-msgstr "{} text color"
+msgctxt "MeterCard"
+msgid "화면"
+msgstr "On screen"
 
-msgctxt "AccountPicks"
-msgid "위젯과 같게"
-msgstr "Same as widget"
+msgctxt "MeterCard"
+msgid "화면만"
+msgstr "On screen only"
 
-msgctxt "AccountPicks"
-msgid "기본"
-msgstr "Default"
+msgctxt "MeterCard"
+msgid "작업 표시줄만"
+msgstr "Taskbar only"
 
-msgctxt "AccountPicks"
-msgid "자동"
-msgstr "Auto"
+msgctxt "MeterCard"
+msgid "메뉴 막대만"
+msgstr "Menu bar only"
 
-msgctxt "AccountPicks"
-msgid "직접 입력"
-msgstr "Custom"
+msgctxt "MeterCard"
+msgid "위젯 모양 설정"
+msgstr "Widget appearance"
 
-msgctxt "SettingsView"
-msgid "배치와 모양, 계정별 그래프와 글자 색을 기본값으로 되돌림. 켜기·끄기와 다른 위젯 설정은 유지"
-msgstr "Resets layout, appearance, and each account's graphs and text color to defaults. Keeps the on/off switch and the other widget's settings"
+msgctxt "AccountCard"
+msgid "위젯"
+msgstr "Widgets"
 
-msgctxt "SettingsView"
-msgid "계정"
-msgstr "Accounts"
+msgctxt "AccountCard"
+msgid "{} 위젯에 표시"
+msgstr "Show {} in widgets"
 
-msgctxt "SettingsView"
-msgid "펼치면 그래프와 글자 색 선택. 새 계정과 그래프는 자동으로 표시"
-msgstr "Expand to choose graphs and text color. New accounts and graphs appear automatically"
+msgctxt "PlaceCard"
+msgid "배치"
+msgstr "Layout"
 
-msgctxt "WidgetLook"
-msgid "화면 위젯을 우클릭해도 전환 가능"
-msgstr "You can also right-click the on-screen widget to switch"
+msgctxt "RowsInput"
+msgid "줄 수"
+msgstr "Rows"
 
-msgctxt "SettingsView"
-msgid "한 계정에 표시하는 그래프가 최대 {}개라 그만큼만 쌓음"
-msgstr "Stacks up to {}, the most graphs shown for one account"
-
-msgctxt "SettingsView"
-msgid "계정마다 그래프를 위아래로 쌓음. 3줄부터 글자가 작아짐"
-msgstr "Stacks each account's graphs. Text gets smaller from 3 rows"
-
-msgctxt "SettingsView"
+msgctxt "RowsInput"
 msgid "줄"
 msgstr "rows"
 
-msgctxt "SettingsView"
-msgid "끌어서 이동. 톱니바퀴를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시"
-msgstr "Drag to move. Click the gear for settings. Stays behind the settings window while you use it"
+msgctxt "LookRows"
+msgid "작업 표시줄 자리가 모자라 실제 위젯은 막대 없이 표시 중. 막대 길이나 그래프 수를 줄이면 막대 표시"
+msgstr "The taskbar is short on room, so the widget shows no bars. Shorter bars or fewer graphs bring them back"
+
+msgctxt "LookRows"
+msgid "작업 표시줄 자리가 모자라 실제 위젯은 짧은 라벨과 값만 표시 중. 그래프 수를 줄이면 전체 표시"
+msgstr "The taskbar is short on room, so the widget shows short labels and values only. Fewer graphs bring the rest back"
+
+msgctxt "LookRows"
+msgid "작업 표시줄 자리가 모자라 위젯이 숨겨진 상태. 그래프 수를 줄이면 표시"
+msgstr "The taskbar has no room, so the widget is hidden. Fewer graphs bring it back"
+
+msgctxt "LookRows"
+msgid "표시 값"
+msgstr "Shown value"
+
+msgctxt "LookRows"
+msgid "메뉴에서도 전환 가능"
+msgstr "The menu also switches"
+
+msgctxt "LookRows"
+msgid "화면 위젯을 우클릭해도 전환 가능"
+msgstr "You can also right-click the on-screen widget to switch"
+
+msgctxt "LookRows"
+msgid "작업 표시줄 위젯을 우클릭해도 전환 가능"
+msgstr "Right-clicking the taskbar widget also switches"
+
+msgctxt "LookRows"
+msgid "메뉴 막대 항목을 우클릭해도 전환 가능"
+msgstr "Can also be switched by right-clicking the menu bar item"
+
+msgctxt "LookRows"
+msgid "퍼센트"
+msgstr "Percentage"
+
+msgctxt "LookRows"
+msgid "남은 시간"
+msgstr "Time left"
+
+msgctxt "LookRows"
+msgid "둘 다"
+msgstr "Both"
+
+msgctxt "LookRows"
+msgid "순서"
+msgstr "Order"
+
+msgctxt "LookRows"
+msgid "앞의 값을 크게 표시"
+msgstr "The first value is larger"
+
+msgctxt "LookRows"
+msgid "퍼센트 먼저"
+msgstr "Percent first"
+
+msgctxt "LookRows"
+msgid "시간 먼저"
+msgstr "Time first"
+
+msgctxt "LookRows"
+msgid "글자 색"
+msgstr "Text color"
+
+msgctxt "LookRows"
+msgid "위젯 바탕 밝기에 맞춘 흰색·검은색"
+msgstr "White or black to match the widget background"
+
+msgctxt "LookRows"
+msgid "AI 플랫폼 대표 색. Codex는 흰색·검은색"
+msgstr "Brand color of each AI platform. Codex stays white or black"
+
+msgctxt "LookRows"
+msgid "밝기가 바뀌어도 고른 색 유지"
+msgstr "Same color on light and dark"
+
+msgctxt "LookRows"
+msgid "기본"
+msgstr "Default"
+
+msgctxt "LookRows"
+msgid "자동"
+msgstr "Auto"
+
+msgctxt "LookRows"
+msgid "직접 입력"
+msgstr "Custom"
+
+msgctxt "LookRows"
+msgid "색"
+msgstr "Color"
+
+msgctxt "LookRows"
+msgid "잘 안 보이는 색"
+msgstr "Hard to see"
+
+msgctxt "LookRows"
+msgid "막대 표시"
+msgstr "Show bars"
+
+msgctxt "LookRows"
+msgid "끄면 라벨과 값만 표시"
+msgstr "When off, only labels and values are shown"
+
+msgctxt "LookRows"
+msgid "막대 길이"
+msgstr "Bar length"
+
+msgctxt "LookRows"
+msgid "남은 시간이 보일 때 적용 · 기본 {}px"
+msgstr "Length when showing time left · default {}px"
+
+msgctxt "LookRows"
+msgid "일부 모니터: {}"
+msgstr "On some monitors: {}"
+
+msgctxt "LookRows"
+msgid "줄 수"
+msgstr "Rows"
+
+msgctxt "LookRows"
+msgid "한 계정에 표시하는 그래프가 최대 {}개라 그만큼만 쌓음"
+msgstr "Stacks up to {}, the most graphs shown for one account"
+
+msgctxt "LookRows"
+msgid "표시하는 그래프가 {}개라 그만큼만 쌓음"
+msgstr "Stacks up to {}, the number of graphs shown"
+
+msgctxt "LookRows"
+msgid "계정마다 그래프를 위아래로 쌓음. 3줄부터 글자가 작아짐"
+msgstr "Stacks each account's graphs. Text gets smaller from 3 rows"
+
+msgctxt "GraphChip"
+msgid "{} 표시"
+msgstr "Show {}"
+
+msgctxt "OwnLook"
+msgid "따로 설정"
+msgstr "Custom"
+
+msgctxt "OwnLook"
+msgid "끄면 {} 설정과 같게 표시"
+msgstr "When off, looks the same as {}"
+
+msgctxt "OwnLook"
+msgid "{} 따로 설정"
+msgstr "Custom settings for {}"
+
+msgctxt "AccountPane"
+msgid "모든 그래프"
+msgstr "All graphs"
+
+msgctxt "AccountPane"
+msgid "표시할 그래프"
+msgstr "Graphs to show"
+
+msgctxt "AccountPane"
+msgid "새 그래프는 자동으로 표시"
+msgstr "New graphs appear automatically"
+
+msgctxt "AccountPane"
+msgid "위젯에 표시"
+msgstr "Show in widget"
+
+msgctxt "AccountPane"
+msgid "{} 위젯에 표시"
+msgstr "Show {} in widgets"
+
+msgctxt "AccountPane"
+msgid "전체"
+msgstr "All"
+
+msgctxt "LookTabs"
+msgid "모양"
+msgstr "Appearance"
+
+msgctxt "LookTabs"
+msgid "전체"
+msgstr "All"
 
 msgctxt "SettingsView"
-msgid "기본 100%"
-msgstr "Default 100%"
+msgid "배치와 모양, 계정·그래프별 설정을 기본값으로 되돌림. 켜기·끄기와 다른 위젯 설정은 유지"
+msgstr "Resets layout, appearance and the settings per account and graph to defaults. Keeps the on/off switch and the other widget's settings"
+
+msgctxt "SettingsView"
+msgid "클릭하면 다음 계정, 더블클릭하면 설정"
+msgstr "Click for the next account, double-click for settings"
+
+msgctxt "SettingsView"
+msgid "계정 보기"
+msgstr "Accounts"
+
+msgctxt "SettingsView"
+msgid "선택한 모니터가 없으면 주 모니터에 표시"
+msgstr "Uses the primary monitor if none of them is connected"
+
+msgctxt "SettingsView"
+msgid "모두"
+msgstr "All"
+
+msgctxt "SettingsView"
+msgid "하나씩"
+msgstr "One at a time"
+
+msgctxt "SettingsView"
+msgid "배치"
+msgstr "Layout"
+
+msgctxt "SettingsView"
+msgid "클릭하면 메뉴, 우클릭하면 다음 계정"
+msgstr "Click for the menu, right-click for the next account"
+
+msgctxt "SettingsView"
+msgid "모든 계정을 함께 표시"
+msgstr "Shows every account together"
+
+msgctxt "SettingsView"
+msgid "클릭하면 다음 계정, 아래 아이콘을 누르면 그 계정. 끌어서 이동, 톱니바퀴를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시"
+msgstr "Click for the next account, or click an icon for that account. Drag to move, click the gear for settings. Stays behind the settings window while you use it"
+
+msgctxt "SettingsView"
+msgid "끌어서 이동, 톱니바퀴를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시"
+msgstr "Drag to move, click the gear for settings. Stays behind the settings window while you use it"

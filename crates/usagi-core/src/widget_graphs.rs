@@ -1,4 +1,4 @@
-//! 위젯마다 따로 두는 설정: 표시할 그래프, 모양(표시 값·글자 색·막대), 하나씩 볼 때의 지금 계정.
+//! 위젯마다 따로 두는 설정: 표시할 그래프, 하나씩 볼 때의 지금 계정, 모양의 저장 키 (모양은 widget_look).
 //! 그래프는 기본으로 모든 계정과 그래프를 모든 위젯에 표시하고, 뺀 것만 저장.
 //! 저장 키는 그래프("계정:라벨") 또는 계정 전체("계정:"). 계정 전체를 빼면 나중에 생긴 그래프도 빠짐.
 
@@ -33,8 +33,8 @@ pub struct Keys {
     pub order: &'static str,
     /// 글자 색: "plain" | "brand" | "#RRGGBB"
     pub ink: &'static str,
-    /// 전체와 다르게 정한 계정별 글자 색
-    pub account_inks: &'static str,
+    /// 계정이나 그래프마다 따로 정한 모양 (widget_look)
+    pub accounts: &'static str,
     /// 막대를 그릴지
     pub bars: &'static str,
     /// 계정 보기: "all" 모두 | "one" 하나씩
@@ -45,8 +45,8 @@ pub struct Keys {
     graphs: &'static str,
 }
 
-const BAR: Keys = Keys { name: "bar", mode: "mode", order: "valueOrder", ink: "menubarInk", account_inks: "ink_accounts", bars: "bars", view: "widgetView", account: "widgetAccount", graphs: "widget_meters" };
-const SCREEN: Keys = Keys { name: "screen", mode: "screenWidgetMode", order: "screenWidgetOrder", ink: "screenWidgetInk", account_inks: "screen_ink_accounts", bars: "screenWidgetBars", view: "screenWidgetView", account: "screenWidgetAccount", graphs: "screen_meters" };
+const BAR: Keys = Keys { name: "bar", mode: "mode", order: "valueOrder", ink: "menubarInk", accounts: "widget_accounts", bars: "bars", view: "widgetView", account: "widgetAccount", graphs: "widget_meters" };
+const SCREEN: Keys = Keys { name: "screen", mode: "screenWidgetMode", order: "screenWidgetOrder", ink: "screenWidgetInk", accounts: "screen_accounts", bars: "screenWidgetBars", view: "screenWidgetView", account: "screenWidgetAccount", graphs: "screen_meters" };
 
 impl Target {
     pub const BOTH: [Target; 2] = [Target::Bar, Target::Screen];
@@ -119,23 +119,34 @@ fn account_name(state: &State, ids: &[&str], current: usize) -> String {
 }
 
 /// 하나씩 보는 중이고 넘길 계정이 있으면 계정 목록. `accounts`는 이 위젯에 표시하는 (계정, 색 단계).
-/// 보던 계정이 빠졌으면 첫 계정부터
-pub fn pages(state: &State, target: Target, accounts: &[(&str, Option<u8>)]) -> Option<Pages> {
+/// 보던 계정이 빠졌으면 첫 계정부터. `focus`("계정" 또는 "계정:라벨")가 목록에 있으면 그 계정 (설정 창 미리 보기)
+pub fn pages(state: &State, target: Target, accounts: &[(&str, Option<u8>)], focus: &str) -> Option<Pages> {
     if accounts.len() < 2 || state.pref_str(target.keys().view, "all") != "one" {
         return None;
     }
     let id = state.pref_str(target.keys().account, "");
-    let current = accounts.iter().position(|(a, _)| *a == id).unwrap_or(0);
+    let at = |id: &str| accounts.iter().position(|(a, _)| *a == id);
+    let current = at(focus.split(':').next().unwrap_or_default()).or_else(|| at(&id)).unwrap_or(0);
     let ids: Vec<&str> = accounts.iter().map(|a| a.0).collect();
     Some(Pages { current, name: account_name(state, &ids, current), levels: accounts.iter().map(|a| a.1).collect() })
+}
+
+/// 고른 계정으로. 하나씩 보는 중이 아니거나 이미 그 계정이면 false
+pub(crate) fn go(state: &mut State, target: Target, ids: &[String], to: usize) -> bool {
+    let accounts: Vec<_> = ids.iter().map(|id| (id.as_str(), None)).collect();
+    let (Some(pages), Some(id)) = (pages(state, target, &accounts, ""), ids.get(to)) else { return false };
+    if pages.current == to {
+        return false;
+    }
+    state.set_pref(target.keys().account, json!(id));
+    true
 }
 
 /// 다음 계정으로 (마지막이면 처음으로). `back`은 이전 계정으로. 넘길 계정이 없으면 false
 pub(crate) fn turn(state: &mut State, target: Target, ids: &[String], back: bool) -> bool {
     let accounts: Vec<_> = ids.iter().map(|id| (id.as_str(), None)).collect();
-    let Some(pages) = pages(state, target, &accounts) else { return false };
-    state.set_pref(target.keys().account, json!(ids[(pages.current + if back { ids.len() - 1 } else { 1 }) % ids.len()]));
-    true
+    let Some(pages) = pages(state, target, &accounts, "") else { return false };
+    go(state, target, ids, (pages.current + if back { ids.len() - 1 } else { 1 }) % ids.len())
 }
 
 /// 고를 수 있는 가장 많은 줄 수
@@ -258,7 +269,7 @@ pub(crate) fn reset(state: &mut State, target: Target) {
     let keys = target.keys();
     state.set_pref(keys.graphs, json!({}));
     if let Some(prefs) = state.0.get_mut("prefs").and_then(Value::as_object_mut) {
-        for key in [keys.mode, keys.order, keys.ink, keys.account_inks, keys.bars, keys.view, keys.account] {
+        for key in [keys.mode, keys.order, keys.ink, keys.accounts, keys.bars, keys.view, keys.account] {
             prefs.remove(key);
         }
     }
@@ -272,8 +283,8 @@ pub fn forget(state: &mut State, id: &str) {
         if let Some(map) = prefs.get_mut(keys.graphs).and_then(Value::as_object_mut) {
             map.retain(|k, _| !k.starts_with(&account));
         }
-        if let Some(map) = prefs.get_mut(keys.account_inks).and_then(Value::as_object_mut) {
-            map.remove(id);
+        if let Some(map) = prefs.get_mut(keys.accounts).and_then(Value::as_object_mut) {
+            map.retain(|k, _| k != id && !k.starts_with(&account));
         }
     }
 }
@@ -338,7 +349,7 @@ mod tests {
     #[test]
     fn one_at_a_time_goes_round_the_accounts_of_that_widget() {
         let ids = ["a", "b", "c"].map(String::from);
-        let at = |s: &State, target, ids: &[&str]| pages(s, target, &ids.iter().map(|id| (*id, None)).collect::<Vec<_>>()).map(|p| p.current);
+        let at = |s: &State, target, ids: &[&str]| pages(s, target, &ids.iter().map(|id| (*id, None)).collect::<Vec<_>>(), "").map(|p| p.current);
         let mut s = state(json!({}));
         assert!(!turn(&mut s, Target::Screen, &ids, false), "기본은 모두 보기");
         s.set_pref("screenWidgetView", json!("one"));
@@ -355,6 +366,10 @@ mod tests {
         assert_eq!(at(&s, Target::Screen, &["b", "a"]), Some(0), "순서를 바꿔도 보던 계정");
         assert_eq!(at(&s, Target::Screen, &["a", "c"]), Some(0), "보던 계정이 빠지면 첫 계정");
         assert!(!turn(&mut s, Target::Screen, &ids[..1], false), "계정이 하나면 넘길 것이 없음");
+        // 아이콘을 눌러 바로 그 계정으로
+        assert!(go(&mut s, Target::Screen, &ids, 0) && go(&mut s, Target::Screen, &ids, 2));
+        assert_eq!(at(&s, Target::Screen, &["a", "b", "c"]), Some(2));
+        assert!(!go(&mut s, Target::Screen, &ids, 2) && !go(&mut s, Target::Screen, &ids, 3) && !go(&mut s, Target::Bar, &ids, 1));
     }
 
     #[test]
@@ -390,7 +405,7 @@ mod tests {
         let ids = ["a", "b", "c", "d"].map(String::from);
         let accounts: Vec<_> = ids.iter().map(|id| (id.as_str(), None)).collect();
         for name in ["Claude 1", "업무", "Claude 3", ""] {
-            assert_eq!(pages(&s, Target::Screen, &accounts).unwrap().name, name);
+            assert_eq!(pages(&s, Target::Screen, &accounts, "").unwrap().name, name);
             turn(&mut s, Target::Screen, &ids, false);
         }
     }

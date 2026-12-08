@@ -27,6 +27,7 @@ use tray_icon::TrayIcon;
 use usagi_core::engine::ProviderId;
 use usagi_core::logos;
 use usagi_core::widget_graphs::{per_column, Pages};
+use usagi_core::widget_look::Show;
 
 /// 메뉴 막대나 화면 위젯에 보일 내용
 pub struct Content {
@@ -49,28 +50,36 @@ pub struct Part {
     pub items: Vec<Item>,
     /// 그래프 대신 보일 글자 (로그아웃된 계정: "로그인 필요")
     pub note: Option<String>,
-    /// 글자 색 (없으면 메뉴 막대 밝기에 맞춤). 막대·로고·알림 글자에는 쓰지 않음
-    pub ink: Option<(u8, u8, u8)>,
     /// 계정 id와, 가장 많이 쓴 그래프의 색 단계 (로그인 필요·연결 오류는 위험, 사용량을 모르면 None). 하나씩 볼 때 씀
     pub id: String,
     pub level: Option<u8>,
+    /// 줄 수. 계정마다 다를 수 있음
+    pub lines: usize,
 }
 
 impl Part {
+    /// `focus`("계정:라벨")가 이 그래프인지
+    pub fn holds(&self, item: &Item, focus: &str) -> bool {
+        focus.strip_prefix(&self.id).and_then(|k| k.strip_prefix(':')) == Some(&item.key)
+    }
+
     fn sig(&self) -> String {
-        format!("{:?}{:?}{:?}{:?}", self.provider, self.items, self.note, self.ink)
+        format!("{:?}{:?}{:?}{}", self.provider, self.items, self.note, self.lines)
     }
 }
 
 /// 그래프 하나: 라벨, 막대 (막대 표시를 끄면 없음), 값, 둘 다 볼 때 뒤에 붙는 값
 #[derive(Debug)]
 pub struct Item {
+    /// 저장된 그래프 이름 (설정 창 미리 보기에서 고른 그래프를 찾을 때)
+    pub key: String,
+    pub show: Show,
+    /// 글자 색 (없으면 메뉴 막대 밝기에 맞춤). 막대·로고·알림 글자에는 쓰지 않음
+    pub ink: Option<(u8, u8, u8)>,
     pub label: String,
     pub bar: Option<Bar>,
     pub value: String,
     pub second: Option<String>,
-    /// 앞의 값이 남은 시간인지 (화면 위젯의 값 칸 너비)
-    pub time_first: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,6 +90,8 @@ pub struct Bar {
     pub level: u8,
 }
 
+/// 설정 창의 강조색
+const FOCUS: (u8, u8, u8) = (74, 140, 250);
 /// 막대 색: Windows 위젯과 같은 여유/주의/위험
 const BAR_COLORS: [(u8, u8, u8); 3] = [(52, 199, 89), (255, 176, 32), (255, 69, 58)];
 /// 그림 높이 (pt)
@@ -176,8 +187,8 @@ impl Ink {
 /// 고른 글자 색: 라벨과 뒤의 값은 같은 색을 옅게
 const DIM_ALPHA: f64 = 0.8;
 
-pub fn text_colors(part: &Part, ink: &Ink) -> (Retained<NSColor>, Retained<NSColor>) {
-    let Some((r, g, b)) = part.ink else { return (ink.label.clone(), ink.value.clone()) };
+pub fn text_colors(item: &Item, ink: &Ink) -> (Retained<NSColor>, Retained<NSColor>) {
+    let Some((r, g, b)) = item.ink else { return (ink.label.clone(), ink.value.clone()) };
     let color = |alpha| NSColor::colorWithSRGBRed_green_blue_alpha(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0, alpha);
     (color(DIM_ALPHA), color(1.0))
 }
@@ -265,6 +276,8 @@ pub enum Mark {
     Dot(Retained<NSColor>, CGRect),
     /// 계정 사이 세로선
     Rule(Retained<NSColor>, CGRect),
+    /// 설정 창 미리 보기에서 고른 계정·그래프의 테두리
+    Outline(CGRect),
 }
 
 /// 그림 전체의 배치 (메뉴 막대 그림의 높이는 HEIGHT)
@@ -286,6 +299,13 @@ impl Layout {
                     color.setFill();
                     let radius = r.size.width.min(r.size.height) / 2.0;
                     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(at(r), radius, radius).fill();
+                }
+                Mark::Outline(r) => {
+                    let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(at(r), 4.0, 4.0);
+                    path.setLineWidth(1.5);
+                    let (r, g, b) = FOCUS;
+                    NSColor::colorWithSRGBRed_green_blue_alpha(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0, 1.0).setStroke();
+                    path.stroke();
                 }
                 Mark::Rule(color, r) => {
                     color.setFill();
@@ -322,7 +342,9 @@ pub fn dot_color(pages: &Pages, i: usize, ink: &Ink) -> Retained<NSColor> {
 /// - 1줄: 그래프를 옆으로 이어 붙임
 /// - 2줄부터: 그래프를 그만큼씩 위아래로 (값과 뒤의 값은 각각 오른쪽 맞춤)
 /// - 하나씩 보기: 맨 왼쪽에 계정 점을 위에서 아래로
-fn layout(Content { parts, pages }: &Content, lines: usize, dark: bool, ink: &Ink) -> Layout {
+///
+/// `focus`는 테두리로 표시할 계정("계정")이나 그래프("계정:라벨")
+fn layout(Content { parts, pages }: &Content, dark: bool, ink: &Ink, focus: &str) -> Layout {
     let mid = HEIGHT / 2.0;
     let mut marks = Vec::new();
     let mut x = 0.0;
@@ -335,6 +357,7 @@ fn layout(Content { parts, pages }: &Content, lines: usize, dark: bool, ink: &In
         x += PAGES_W;
     }
     for (i, part) in parts.iter().enumerate() {
+        let lines = part.lines;
         let per = per_column(part.items.len(), lines);
         let size = &if lines == 1 { ONE_ROW } else { stacked(per) };
         let label_font = NSFont::systemFontOfSize_weight(size.label, unsafe { NSFontWeightMedium });
@@ -346,6 +369,7 @@ fn layout(Content { parts, pages }: &Content, lines: usize, dark: bool, ink: &In
             marks.push(Mark::Rule(ink.divider.clone(), CGRect::new(CGPoint::new(x, mid - RULE_H / 2.0), CGSize::new(1.0, RULE_H))));
             x += 1.0 + GAP_PART;
         }
+        let part_x = x;
         if let Some(img) = logo(part.provider, dark, LOGO, 1.0) {
             marks.push(Mark::Image(img, CGRect::new(CGPoint::new(x, mid - LOGO / 2.0), CGSize::new(LOGO, LOGO))));
             x += LOGO + GAP_LOGO;
@@ -354,14 +378,18 @@ fn layout(Content { parts, pages }: &Content, lines: usize, dark: bool, ink: &In
             let (s, w) = measured(note, &note_font, &ink.alert);
             put(&mut marks, s, &note_font, x, mid);
             x += w;
+            if focus == part.id {
+                marks.push(around(part_x, x, mid, HEIGHT));
+            }
             continue;
         }
-        let (dim, strong) = text_colors(part, ink);
         if lines == 1 {
             for (j, item) in part.items.iter().enumerate() {
+                let (dim, strong) = text_colors(item, ink);
                 if j > 0 {
                     x += if part.items[j - 1].second.is_some() { GAP_ITEM_BOTH } else { GAP_ITEM };
                 }
+                let item_x = x;
                 let (label, w) = measured(&item.label, &label_font, &dim);
                 put(&mut marks, label, &label_font, x, mid);
                 x += w + GAP_CELL;
@@ -378,6 +406,12 @@ fn layout(Content { parts, pages }: &Content, lines: usize, dark: bool, ink: &In
                     put(&mut marks, second, &second_font, x, mid);
                     x += w;
                 }
+                if part.holds(item, focus) {
+                    marks.push(around(item_x, x, mid, HEIGHT - 4.0));
+                }
+            }
+            if focus == part.id {
+                marks.push(around(part_x, x, mid, HEIGHT));
             }
             continue;
         }
@@ -385,14 +419,15 @@ fn layout(Content { parts, pages }: &Content, lines: usize, dark: bool, ink: &In
             if c > 0 {
                 x += GAP_COLUMN;
             }
+            let column_x = x;
             // 하나만 남으면 가운데 한 줄
             let n = column.len();
             let rows: Vec<f64> = (0..n).map(|i| mid + row_gap(n) * ((n - 1) as f64 / 2.0 - i as f64)).collect();
-            let labels: Vec<_> = column.iter().map(|it| measured(&it.label, &label_font, &dim)).collect();
-            let values: Vec<_> = column.iter().map(|it| measured(&it.value, &value_font, &strong)).collect();
+            let labels: Vec<_> = column.iter().map(|it| measured(&it.label, &label_font, &text_colors(it, ink).0)).collect();
+            let values: Vec<_> = column.iter().map(|it| measured(&it.value, &value_font, &text_colors(it, ink).1)).collect();
             let label_w = labels.iter().map(|l| l.1).fold(0.0, f64::max);
             let value_w = values.iter().map(|v| v.1).fold(0.0, f64::max);
-            let seconds: Vec<_> = column.iter().map(|it| it.second.as_ref().map(|s| measured(s, &second_font, &dim))).collect();
+            let seconds: Vec<_> = column.iter().map(|it| it.second.as_ref().map(|s| measured(s, &second_font, &text_colors(it, ink).0))).collect();
             let second_w = seconds.iter().flatten().map(|s| s.1).fold(0.0, f64::max);
             let bar_x = x + label_w + GAP_CELL;
             let value_x = if column.iter().any(|it| it.bar.is_some()) { bar_x + size.bar_w + GAP_CELL } else { bar_x };
@@ -412,6 +447,12 @@ fn layout(Content { parts, pages }: &Content, lines: usize, dark: bool, ink: &In
                     }
                 }
             }
+            if let Some(i) = column.iter().position(|it| part.holds(it, focus)) {
+                marks.push(around(column_x, x, rows[i], row_gap(n).min(HEIGHT - 4.0)));
+            }
+        }
+        if focus == part.id {
+            marks.push(around(part_x, x, mid, HEIGHT));
         }
     }
     if parts.is_empty() {
@@ -424,12 +465,17 @@ fn layout(Content { parts, pages }: &Content, lines: usize, dark: bool, ink: &In
     Layout { marks, width: x.ceil() }
 }
 
+/// `from`부터 `to`까지를 감싸는 테두리 (가운데 높이 `mid`)
+fn around(from: f64, to: f64, mid: f64, height: f64) -> Mark {
+    Mark::Outline(CGRect::new(CGPoint::new(from - 3.0, mid - height / 2.0), CGSize::new(to - from + 6.0, height)))
+}
+
 /// 메뉴 막대 버튼에 그림을 넣음 (글자는 비움).
-pub fn apply(tray: &TrayIcon, content: &Content, lines: usize, dark: bool) {
+pub fn apply(tray: &TrayIcon, content: &Content, dark: bool) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(item) = tray.ns_status_item() else { return };
     let Some(button) = item.button(mtm) else { return };
-    let layout = layout(content, lines, dark, &Ink::system());
+    let layout = layout(content, dark, &Ink::system(), "");
     let size = CGSize::new(layout.width, HEIGHT);
     // AppKit이 메뉴 막대의 모양(밝기)으로 그릴 때마다 부름 → 시스템 색이 그때 정해짐
     let draw = RcBlock::new(move |_: CGRect| {
@@ -490,9 +536,9 @@ fn rgba_bitmap(w: isize, h: isize, stride: isize) -> Option<Retained<NSBitmapIma
     }
 }
 
-pub fn preview(content: &Content, lines: usize, dark: bool) -> Option<Preview> {
+pub fn preview(content: &Content, dark: bool, focus: &str) -> Option<Preview> {
     MainThreadMarker::new()?;
-    let layout = layout(content, lines, dark, &Ink::fixed(dark));
+    let layout = layout(content, dark, &Ink::fixed(dark), focus);
     let size = CGSize::new((layout.width + 2.0 * STRIP_PAD).ceil(), STRIP_H);
     rasterize(size, Some(if dark { [32, 32, 32] } else { [238, 238, 238] }), || layout.draw(STRIP_PAD, (STRIP_H - HEIGHT) / 2.0))
 }

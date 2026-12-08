@@ -42,6 +42,7 @@ pub mod logs;
 pub mod monitors;
 mod net;
 pub mod private_dir;
+pub(crate) mod pace;
 pub mod probe;
 pub mod rabbit;
 pub mod routes;
@@ -60,6 +61,7 @@ mod usage_http;
 mod usage_retry;
 pub mod version;
 pub mod widget_graphs;
+pub mod widget_look;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CODENAME: &str = "Lop";

@@ -30,8 +30,37 @@ fn chip_rows(widths: &[f32], first: f32, room: f32, gap: f32) -> Vec<i32> {
     starts
 }
 
+/// 모양 설정 하나를 본체에 보낼 명령. id가 비어 있으면 위젯 전체 설정, 아니면 그 계정·그래프의 따로 설정
+fn look_command(id: &str, target: &str, key: &str, value: &str) -> Option<Value> {
+    let screen = target == "screen";
+    let parsed = match key {
+        "on" | "bars" => json!(value == "true"),
+        "rows" | "barPx" => json!(value.parse::<f64>().ok().filter(|n| n.is_finite())?),
+        _ => json!(value),
+    };
+    if !id.is_empty() {
+        // 계정·그래프는 순서까지 한 값으로 저장
+        let (key, parsed) = if key == "order" { ("show", json!(if value == "time" { "bothTime" } else { "both" })) } else { (key, parsed) };
+        return Some(json!({"cmd":"accountLook","id":id,"target":target,"key":key,"value":parsed}));
+    }
+    let key = match (key, screen) {
+        ("show", false) => "mode",
+        ("show", true) => "screenWidgetMode",
+        ("order", false) => "valueOrder",
+        ("order", true) => "screenWidgetOrder",
+        ("ink", false) => "menubarInk",
+        ("ink", true) => "screenWidgetInk",
+        ("bars", false) => "bars",
+        ("bars", true) => "screenWidgetBars",
+        ("rows", false) => "menubarRows",
+        ("barPx", false) => "barPx",
+        _ => return None,
+    };
+    Some(json!({"cmd":"pref","key":key,"value":parsed}))
+}
+
 fn wire_actions(view: &SettingsView) {
-    view.on_preview_target(|target| send(json!({"cmd":"widgetPreview","target":target.as_str()})));
+    view.on_preview_target(|target, focus| send(json!({"cmd":"widgetPreview","target":target.as_str(),"focus":focus.as_str()})));
     let actions = view.global::<Actions>();
     actions.on_has_threshold(|values, threshold| values.iter().any(|v| v == threshold));
     actions.on_hex(|text| usagi_core::ui::ink_value(&text).filter(|v| v.starts_with('#')).unwrap_or_default().into());
@@ -47,8 +76,14 @@ fn wire_actions(view: &SettingsView) {
     });
     actions.on_command(|cmd| send(json!({"cmd":cmd.as_str()})));
     actions.on_reset_page(|scope| send(json!({"cmd":"resetPrefs","scope":scope.as_str()})));
-    actions.on_screen_opacity_preview(|percent, active| send(json!({"cmd":"screenWidgetOpacity","value":active.then_some(percent)})));
-    actions.on_widget_bar_preview(|px, active| send(json!({"cmd":"widgetBarLength","value":active.then_some(px)})));
+    actions.on_draft(|key, value| {
+        send(if key.is_empty() { json!({"cmd":"draft"}) } else { json!({"cmd":"draft","set":{"cmd":"pref","key":key.as_str(),"value":value}}) });
+    });
+    actions.on_look(|id, target, key, value, draft| {
+        if let Some(set) = look_command(&id, &target, &key, &value) {
+            send(if draft { json!({"cmd":"draft","set":set}) } else { set });
+        }
+    });
     let weak = view.as_weak();
     actions.on_pick_monitor(move |i| {
         if let Some(value) = weak.upgrade().and_then(|view| view_state::pick_monitor(&view, i as usize)) {
@@ -58,14 +93,11 @@ fn wire_actions(view: &SettingsView) {
     actions.on_pref(|key, value| {
         let key = key.as_str();
         let value = match key {
-            // 갱신 주기(분): 미리 정한 값이나 직접 입력한 값. 화면 위젯 크기·불투명도(%), 줄 수
-            "refresh" | "screenWidgetSize" | "screenWidgetOpacity" | "menubarRows" => value.parse::<f64>().ok().filter(|m| m.is_finite()).map(|m| json!(m)),
-            "monitor" | "side" | "mode" | "valueOrder" | "basis" | "theme" | "logo" | "locale" | "menubarInk" | "widgetView"
-            | "screenWidgetMode" | "screenWidgetOrder" | "screenWidgetInk" | "screenWidgetView" => Some(json!(value.as_str())),
+            // 갱신 주기(분): 미리 정한 값이나 직접 입력한 값. 화면 위젯 크기·불투명도(%)
+            "refresh" | "screenWidgetSize" | "screenWidgetOpacity" => value.parse::<f64>().ok().filter(|m| m.is_finite()).map(|m| json!(m)),
+            "monitor" | "side" | "basis" | "theme" | "logo" | "locale" | "widgetView" | "screenWidgetView" => Some(json!(value.as_str())),
             // 화면 위젯을 처음 위치로
             "screenWidgetAt" => Some(Value::Null),
-            // 막대 길이(px). "default"면 기본으로
-            "barPx" => Some(value.parse::<f64>().ok().filter(|v| v.is_finite()).map_or(Value::Null, |v| json!(v))),
             _ => value.parse::<bool>().ok().map(Value::Bool),
         };
         if let Some(value) = value {
@@ -79,8 +111,6 @@ fn wire_actions(view: &SettingsView) {
             "addNew" => json!({"cmd":cmd,"provider":id,"preferExisting":value=="preferExisting"}),
             "openUsage" | "openGuide" => json!({"cmd":cmd,"provider":id}),
             "loginCode" => json!({"cmd":cmd,"code":value}),
-            "accountInk" => json!({"cmd":cmd,"id":id,"target":"bar","value":value}),
-            "screenAccountInk" => json!({"cmd":"accountInk","id":id,"target":"screen","value":value}),
             "label" => json!({"cmd":"account","id":id,"field":cmd,"value":value}),
             "collapse" => json!({"cmd":cmd,"id":id,"value":value=="true"}),
             // 본체의 답을 기다리지 않고 목록을 바로 옮김. 줄을 빼서 넣으므로 나머지 카드는 그대로 남음

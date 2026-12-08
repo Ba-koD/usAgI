@@ -1,6 +1,6 @@
-use super::{Account, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Look, Meter, MonitorPick, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, Shot, UpdateInfo};
+use super::{Account, Widgets, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Look, Meter, MonitorPick, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, Shot, UpdateInfo};
 use serde_json::Value;
-use slint::{Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use usagi_core::{monitors, tr};
 use usagi_core::alert_rules::{Comparison, Logic, Metric, Rule};
 
@@ -67,7 +67,7 @@ fn compound(rule: Rule, previous: Option<CompoundRule>) -> CompoundRule {
     }
 }
 
-fn meter(v: &Value, previous: Option<Meter>) -> Meter {
+fn meter(v: &Value, previous: Option<Meter>, bar_default: i32) -> Meter {
     let key = text(v, "alertKey");
     let reset_lead_max = usagi_core::engine::reset_lead_max(key);
     let left = flag(v, "left");
@@ -126,6 +126,10 @@ fn meter(v: &Value, previous: Option<Meter>) -> Meter {
         reset: reset.into(),
         bar: flag(v, "bar"),
         screen: flag(v, "screen"),
+        bar_look: look(&v["looks"]["bar"], bar_default),
+        screen_look: look(&v["looks"]["screen"], bar_default),
+        pace: text(v, "pace").into(),
+        runs_out: flag(v, "runsOut"),
         own_basis: flag(v, "hasOwnBasis"),
         alert_on: flag(v, "alertOn"),
         reset_lead_max: reset_lead_max as i32,
@@ -178,7 +182,7 @@ fn ink_color(value: &str) -> slint::Color {
     usagi_core::ui::ink_rgb(value).map_or_else(Default::default, |(r, g, b)| slint::Color::from_rgb_u8(r, g, b))
 }
 
-fn account(v: &Value, previous: Option<Account>) -> Account {
+fn account(v: &Value, tab: String, previous: Option<Account>, bar_default: i32) -> Account {
     let login = &v["login"];
     let probe = &v["probe"];
     let label = text(v, "label");
@@ -213,11 +217,6 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
     .filter(|s| !s.is_empty())
     .collect::<Vec<_>>()
     .join(" · ");
-    let footer = [text(v, "forecast"), text(v, "note")]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
     let retry = if flag(probe, "running") {
         tr!("확인 중…", "Checking…").to_owned()
     } else if let Some(at) = probe["retryAt"].as_str().or_else(|| probe["nextAt"].as_str()) {
@@ -273,7 +272,7 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
     let meters = list(&v["meters"])
         .iter()
         .enumerate()
-        .map(|(i, m)| meter(m, old_meters.row_data(i)))
+        .map(|(i, m)| meter(m, old_meters.row_data(i), bar_default))
         .collect();
     Account {
         id: text(v, "id").into(),
@@ -303,7 +302,7 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
         }
         .into(),
         details: details.into(),
-        footer: footer.into(),
+        footer: text(v, "note").into(),
         refresh_status: refresh_status.into(),
         refreshing: flag(probe, "running"),
         managed: flag(v, "managed"),
@@ -314,40 +313,52 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
         collapsed: flag(v, "collapsed"),
         bar,
         screen,
-        bar_note: graph_note(v, bar, text(v, "ink")).into(),
-        screen_note: graph_note(v, screen, text(v, "screenInk")).into(),
-        bar_ink: text(v, "ink").into(),
-        bar_ink_color: ink_color(text(v, "ink")),
-        screen_ink: text(v, "screenInk").into(),
-        screen_ink_color: ink_color(text(v, "screenInk")),
+        tab: tab.into(),
+        bar_graphs: bar_graphs(v),
+        bar_look: look(&v["looks"]["bar"], bar_default),
+        screen_look: look(&v["looks"]["screen"], bar_default),
         meters: rows(old_meters, meters),
         route_head: text(route, "head").into(),
         routes: rows(old_routes, route_lines),
     }
 }
 
-/// 위젯 설정에서 계정 이름 아래 글자: 그래프 수(하나뿐이면 그래프 이름)와 뺀 정도, 위젯과 다르게 정한 글자 색
-fn graph_note(v: &Value, shown: i32, ink: &str) -> String {
-    let color = match ink {
-        "" | "default" => String::new(),
-        "plain" => tr!(" · 글자 색 기본", " · default text color").into(),
-        "brand" => tr!(" · 글자 색 자동", " · auto text color").into(),
-        hex => tr!(format!(" · 글자 색 {hex}"), format!(" · text color {hex}")),
-    };
-    let graphs = match list(&v["meters"]) {
-        [] => tr!("그래프 없음", "No graphs yet").into(),
-        [one] => text(one, "label").into(),
-        all => {
-            let n = all.len();
-            let left_out = match shown {
-                0 => tr!(" · 모두 제외", " · all left out"),
-                2 => "",
-                _ => tr!(" · 일부 제외", " · some left out"),
-            };
-            tr!(format!("그래프 {n}개{left_out}"), format!("{n} graphs{left_out}"))
-        }
-    };
-    graphs + &color
+fn px(v: &Value, default: i32) -> i32 {
+    v.as_f64().map_or(default, |n| n.round() as i32)
+}
+
+/// 본체가 보낸 모양. 막대 길이를 정하지 않았으면 기본 길이
+fn look(v: &Value, bar_default: i32) -> Look {
+    Look {
+        on: flag(v, "on"),
+        show: ["percent", "time", "both", "bothTime"].iter().position(|s| *s == text(v, "show")).unwrap_or(0) as i32,
+        ink: text(v, "ink").into(),
+        ink_color: ink_color(text(v, "ink")),
+        bars: v["bars"].as_bool().unwrap_or(true),
+        rows: v["rows"].as_i64().or(v["rows"].as_f64().map(|n| n as i64)).unwrap_or(2) as i32,
+        bar_px: px(&v["barPx"], bar_default),
+    }
+}
+
+/// 작업 표시줄 위젯·메뉴 막대에 표시하는 그래프 수
+fn bar_graphs(account: &Value) -> i32 {
+    list(&account["meters"]).iter().filter(|m| flag(m, "bar")).count() as i32
+}
+
+/// 위젯 설정 탭의 짧은 이름: 붙인 이름, 없으면 플랫폼 이름 (이름 없는 계정이 여럿이면 번호)
+fn tab_names(accounts: &[Value]) -> Vec<String> {
+    let plain = |a: &Value| text(a, "label").is_empty().then(|| match text(a, "provider") {
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        _ => "Claude",
+    });
+    (0..accounts.len())
+        .map(|i| match plain(&accounts[i]) {
+            None => text(&accounts[i], "label").to_string(),
+            Some(name) if accounts.iter().filter(|a| plain(a) == Some(name)).count() == 1 => name.to_string(),
+            Some(name) => format!("{name} {}", accounts[..=i].iter().filter(|a| plain(a) == Some(name)).count()),
+        })
+        .collect()
 }
 
 /// 구독 기간 칩: 기간이 끝나는 날을 알 때만 ("구독 기간 ~ 12월 23일(수)")
@@ -483,12 +494,27 @@ pub fn pick_monitor(view: &SettingsView, i: usize) -> Option<Value> {
 pub fn apply(view: &SettingsView, state: &Value) {
     let prefs = &state["prefs"];
     apply_monitors(view, &prefs["monitor"], list(&state["monitors"]));
+    let widgets = view.global::<Widgets>();
+    widgets.set_windows(text(state, "platform") == "windows");
+    widgets.set_bar(text(state, "platform") != "windows" || flag(prefs, "widget"));
+    widgets.set_screen(flag(prefs, "screenWidget"));
+    let bar_default = px(&prefs["barDefault"], 77);
+    widgets.set_bar_default(bar_default);
+    widgets.set_bar_min(px(&prefs["barMin"], 20));
+    widgets.set_bar_max(px(&prefs["barMax"], 240));
+    widgets.set_rows_max(prefs["menubarRowsMax"].as_i64().unwrap_or(6) as i32);
     view.set_prefs(Preferences {
         widget: flag(prefs, "widget"),
         screen_widget: flag(prefs, "screenWidget"),
         screen_size: prefs["screenWidgetSize"].as_f64().unwrap_or(100.0).round() as i32,
-        bar_look: look(&prefs["bar"]),
-        screen_look: look(&prefs["screen"]),
+        bar_look: Look {
+            rows: prefs["menubarRows"].as_i64().unwrap_or(2) as i32,
+            bar_px: px(&prefs["barPx"], bar_default),
+            ..widget_look(&prefs["bar"])
+        },
+        screen_look: widget_look(&prefs["screen"]),
+        bar_one: text(&prefs["bar"], "view") == "one",
+        screen_one: text(&prefs["screen"], "view") == "one",
         screen_opacity: prefs["screenWidgetOpacity"].as_f64().unwrap_or(100.0).round() as i32,
         side: text(prefs, "side").into(),
         theme: match text(prefs, "theme") {
@@ -496,14 +522,8 @@ pub fn apply(view: &SettingsView, state: &Value) {
             _ => "system",
         }
         .into(),
-        bar_px: prefs["barPx"].as_f64().or(prefs["barDefault"].as_f64()).unwrap_or(77.0).round() as i32,
-        bar_min: prefs["barMin"].as_f64().unwrap_or(20.0).round() as i32,
-        bar_max: prefs["barMax"].as_f64().unwrap_or(240.0).round() as i32,
-        bar_default: prefs["barDefault"].as_f64().unwrap_or(77.0).round() as i32,
-        menubar_rows: prefs["menubarRows"].as_i64().unwrap_or(2) as i32,
-        menubar_rows_max: prefs["menubarRowsMax"].as_i64().unwrap_or(6) as i32,
         // 작업 표시줄 위젯·메뉴 막대에 그래프를 가장 많이 표시하는 계정의 그래프 수
-        most_graphs: list(&state["accounts"]).iter().map(|a| list(&a["meters"]).iter().filter(|m| flag(m, "bar")).count()).max().unwrap_or(0) as i32,
+        most_graphs: list(&state["accounts"]).iter().map(bar_graphs).max().unwrap_or(0),
         locale: match text(prefs, "locale") {
             "ko" | "en" => text(prefs, "locale"),
             _ => "system",
@@ -531,11 +551,21 @@ pub fn apply(view: &SettingsView, state: &Value) {
         auto_update: flag(prefs, "autoUpdate"),
     });
     let old = view.get_accounts();
-    let accounts = list(&state["accounts"])
+    let accounts: Vec<Account> = list(&state["accounts"])
         .iter()
+        .zip(tab_names(list(&state["accounts"])))
         .enumerate()
-        .map(|(i, v)| account(v, old.row_data(i).filter(|a| a.id == text(v, "id"))))
+        .map(|(i, (v, tab))| account(v, tab, old.row_data(i).filter(|a| a.id == text(v, "id")), bar_default))
         .collect();
+    // 고른 계정이나 그래프가 없어졌으면 그 위 단계로
+    match accounts.iter().find(|a| a.id == widgets.get_account()) {
+        Some(a) if a.meters.iter().any(|m| m.key == widgets.get_graph()) => {}
+        Some(_) => widgets.set_graph("".into()),
+        None => {
+            widgets.set_graph("".into());
+            widgets.set_account("".into());
+        }
+    }
     view.set_accounts(rows(old, accounts));
     let inactive_profiles = list(&state["inactiveProfiles"]).iter().filter_map(Value::as_str).map(SharedString::from).collect();
     view.set_inactive_profiles(rows(view.get_inactive_profiles(), inactive_profiles));
@@ -660,21 +690,20 @@ pub fn location_note(state: &Value) -> String {
     )
 }
 
-fn look(v: &Value) -> Look {
-    Look {
-        mode: text(v, "mode").into(),
-        order: text(v, "order").into(),
-        ink: text(v, "ink").into(),
-        ink_color: ink_color(text(v, "ink")),
-        bars: v["bars"].as_bool().unwrap_or(true),
-        view: text(v, "view").into(),
-    }
+/// 위젯 전체의 모양: 표시 값과 순서를 따로 저장함
+fn widget_look(v: &Value) -> Look {
+    let show = match (text(v, "mode"), text(v, "order")) {
+        ("both", "time") => "bothTime",
+        (mode, _) => mode,
+    };
+    look(&serde_json::json!({"show": show, "ink": v["ink"], "bars": v["bars"]}), 0)
 }
 
 /// 본체가 그려 보낸 위젯 그림 (target: 작업 표시줄 위젯·메뉴 막대 "bar", 화면 위젯 "screen"). {keep}이면 그대로 두고, 없으면 비움. squeeze는 실제 위젯이 자리가 모자라 줄어든 정도 (0~3)
 pub fn apply_widget_preview(view: &SettingsView, preview: &Value) {
-    view.set_widget_squeeze(preview["squeeze"].as_i64().unwrap_or(0) as i32);
-    view.set_widget_squeeze_some(preview["squeezeSome"].as_bool().unwrap_or(false));
+    let widgets = view.global::<Widgets>();
+    widgets.set_squeeze(preview["squeeze"].as_i64().unwrap_or(0) as i32);
+    widgets.set_squeeze_some(preview["squeezeSome"].as_bool().unwrap_or(false));
     match preview {
         Value::Object(p) if p.contains_key("rgba") => {
             let (w, h) = (p["w"].as_u64().unwrap_or(0) as u32, p["h"].as_u64().unwrap_or(0) as u32);
@@ -686,13 +715,13 @@ pub fn apply_widget_preview(view: &SettingsView, preview: &Value) {
                 (shot.source, shot.has) = (slint::Image::from_rgba8_premultiplied(buffer), true);
                 (shot.width, shot.height) = (w as f32 / scale, h as f32 / scale);
             }
-            if text(preview, "target") == "screen" { view.set_card_shot(shot) } else { view.set_bar_shot(shot) }
+            if text(preview, "target") == "screen" { widgets.set_card_shot(shot) } else { widgets.set_bar_shot(shot) }
         }
         Value::Object(_) => {}
         _ => {
-            if view.get_bar_shot().has || view.get_card_shot().has {
-                view.set_bar_shot(Shot::default());
-                view.set_card_shot(Shot::default());
+            if widgets.get_bar_shot().has || widgets.get_card_shot().has {
+                widgets.set_bar_shot(Shot::default());
+                widgets.set_card_shot(Shot::default());
             }
         }
     }
@@ -709,6 +738,34 @@ mod tests {
         assert_eq!(crate::chip_rows(&[70.0, 70.0, 100.0, 90.0], 150.0, 200.0, 6.0), [0, 2, 4]);
         assert_eq!(crate::chip_rows(&[70.0, 70.0, 100.0, 90.0], 140.0, 180.0, 6.0), [0, 1, 3, 4]);
         assert_eq!(crate::chip_rows(&[300.0, 300.0], 100.0, 100.0, 6.0), [0, 1, 2], "좁아도 한 줄에 하나씩");
+    }
+
+    #[test]
+    fn looks_read_back_what_the_window_sends() {
+        let mut own = serde_json::Map::new();
+        for (key, value) in [("on", "true"), ("show", "both"), ("order", "time"), ("ink", "#FF8800"), ("bars", "false"), ("rows", "4"), ("barPx", "120")] {
+            let set = crate::look_command("claude-1:주간", "bar", key, value).unwrap();
+            assert_eq!((&set["cmd"], &set["id"], &set["target"]), (&json!("accountLook"), &json!("claude-1:주간"), &json!("bar")));
+            own.insert(text(&set, "key").into(), set["value"].clone());
+        }
+        let l = look(&Value::Object(own), 76);
+        assert_eq!((l.on, l.show, l.ink.as_str(), l.bars, l.rows, l.bar_px), (true, 3, "#FF8800", false, 4, 120));
+        assert_eq!(l.ink_color, slint::Color::from_rgb_u8(0xFF, 0x88, 0x00));
+        assert_eq!(look(&json!({"barPx": null}), 76).bar_px, 76, "정하지 않은 막대 길이는 기본 길이");
+        // 위젯 전체는 원래 설정으로
+        let whole = |target: &str, key: &str, value: &str| crate::look_command("", target, key, value).map(|v| (text(&v, "key").to_string(), v["value"].clone()));
+        assert_eq!(whole("bar", "show", "both"), Some(("mode".into(), json!("both"))));
+        assert_eq!(whole("screen", "order", "time"), Some(("screenWidgetOrder".into(), json!("time"))));
+        assert_eq!(whole("bar", "rows", "3"), Some(("menubarRows".into(), json!(3.0))));
+        assert_eq!(whole("screen", "rows", "3"), None, "화면 위젯은 줄 수가 없음");
+        assert_eq!(widget_look(&json!({"mode": "both", "order": "time"})).show, 3);
+        assert_eq!(widget_look(&json!({"mode": "time", "order": "time"})).show, 1);
+    }
+
+    #[test]
+    fn tabs_number_only_accounts_that_would_look_the_same() {
+        let a = |provider: &str, label: &str| json!({"provider": provider, "label": label});
+        assert_eq!(tab_names(&[a("claude", ""), a("codex", ""), a("claude", "회사"), a("claude", "")]), ["Claude 1", "Codex", "회사", "Claude 2"]);
     }
 
     #[test]

@@ -103,6 +103,10 @@ pub(crate) fn opacity_percent(value: f64) -> f64 {
     value.round().clamp(10.0, 100.0)
 }
 
+pub fn opacity(state: &State) -> f64 {
+    opacity_percent(state.pref_f64("screenWidgetOpacity").unwrap_or(100.0))
+}
+
 /// 카드 바탕색: 작업 표시줄·메뉴 막대 미리 보기와 같은 색 (글자 색 안내가 그대로 맞게)
 pub fn background(light: bool) -> (u8, u8, u8) {
     if light { (238, 238, 238) } else { (32, 32, 32) }

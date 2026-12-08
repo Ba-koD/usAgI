@@ -4,10 +4,10 @@
 //! 메뉴처럼 메시지 루프를 도는 호출 중에는 APP이 빌려져 있으므로
 //! 그 사이 들어온 메시지는 기본 처리로 넘어갑니다 (타이머/스냅숏은 곧 다시 옴).
 
-use crate::screen_widget::{Release as CardRelease, ScreenWidget};
+use crate::screen_widget::{Release as CardRelease, ScreenWidget, Zone};
 use crate::settings::{self, SettingsWindow, WM_IPC};
 use crate::tray::{Tray, WM_TRAY};
-use crate::widget::{Content, Row, Section, Show, Side, Squeeze, Widget};
+use crate::widget::{Content, Row, Section, Side, Squeeze, Widget};
 use crate::win::{self, wide, Rgb};
 use serde_json::json;
 use std::cell::RefCell;
@@ -24,6 +24,7 @@ use usagi_core::texts::{self, ValueMode};
 use usagi_core::ui::TextInk;
 use usagi_core::update::Release;
 use usagi_core::widget_graphs::{self, account_shown, graph_shown, Shown, Target};
+use usagi_core::widget_look::{self, Look, Show};
 use usagi_core::{rabbit, time};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -119,16 +120,6 @@ struct App {
 impl App {
     // -------------------------------------------------------------- 설정값
 
-    fn show(&self, target: Target) -> Show {
-        if self.ctl.both_mode(target) {
-            Show::Both { time_first: self.ctl.time_first(target) }
-        } else if self.ctl.time_mode(target) {
-            Show::Time
-        } else {
-            Show::Percent
-        }
-    }
-
     /// 그래프별 기준 (따로 정하지 않았으면 전체 기준)
     fn meter_left(&self, key: &str) -> bool {
         usagi_core::ui::meter_left(self.ctl.state(), key)
@@ -173,13 +164,9 @@ impl App {
             }
         }
         let (on, side) = (self.widget_on(), self.side());
-        let bar = self.ctl.widget_bar_px().map(|v| v as f32);
-        let bars = self.ctl.bars(Target::Bar);
         for w in &mut self.widgets {
             w.enabled = on;
             w.side = side;
-            w.bar_px = bar;
-            w.bars = bars;
             w.reposition();
         }
         // 왼쪽 배치는 시작 버튼 앞의 공간만 사용.
@@ -242,13 +229,6 @@ impl App {
         }
     }
 
-    fn sync_bar_length(&mut self) {
-        let bar = self.ctl.widget_bar_px().map(|v| v as f32);
-        for widget in &mut self.widgets {
-            widget.bar_px = bar;
-        }
-    }
-
     // -------------------------------------------------------------- 그리기
 
     /// 위젯에 보일 내용: 계정마다 이 위젯에 넣은 그래프의 라벨·값·비율
@@ -264,27 +244,31 @@ impl App {
                     .filter(|p| account_shown(self.ctl.state(), target, &p.account_id, p.meters.iter().map(|m| m.label.as_str())) != Shown::None)
                     .map(|p| {
                         // 글자 색. Codex 대표 색은 흑백 로고라 작업 표시줄 밝기에 맞춘 색 (기본과 같음)
-                        let ink = match usagi_core::ui::text_ink(self.ctl.state(), target, &p.account_id) {
+                        let color = |look: Look| match look.ink {
                             TextInk::Plain => None,
                             TextInk::Brand => usagi_core::logos::brand_color(p.id),
                             TextInk::Custom(r, g, b) => Some((r, g, b)),
                         };
+                        let look = widget_look::account(self.ctl.widget_state(), target, &p.account_id);
+                        let ink = color(look);
                         // 로그아웃: 예전 값 대신 "로그인 필요"
                         if s.logged_out(&p.account_id) {
-                            return Section { id: p.id, key: p.account_id.clone(), rows: Vec::new(), note: Some(texts::login_needed().into()), ink };
+                            return Section { id: p.id, key: p.account_id.clone(), rows: Vec::new(), note: Some(texts::login_needed().into()), ink, look };
                         }
                         // 마지막 확인 실패: 예전 값 대신 "연결 오류" 등
                         if let Some(trouble) = p.trouble {
-                            return Section { id: p.id, key: p.account_id.clone(), rows: Vec::new(), note: Some(trouble.text().into()), ink };
+                            return Section { id: p.id, key: p.account_id.clone(), rows: Vec::new(), note: Some(trouble.text().into()), ink, look };
                         }
                         let rows: Vec<Row> = p
                             .meters
                             .iter()
                             .filter(|m| graph_shown(self.ctl.state(), target, &usagi_core::engine::alert_key(&p.account_id, &m.label)))
                             .map(|m| {
-                                let left = self.meter_left(&usagi_core::engine::alert_key(&p.account_id, &m.label));
-                                let show = self.show(target);
-                                let percent = m.exact && matches!(show, Show::Percent | Show::Both { time_first: false });
+                                let key = usagi_core::engine::alert_key(&p.account_id, &m.label);
+                                let left = self.meter_left(&key);
+                                let own = widget_look::graph(self.ctl.widget_state(), target, &key).map(|look| (look, color(look)));
+                                let show = own.map_or(look, |o| o.0).show;
+                                let percent = m.exact && !show.time_first();
                                 let usage = texts::fmt_usage(m.ratio, left);
                                 // 값을 모르면 "–" 하나만
                                 let time = texts::meter_value(m, ValueMode::Remaining, now);
@@ -295,25 +279,25 @@ impl App {
                                 let short = (show != Show::Percent)
                                     .then(|| m.resets_at.filter(|&r| m.exact && r > now).map(|r| texts::fmt_hm_short(r - now)))
                                     .flatten();
-                                Row { key: m.label.clone(), label, value, ratio: if m.exact { m.ratio } else { 0.0 }, known: m.exact, left, percent, second, short }
+                                Row { key: m.label.clone(), label, value, ratio: if m.exact { m.ratio } else { 0.0 }, known: m.exact, left, percent, second, short, own }
                             })
                             .collect();
-                        Section { id: p.id, key: p.account_id.clone(), rows, note: None, ink }
+                        Section { id: p.id, key: p.account_id.clone(), rows, note: None, ink, look }
                     })
                     .collect()
             })
             .unwrap_or_default()
     }
 
-    /// 위젯 하나에 보일 내용 (하나씩 볼 때의 계정 목록 포함)
-    fn widget_content(&self, target: Target, now: f64) -> Content {
+    /// 위젯 하나에 보일 내용 (하나씩 볼 때의 계정 목록 포함). `focus`는 설정 창 미리 보기에서 고른 계정
+    fn widget_content(&self, target: Target, now: f64, focus: &str) -> Content {
         let mut sections = self.widget_sections(target, now);
         let accounts: Vec<_> = sections.iter().map(|s| (s.key.as_str(), s.level())).collect();
-        let pages = widget_graphs::pages(self.ctl.state(), target, &accounts);
+        let pages = widget_graphs::pages(self.ctl.state(), target, &accounts, focus);
         if let (Target::Bar, Some(pages)) = (target, &pages) {
             sections = vec![sections.swap_remove(pages.current)];
         }
-        Content { sections, pages, lines: widget_graphs::lines(self.ctl.state()), rabbit: None, ink: self.ink, show: self.show(target) }
+        Content { sections, pages, rabbit: None, ink: self.ink }
     }
 
     /// 하나씩 보는 위젯을 다음(`back`은 이전) 계정으로. 넘길 계정이 없으면 false
@@ -323,6 +307,13 @@ impl App {
         let turned = !fx.is_empty();
         self.run(fx);
         turned
+    }
+
+    /// 하나씩 보는 화면 위젯에서 누른 아이콘의 계정으로
+    fn go_to_account(&mut self, to: usize) {
+        let ids: Vec<String> = self.widget_sections(Target::Screen, time::now()).into_iter().map(|s| s.key).collect();
+        let fx = self.ctl.go_to_account(Target::Screen, &ids, to);
+        self.run(fx);
     }
 
     /// 위젯 우클릭: 퍼센트 ↔ 남은 시간, 둘 다 보는 중이면 순서 바꾸기
@@ -368,24 +359,23 @@ impl App {
             self.preview_sent.set(0);
             return None;
         };
-        let content = self.widget_content(target, time::now());
+        let focus = self.ctl.preview_focus();
+        let content = self.widget_content(target, time::now(), focus);
         if content.sections.is_empty() {
             self.preview_sent.set(0);
             return None;
         }
-        let bars = self.ctl.bars(target);
-        let bar_px = self.ctl.widget_bar_px().map(|v| v as f32);
-        let zoom = usagi_core::screen_widget::zoom(self.ctl.state()) as f32;
+        let zoom = usagi_core::screen_widget::zoom(self.ctl.widget_state()) as f32;
         let scale = win::taskbar_dpi() as f32 / 96.0;
         let light = win::taskbar_is_light();
-        let key = hash_of(&(format!("{target:?}{zoom}{content:?}"), bars, bar_px.map(|v| v as i32), light, (scale * 100.0) as i32)) | 1;
+        let key = hash_of(&(format!("{target:?}{zoom}{focus}{content:?}"), light, (scale * 100.0) as i32)) | 1;
         if self.preview_sent.get() == key {
             return Some(json!({ "keep": true }));
         }
         self.preview_sent.set(key);
         let mut preview = match target {
-            Target::Bar => crate::widget::preview_json(&content, bars, bar_px, scale, light),
-            Target::Screen => crate::widget::image_json(&crate::screen_widget::preview(&content, bars, scale * zoom, light), scale, light),
+            Target::Bar => crate::widget::preview_json(&content, scale, light, focus),
+            Target::Screen => crate::widget::image_json(&crate::screen_widget::preview(&content, scale * zoom, light, focus), scale, light),
         };
         preview["target"] = json!(target.keys().name);
         Some(preview)
@@ -408,15 +398,15 @@ impl App {
         if enabled && (self.widget_dirty || animating || now - self.last_widget >= 1.0) {
             self.widget_dirty = false;
             self.last_widget = now;
-            let bar = bar_on.then(|| self.widget_content(Target::Bar, now));
-            let card = self.screen.is_some().then(|| self.widget_content(Target::Screen, now));
+            let bar = bar_on.then(|| self.widget_content(Target::Bar, now, ""));
+            let card = self.screen.is_some().then(|| self.widget_content(Target::Screen, now, ""));
             if let Some(content) = bar {
                 for w in self.widgets.iter_mut().filter(|w| w.enabled) {
                     w.update(content.clone());
                 }
             }
             if let (Some(w), Some(content)) = (&mut self.screen, card) {
-                w.update(&content, self.ctl.state(), self.ctl.bars(Target::Screen), self.ctl.screen_widget_opacity(), win::taskbar_is_light());
+                w.update(&content, self.ctl.widget_state(), win::taskbar_is_light());
             }
             self.push_squeeze();
         }
@@ -462,8 +452,7 @@ impl App {
             match e {
                 Effect::Push => push = true,
                 Effect::Redraw => self.redraw(),
-                Effect::WidgetBarLength => {
-                    self.sync_bar_length();
+                Effect::Preview => {
                     self.redraw();
                     if let Some(settings) = &self.settings {
                         if let Some(preview) = self.widget_preview().filter(|p| !p["keep"].as_bool().unwrap_or(false)) {
@@ -472,9 +461,7 @@ impl App {
                     }
                 }
                 Effect::PlatformPref(key) => {
-                    if key == "barPx" {
-                        self.sync_bar_length();
-                    } else if matches!(key.as_str(), "widget" | "side" | "monitor" | "bars") {
+                    if matches!(key.as_str(), "widget" | "side" | "monitor") {
                         self.sync_widgets();
                     }
                     if matches!(key.as_str(), "widget" | "screenWidget") {
@@ -701,8 +688,10 @@ impl App {
 
     fn handle_screen_widget(&mut self, msg: u32, lp: LPARAM) -> Option<LRESULT> {
         let at = (lp as i16 as i32, (lp >> 16) as i16 as i32);
-        let gear = self.screen.as_ref()?.over_gear(at);
-        if msg == WM_LBUTTONDBLCLK && !gear && self.double_click(Target::Screen) {
+        let w = self.screen.as_ref()?;
+        // 단추나 아이콘을 빨리 두 번 누른 것은 더블클릭이 아님
+        let on_card = w.zone(at) == Zone::Card && w.pressed == Zone::Card;
+        if msg == WM_LBUTTONDBLCLK && on_card && self.double_click(Target::Screen) {
             return Some(0);
         }
         if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
@@ -720,8 +709,9 @@ impl App {
                         self.ctl.move_screen_widget(&spot);
                         self.redraw();
                     }
-                    Some(CardRelease::Click) => self.turned = self.turn_account(Target::Screen, false),
-                    Some(CardRelease::Settings) => self.open_settings(),
+                    Some(CardRelease::Click(Zone::Card)) => self.turned = self.turn_account(Target::Screen, false),
+                    Some(CardRelease::Click(Zone::Account(i))) => self.go_to_account(i),
+                    Some(CardRelease::Click(Zone::Gear)) => self.open_settings(),
                     None => {}
                 }
             }

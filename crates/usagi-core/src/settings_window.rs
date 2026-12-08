@@ -69,8 +69,16 @@ impl SettingsWindow {
         })
     }
 
+    /// 슬라이더를 빨리 끌어 밀린 값은 건너뛰고 마지막 것만 (그리는 것이 손을 못 따라가 늦어지지 않게)
     pub fn next_command(&self) -> Option<String> {
-        self.incoming.try_recv().ok()
+        let mut next = self.incoming.try_recv().ok()?;
+        while next.starts_with(r#"{"cmd":"draft","set""#) {
+            match self.incoming.try_recv() {
+                Ok(later) => next = later,
+                Err(_) => break,
+            }
+        }
+        Some(next)
     }
 
     pub fn push(&self, state: String) {

@@ -140,6 +140,22 @@ export component UiButton inherits ClickTarget {
     }
 }
 
+// 고르기 칸의 한 칸. own은 따로 정한 것이 있다는 파란 점, faded는 지금 표시하지 않는 항목
+export component SegmentKey inherits ClickTarget {
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> own;
+    in property <bool> faded;
+    label: root.text; border-radius: 6px; border-width: self.focused ? 1px : 0px; border-color: Theme.accent;
+    background: root.active ? Theme.selected : self.hovered ? Theme.track : transparent;
+    animate background { duration: 150ms; }
+    HorizontalLayout { padding-left: 12px; padding-right: 12px; spacing: 6px; alignment: root.own ? LayoutAlignment.center : LayoutAlignment.stretch;
+        Text { text: root.text; color: root.active ? Theme.ink : Theme.sub; opacity: root.faded ? 0.55 : 1;
+            font-size: Theme.size-body; vertical-alignment: center; horizontal-alignment: center; overflow: elide; accessible-role: none; }
+        if root.own: CenterItem { Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent; } }
+    }
+}
+
 export component Segments inherits Rectangle {
     in property <[string]> options;
     in property <int> index;
@@ -147,16 +163,7 @@ export component Segments inherits Rectangle {
     callback selected(int);
     height: 36px; border-radius: 9px; border-width: 1px; border-color: Theme.line; background: Theme.segment;
     HorizontalLayout { padding: 3px; spacing: 2px;
-        for title[i] in root.options: ClickTarget {
-            label: title; enabled: root.enabled; border-radius: 6px; border-width: self.focused ? 1px : 0px; border-color: Theme.accent;
-            background: i == root.index ? Theme.selected : self.hovered ? Theme.track : transparent;
-            animate background { duration: 150ms; }
-            clicked => { root.selected(i); }
-            HorizontalLayout { padding-left: 12px; padding-right: 12px;
-                Text { text: title; color: i == root.index ? Theme.ink : Theme.sub;
-                    font-size: Theme.size-body; vertical-alignment: center; horizontal-alignment: center; accessible-role: none; }
-            }
-        }
+        for title[i] in root.options: SegmentKey { text: title; active: i == root.index; enabled: root.enabled; clicked => { root.selected(i); } }
     }
 }
 
@@ -185,24 +192,20 @@ export component NavItem inherits ClickTarget {
     in property <string> text;
     in property <image> icon;
     in property <bool> active;
-    // 하위 항목을 보고 있음 (바탕은 하위 항목에만)
-    in property <bool> within;
-    // 하위 항목: 아이콘 없이 낮게
-    in property <bool> sub;
     in property <float> label-opacity;
-    label: text; height: root.sub ? 34px : 40px;
+    label: text; height: 40px;
     background: active ? Theme.soft : self.hovered ? Theme.track : transparent;
     animate background { duration: 150ms; }
     border-color: Theme.accent; border-width: self.focused ? 1px : 0px; border-radius: 8px;
-    if active && !sub: Rectangle { x: 0; width: 3px; height: 18px; background: Theme.accent; border-radius: 2px; }
-    if !root.sub: Image {
+    if active: Rectangle { x: 0; width: 3px; height: 18px; background: Theme.accent; border-radius: 2px; }
+    Image {
         x: 13px; width: 18px; height: 18px;
-        source: root.icon; colorize: root.active || root.within ? Theme.accent : Theme.sub;
+        source: root.icon; colorize: root.active ? Theme.accent : Theme.sub;
     }
     Text {
-        x: root.sub ? 12px : 44px; width: max(0px, parent.width - self.x - 8px); height: parent.height;
+        x: 44px; width: max(0px, parent.width - self.x - 8px); height: parent.height;
         opacity: root.label-opacity; overflow: clip;
         text: root.text; font-size: Theme.size-body;
-        color: root.active || root.within ? Theme.ink : Theme.sub; vertical-alignment: center; accessible-role: none;
+        color: root.active ? Theme.ink : Theme.sub; vertical-alignment: center; accessible-role: none;
     }
 }

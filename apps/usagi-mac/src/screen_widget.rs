@@ -2,10 +2,10 @@
 //!
 //! - 메뉴 막대와 같은 사용량. 그래프·표시 값·글자 색·막대는 따로 정함 (usagi-core widget_graphs). 자리가 넉넉해서 라벨과 시간은 전체 이름으로
 //! - 끌어서 이동, 톱니바퀴나 더블클릭: 설정 창, 우클릭: 표시 값 전환. 포커스는 가져가지 않음
-//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정. 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
+//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정, 아래 아이콘을 클릭하면 그 계정. 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
 //! - 모든 데스크탑과 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위). 설정 창을 쓰는 동안만 설정 창 바로 뒤로
 
-use crate::title::{bar, dot_color, gear, logo, measured, put, text_colors, Content, Ink, Layout, Mark, Size};
+use crate::title::{bar, dot_color, gear, logo, measured, put, text_colors, Content, Ink, Item, Layout, Mark, Size};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
@@ -16,10 +16,11 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use usagi_core::config::State;
 use usagi_core::screen_widget::{self, Rect, Screen, Spot};
 use usagi_core::texts;
+use usagi_core::widget_look::Show;
 
 // 크기 (pt, 보통 크기 기준). Windows 화면 위젯과 같은 값
 const PAD_X: f64 = 10.0;
@@ -53,6 +54,16 @@ pub enum Action {
     RightClick,
     DoubleClick,
     Gear,
+    /// 하나씩 볼 때 아래쪽 아이콘 클릭 (몇 번째 계정인지)
+    Account(usize),
+}
+
+/// 카드에서 누르는 자리
+#[derive(Clone, Copy, PartialEq)]
+enum Zone {
+    Card,
+    Gear,
+    Account(usize),
 }
 
 /// 끌기 시작할 때의 마우스와 창 위치, 옮겼는지
@@ -82,9 +93,9 @@ struct Ivars {
     paged: Cell<bool>,
     /// 마지막으로 누른 시각 (초)
     pressed: Cell<f64>,
-    /// 설정 단추를 누를 수 있는 자리 (왼쪽 아래가 원점), 거기를 눌렀는지
-    gear: Cell<CGRect>,
-    on_gear: Cell<bool>,
+    /// 단추와 아이콘을 누를 수 있는 자리 (왼쪽 아래가 원점), 마지막으로 누른 자리
+    zones: RefCell<Vec<(CGRect, Zone)>>,
+    zone: Cell<Zone>,
     act: Box<dyn Fn(Action)>,
 }
 
@@ -107,11 +118,12 @@ define_class!(
             // 계정을 이어서 넘기는 클릭은 더블클릭보다 느림
             let since = event.timestamp() - self.ivars().pressed.replace(event.timestamp());
             let quick = since <= NSEvent::doubleClickInterval() * 0.6;
-            let (at, gear) = (event.locationInWindow(), self.ivars().gear.get());
+            let at = event.locationInWindow();
             let inside = |v: f64, from: f64, len: f64| (from..from + len).contains(&v);
-            let on_gear = inside(at.x, gear.origin.x, gear.size.width) && inside(at.y, gear.origin.y, gear.size.height);
-            self.ivars().on_gear.set(on_gear);
-            if event.clickCount() == 2 && !on_gear && (quick || !self.ivars().paged.get()) {
+            let zone = self.ivars().zones.borrow().iter().find(|(r, _)| inside(at.x, r.origin.x, r.size.width) && inside(at.y, r.origin.y, r.size.height)).map_or(Zone::Card, |z| z.1);
+            // 단추나 아이콘을 빨리 두 번 누른 것은 더블클릭이 아님
+            let on_card = self.ivars().zone.replace(zone) == Zone::Card && zone == Zone::Card;
+            if event.clickCount() == 2 && on_card && (quick || !self.ivars().paged.get()) {
                 self.ivars().drag.set(None);
                 (self.ivars().act)(Action::DoubleClick);
             } else if let Some(window) = self.window() {
@@ -134,7 +146,12 @@ define_class!(
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _event: &NSEvent) {
             if let Some((_, _, moved)) = self.ivars().drag.take() {
-                (self.ivars().act)(if moved { Action::Moved } else if self.ivars().on_gear.get() { Action::Gear } else { Action::Click });
+                (self.ivars().act)(match self.ivars().zone.get() {
+                    _ if moved => Action::Moved,
+                    Zone::Card => Action::Click,
+                    Zone::Gear => Action::Gear,
+                    Zone::Account(i) => Action::Account(i),
+                });
             }
         }
 
@@ -174,14 +191,14 @@ impl ScreenWidget {
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(true);
-        let view = CardView::alloc(mtm).set_ivars(Ivars { drag: Cell::new(None), paged: Cell::new(false), pressed: Cell::new(0.0), gear: Cell::new(CGRect::ZERO), on_gear: Cell::new(false), act: Box::new(act) });
+        let view = CardView::alloc(mtm).set_ivars(Ivars { drag: Cell::new(None), paged: Cell::new(false), pressed: Cell::new(0.0), zones: RefCell::new(Vec::new()), zone: Cell::new(Zone::Card), act: Box::new(act) });
         let view: Retained<CardView> = unsafe { msg_send![super(view), initWithFrame: frame] };
         panel.setContentView(Some(&view));
         Some(Self { panel, view, drawn: String::new(), under: None })
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 끄는 동안에는 건드리지 않음 (놓을 때 다시 불림)
-    pub fn update(&mut self, content: &Content, state: &State, opacity: f64, dark: bool) {
+    pub fn update(&mut self, content: &Content, state: &State, dark: bool) {
         if self.view.ivars().drag.get().is_some() {
             return;
         }
@@ -194,9 +211,8 @@ impl ScreenWidget {
         let zoom = screen_widget::zoom(state);
         let drawn = format!("{}{zoom}{dark}{}", content.sig(), usagi_core::i18n::lang().code());
         if drawn != self.drawn {
-            let (layout, size, gear) = layout(content, zoom, dark);
-            let pad = GEAR_PAD * zoom;
-            self.view.ivars().gear.set(CGRect::new(CGPoint::new(gear.x - pad, gear.y - pad), CGSize::new(ICON * zoom + 2.0 * pad, ICON * zoom + 2.0 * pad)));
+            let (layout, size, zones) = layout(content, zoom, dark, "");
+            self.view.ivars().zones.replace(zones);
             let draw = RcBlock::new(move |_: CGRect| {
                 draw(&layout, size, zoom, dark);
                 Bool::YES
@@ -206,7 +222,7 @@ impl ScreenWidget {
             self.panel.invalidateShadow();
             self.drawn = drawn;
         }
-        self.panel.setAlphaValue(opacity / 100.0);
+        self.panel.setAlphaValue(screen_widget::opacity(state) / 100.0);
         let size = self.panel.frame().size;
         let (screens, top) = screens(self.panel.mtm());
         if let Some((_, r)) = screen_widget::place(state, &screens, |_| (size.width, size.height)) {
@@ -282,8 +298,8 @@ fn screens(mtm: MainThreadMarker) -> (Vec<Screen>, f64) {
     (list, top)
 }
 
-/// 계정마다 로고와 그래프 한 줄씩. 값 칸은 가장 긴 글자 기준이라 값이 바뀌어도 카드 너비가 그대로. (배치, 카드 크기, 설정 단추의 왼쪽 아래)
-fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout, CGSize, CGPoint) {
+/// 계정마다 로고와 그래프 한 줄씩. 값 칸은 가장 긴 글자 기준이라 값이 바뀌어도 카드 너비가 그대로. (배치, 카드 크기, 누를 수 있는 자리)
+fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool, focus: &str) -> (Layout, CGSize, Vec<(CGRect, Zone)>) {
     let z = |v: f64| v * zoom;
     let size = Size { label: z(12.0), value: z(13.0), second: z(11.0), note: z(12.0), bar_w: z(BAR_W).round(), bar_h: z(5.0).round() };
     let ink = Ink::fixed(dark);
@@ -297,15 +313,16 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
     let items = || parts.iter().flat_map(|p| &p.items);
     let percents = ["100%".to_string(), texts::fmt_usage(1.0, false)];
     let times = [texts::fmt_hm(23.0 * 3600.0 + 59.0 * 60.0), texts::fmt_hm(6.0 * 86400.0 + 23.0 * 3600.0)];
-    let time_first = items().any(|i| i.time_first);
-    let (first, second) = if time_first { (&times, &percents) } else { (&percents, &times) };
-    let first_w = widest(first, &value_font);
-    let second_w = if items().any(|i| i.second.is_some()) { widest(second, &second_font) } else { 0.0 };
     let label_w = items().map(|i| width(&i.label, &label_font)).fold(0.0, f64::max).ceil();
     let note_w = parts.iter().filter_map(|p| p.note.as_deref()).map(|n| width(n, &note_font)).fold(0.0, f64::max).ceil();
-    let bar_span = if items().any(|i| i.bar.is_some()) { size.bar_w + z(VALUE_GAP) } else { 0.0 };
-    let second_span = if second_w > 0.0 { z(SECOND_GAP) + second_w } else { 0.0 };
-    let graphs = if label_w > 0.0 { label_w + z(LABEL_GAP) + bar_span + first_w + second_span } else { 0.0 };
+    // 그래프의 값 칸 너비: 앞의 값, 간격을 더한 뒤의 값 (둘 다 볼 때만)
+    let values = |item: &Item| {
+        let (first, second) = if item.show.time_first() { (&times, &percents) } else { (&percents, &times) };
+        (widest(first, &value_font), if matches!(item.show, Show::Both { .. }) { z(SECOND_GAP) + widest(second, &second_font) } else { 0.0 })
+    };
+    // 막대를 뺀 너비
+    let plain = |v: (f64, f64)| label_w + z(LABEL_GAP) + v.0 + v.1;
+    let inner = items().map(|i| plain(values(i)) + if i.bar.is_some() { size.bar_w + z(VALUE_GAP) } else { 0.0 }).fold(note_w, f64::max);
 
     let left = z(PAD_X + LOGO + LOGO_GAP);
     let lines = parts.iter().map(|p| p.items.len().max(1));
@@ -315,7 +332,7 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
         // 설정 단추는 마지막 계정 로고 아래 빈자리에. 그래프가 하나뿐이면 자리가 없어 한 줄 더
         None => (lines.sum(), (parts.len() - 1) as f64 * SECTION_GAP + if parts.last().is_some_and(|p| p.items.len() > 1) { 0.0 } else { ROW_H }),
     };
-    let card = CGSize::new((left + graphs.max(note_w) + z(PAD_X)).ceil(), z(2.0 * PAD_Y + rows as f64 * ROW_H + rest).ceil());
+    let card = CGSize::new((left + inner + z(PAD_X)).ceil(), z(2.0 * PAD_Y + rows as f64 * ROW_H + rest).ceil());
     let right = card.width - z(PAD_X);
     let mut marks = Vec::new();
     // 하나씩 볼 때는 아이콘 줄 오른쪽 끝
@@ -323,6 +340,9 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
         Some(_) => CGPoint::new(right - z(ICON), z(PAD_Y)),
         None => CGPoint::new(z(PAD_X + (LOGO - ICON) / 2.0), z(PAD_Y + (ROW_H - ICON) / 2.0)),
     };
+    // 누를 수 있는 자리는 그림보다 넓게
+    let area = |from: f64, to: f64| CGRect::new(CGPoint::new(from, gear_at.y - z(GEAR_PAD)), CGSize::new(to - from, z(ICON + 2.0 * GEAR_PAD)));
+    let mut zones = vec![(area(gear_at.x - z(GEAR_PAD), gear_at.x + z(ICON + GEAR_PAD)), Zone::Gear)];
     if let Some(img) = gear(dark, z(ICON)) {
         marks.push(Mark::Image(img, CGRect::new(gear_at, CGSize::new(z(ICON), z(ICON)))));
     }
@@ -330,7 +350,7 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
     let mut y = card.height - z(PAD_Y);
     let mut shown = &parts[..];
     if let Some(pages) = pages {
-        shown = &shown[pages.current..=pages.current];
+        shown = &parts[pages.current..=pages.current];
         // 짧은 계정은 가운데에
         y -= z((rows - shown[0].items.len().max(1)) as f64 * ROW_H / 2.0).round();
         // 계정 아이콘 줄: 지금 계정은 옅은 바탕 위에 진하게. 다른 계정은 옅게, 50% 이상 썼으면 막대 색 점
@@ -338,9 +358,11 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
         // 오른쪽 끝의 설정 단추를 뺀 자리의 가운데에
         let room = right - z(PAD_X + ICON + ICON_GAP);
         let (at, name, total) = pages.icons(z(ICON), z(ICON_GAP), z(NAME_GAP), width(&pages.name, &font).ceil(), room);
+        let mut ends = Vec::new();
         for (i, part) in parts.iter().enumerate() {
             let (x, current) = ((z(PAD_X) + (room - total) / 2.0 + at[i]).round(), i == pages.current);
             let mut shown = String::new();
+            ends.push((x, x + z(ICON)));
             if current {
                 // 자리가 모자라면 끝을 줄임
                 let mut short = pages.name.clone();
@@ -350,6 +372,7 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
                     shown = if short.is_empty() { String::new() } else { format!("{}…", short.trim_end()) };
                 }
                 let label = if shown.is_empty() { 0.0 } else { z(NAME_GAP) + width(&shown, &font) };
+                ends[i].1 += label;
                 let back = CGPoint::new(x - z(ICON_PAD.0), z(PAD_Y - ICON_PAD.1));
                 marks.push(Mark::Dot(ink.value.colorWithAlphaComponent(0.13), CGRect::new(back, CGSize::new(z(ICON + 2.0 * ICON_PAD.0) + label, z(ICON + 2.0 * ICON_PAD.1)))));
             }
@@ -365,12 +388,23 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
                 marks.push(Mark::Dot(dot_color(pages, i, &ink), CGRect::new(dot, CGSize::new(z(5.0), z(5.0)))));
             }
         }
+        // 옆 아이콘과의 가운데까지
+        for (i, (from, to)) in ends.iter().enumerate() {
+            let from = if i == 0 { from - z(ICON_PAD.0) } else { (ends[i - 1].1 + from) / 2.0 };
+            let to = ends.get(i + 1).map_or(to + z(ICON_PAD.0), |next| (to + next.0) / 2.0);
+            zones.push((area(from, to), Zone::Account(i)));
+        }
     }
     for (i, part) in shown.iter().enumerate() {
         if i > 0 {
             let line = CGPoint::new(z(PAD_X), (y - z(SECTION_GAP) / 2.0).round());
             marks.push(Mark::Rule(NSColor::colorWithWhite_alpha(if dark { 1.0 } else { 0.0 }, 0.14), CGRect::new(line, CGSize::new(right - z(PAD_X), 1.0))));
             y -= z(SECTION_GAP);
+        }
+        // 고른 계정·그래프의 테두리
+        let around = |from: f64, y: f64, rows: usize| Mark::Outline(CGRect::new(CGPoint::new(from - z(5.0), y - z(rows as f64 * ROW_H)), CGSize::new(right - from + z(10.0), z(rows as f64 * ROW_H))));
+        if focus == part.id {
+            marks.push(around(z(PAD_X), y, part.items.len().max(1)));
         }
         // 로고는 첫 줄에 맞춤
         if let Some(img) = logo(part.provider, dark, z(LOGO), 1.0) {
@@ -381,16 +415,21 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
             y -= z(ROW_H);
             continue;
         }
-        let (dim, strong) = text_colors(part, &ink);
         for item in &part.items {
+            let ((dim, strong), values) = (text_colors(item, &ink), values(item));
+            // 막대는 남는 자리를 모두 채움: 표시 값이 같은 그래프끼리 길이가 같음
+            let size = Size { bar_w: (right - left - plain(values) - z(VALUE_GAP)).max(1.0).floor(), ..size };
             let mid = y - z(ROW_H) / 2.0;
+            if part.holds(item, focus) {
+                marks.push(around(left, y, 1));
+            }
             put(&mut marks, measured(&item.label, &label_font, &dim).0, &label_font, left, mid);
             if let Some(img) = item.bar.and_then(|b| bar(b, &size, dark)) {
                 let at = CGPoint::new(left + label_w + z(LABEL_GAP), ((mid - size.bar_h / 2.0) * 2.0).round() / 2.0);
                 marks.push(Mark::Image(img, CGRect::new(at, CGSize::new(size.bar_w, size.bar_h))));
             }
             let (value, w) = measured(&item.value, &value_font, &strong);
-            put(&mut marks, value, &value_font, right - second_span - w, mid);
+            put(&mut marks, value, &value_font, right - values.1 - w, mid);
             if let Some(second) = &item.second {
                 let (second, w) = measured(second, &second_font, &dim);
                 put(&mut marks, second, &second_font, right - w, mid);
@@ -398,7 +437,7 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
             y -= z(ROW_H);
         }
     }
-    (Layout { marks, width: card.width }, card, gear_at)
+    (Layout { marks, width: card.width }, card, zones)
 }
 
 /// 둥근 바탕과 테두리 위에 내용
@@ -413,8 +452,8 @@ fn draw(layout: &Layout, size: CGSize, zoom: f64, dark: bool) {
     layout.draw(0.0, 0.0);
 }
 
-/// 창 없이 카드 그림 (설정 창 미리 보기)
-pub fn preview(content: &Content, zoom: f64, dark: bool) -> Option<crate::title::Preview> {
-    let (layout, size, _) = layout(content, zoom, dark);
+/// 창 없이 카드 그림 (설정 창 미리 보기). `focus`는 테두리로 표시할 계정("계정")이나 그래프("계정:라벨")
+pub fn preview(content: &Content, zoom: f64, dark: bool, focus: &str) -> Option<crate::title::Preview> {
+    let (layout, size, _) = layout(content, zoom, dark, focus);
     crate::title::rasterize(size, None, || draw(&layout, size, zoom, dark))
 }
