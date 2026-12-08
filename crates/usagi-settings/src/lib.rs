@@ -55,6 +55,7 @@ fn look_command(id: &str, target: &str, key: &str, value: &str) -> Option<Value>
         ("rows", false) => "menubarRows",
         ("rows", true) => "screenWidgetRows",
         ("barPx", false) => "barPx",
+        ("barPx", true) => "screenWidgetBarPx",
         _ => return None,
     };
     Some(json!({"cmd":"pref","key":key,"value":parsed}))
@@ -65,7 +66,7 @@ fn wire_actions(view: &SettingsView) {
     let actions = view.global::<Actions>();
     actions.on_has_threshold(|values, threshold| values.iter().any(|v| v == threshold));
     actions.on_hex(|text| usagi_core::ui::ink_value(&text).filter(|v| v.starts_with('#')).unwrap_or_default().into());
-    actions.on_hard_to_see(|color, light| usagi_core::ui::hard_to_see((color.red(), color.green(), color.blue()), light));
+    actions.on_hard_to_see(|text, back| usagi_core::ui::hard_to_see((text.red(), text.green(), text.blue()), (back.red(), back.green(), back.blue())));
     actions.on_chip_rows(|texts, count, widest, add, first, room, gap| {
         // 칩 = 글자 + 아이콘·여백 44px. 글자 폭이 나중에 바뀌어도 다시 계산되게 추적하며 읽음
         let text = |i| texts.row_data_tracked(i).filter(|w| *w > 0.0).unwrap_or(widest);
@@ -96,7 +97,7 @@ fn wire_actions(view: &SettingsView) {
         let value = match key {
             // 갱신 주기(분): 미리 정한 값이나 직접 입력한 값. 화면 위젯 크기·불투명도(%)
             "refresh" | "screenWidgetSize" | "screenWidgetOpacity" => value.parse::<f64>().ok().filter(|m| m.is_finite()).map(|m| json!(m)),
-            "monitor" | "side" | "basis" | "theme" | "logo" | "locale" | "widgetView" | "screenWidgetView" => Some(json!(value.as_str())),
+            "monitor" | "side" | "basis" | "theme" | "logo" | "locale" | "widgetView" | "screenWidgetView" | "screenWidgetBack" => Some(json!(value.as_str())),
             // 화면 위젯을 처음 위치로
             "screenWidgetAt" => Some(Value::Null),
             _ => value.parse::<bool>().ok().map(Value::Bool),

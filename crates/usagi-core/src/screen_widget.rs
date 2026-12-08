@@ -84,9 +84,10 @@ pub fn enabled(state: &State) -> bool {
     state.pref_bool("screenWidget", false)
 }
 
-/// 크기 % (50..=200, 기본 100)
+/// 크기 % (50부터, 기본 100). 위쪽은 모니터를 채우고도 남는 값이고, 그리는 크기는 모니터까지 (`fitted`).
+/// 모서리를 끌 때 부드럽게 바뀌도록 소수 한 자리
 pub(crate) fn checked_size(value: f64) -> f64 {
-    value.round().clamp(50.0, 200.0)
+    ((value * 10.0).round() / 10.0).clamp(50.0, 3000.0)
 }
 
 pub(crate) fn size_percent(state: &State) -> f64 {
@@ -96,6 +97,55 @@ pub(crate) fn size_percent(state: &State) -> f64 {
 /// 크기 배율
 pub fn zoom(state: &State) -> f64 {
     size_percent(state) / 100.0
+}
+
+/// 배율 `zoom`으로 그린 카드가 모니터보다 크면 들어가는 배율로 다시 그림 → 그린 것과 그 배율.
+/// `draw`는 배율로 그린 것과 크기, `room`은 모니터 크기 (같은 단위)
+pub fn fitted<T>(zoom: f64, room: (f64, f64), mut draw: impl FnMut(f64) -> (T, (f64, f64))) -> (T, f64) {
+    let (mut zoom, mut drawn) = (zoom, draw(zoom));
+    // 글자 크기는 정수라 배율에 꼭 비례하지 않음: 넘친 만큼 줄이기를 몇 번까지
+    for _ in 0..4 {
+        let (w, h) = drawn.1;
+        let k = (room.0 / w).min(room.1 / h);
+        if k >= 1.0 || !k.is_finite() {
+            break;
+        }
+        zoom *= k * 0.995;
+        drawn = draw(zoom);
+    }
+    (drawn.0, zoom)
+}
+
+/// 카드의 모서리
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Corner {
+    pub right: bool,
+    pub bottom: bool,
+}
+
+impl Corner {
+    /// 카드 안의 점 (`x`, `y`)가 크기를 바꾸는 모서리인지. `reach`는 잡는 자리의 길이, `radius`는 모서리 둥글기 (둥근 바깥쪽은 카드가 아니라 그만큼 더 안쪽까지)
+    pub fn at((x, y): (f64, f64), (w, h): (f64, f64), reach: f64, radius: f64) -> Option<Corner> {
+        let reach = (reach + radius * 0.3).min(w.min(h) / 3.0);
+        let (right, bottom) = (x > w / 2.0, y > h / 2.0);
+        let near = |v: f64, size: f64, end: bool| if end { size - v } else { v } < reach;
+        (near(x, w, right) && near(y, h, bottom)).then_some(Corner { right, bottom })
+    }
+
+    /// 모서리를 (`dx`, `dy`)만큼 끈 크기 %. `card`는 크기가 `percent`일 때의 자리. 비율과 맞은편 모서리는 그대로, `screen` 안에서만 커짐
+    pub fn pulled(self, percent: f64, card: Rect, (dx, dy): (f64, f64), screen: Rect) -> f64 {
+        let (dx, dy) = (if self.right { dx } else { -dx }, if self.bottom { dy } else { -dy });
+        // 마우스에서 가장 가까운 대각선 위의 점
+        let k = ((card.w + dx) * card.w + (card.h + dy) * card.h) / (card.w * card.w + card.h * card.h);
+        let wide = if self.right { screen.x + screen.w - card.x } else { card.x + card.w - screen.x };
+        let tall = if self.bottom { screen.y + screen.h - card.y } else { card.y + card.h - screen.y };
+        checked_size(percent * k.min((wide / card.w).min(tall / card.h).max(1.0)))
+    }
+
+    /// `card`의 크기를 (`w`, `h`)로 바꾼 자리 (맞은편 모서리는 그대로)
+    pub fn resized(self, card: Rect, (w, h): (f64, f64)) -> Rect {
+        Rect { x: if self.right { card.x } else { card.x + card.w - w }, y: if self.bottom { card.y } else { card.y + card.h - h }, w, h }
+    }
 }
 
 /// 불투명도 % (10..=100, 기본 100)
@@ -117,6 +167,52 @@ pub fn background(light: bool) -> (u8, u8, u8) {
     if light { (238, 238, 238) } else { (32, 32, 32) }
 }
 
+/// 카드 바탕
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Paper {
+    /// 밝은 바탕에 맞춘 글자 (어두운 글자)
+    pub light: bool,
+    /// 바탕색. 투명이면 None
+    pub color: Option<(u8, u8, u8)>,
+}
+
+impl Paper {
+    /// 기본 바탕
+    pub fn plain(light: bool) -> Paper {
+        Paper { light, color: Some(background(light)) }
+    }
+
+    /// "#RRGGBB". 투명이면 None
+    pub fn hex(&self) -> Option<String> {
+        self.color.map(|(r, g, b)| format!("#{r:02X}{g:02X}{b:02X}"))
+    }
+}
+
+/// 바탕 색 설정값: auto(OS 라이트·다크 모드) | light | dark | clear(투명) | #RRGGBB. 잘못된 값은 None
+pub(crate) fn back_value(text: &str) -> Option<String> {
+    match text {
+        "auto" | "light" | "dark" | "clear" => Some(text.into()),
+        _ => crate::ui::ink_value(text).filter(|v| v.starts_with('#')),
+    }
+}
+
+pub(crate) fn back(state: &State) -> String {
+    back_value(&state.pref_str("screenWidgetBack", "auto")).unwrap_or_else(|| "auto".into())
+}
+
+/// 바탕 색 설정대로의 바탕. `light`는 작업 표시줄·메뉴 막대가 밝은지 (자동과 투명이 따름)
+pub fn paper(state: &State, light: bool) -> Paper {
+    let back = back(state);
+    match (back.as_str(), crate::ui::ink_rgb(&back)) {
+        // 직접 정한 색은 흰 글자와 검은 글자 중 더 잘 보이는 쪽
+        (_, Some(color)) => Paper { light: crate::ui::contrast(color, (0, 0, 0)) > crate::ui::contrast(color, (255, 255, 255)), color: Some(color) },
+        ("clear", _) => Paper { light, color: None },
+        ("light", _) => Paper::plain(true),
+        ("dark", _) => Paper::plain(false),
+        _ => Paper::plain(light),
+    }
+}
+
 /// 카드에 계정을 놓는 방법
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum View {
@@ -125,8 +221,16 @@ pub enum View {
     Down,
     /// 옆으로 모두
     Across,
-    /// 하나씩
-    One,
+    /// 하나씩 (지금 계정 번호)
+    One(usize),
+}
+
+/// 카드의 막대 길이: 가장 짧게, 기본, 가장 길게
+pub const BAR: (f64, f64, f64) = (20.0, 60.0, 400.0);
+
+/// 정한 막대 길이. 정하지 않았으면 기본
+pub fn bar_length(px: Option<f64>) -> f64 {
+    px.unwrap_or(BAR.1).clamp(BAR.0, BAR.2)
 }
 
 /// 카드의 간격과 크기 (그리는 단위: Windows는 실제 px, macOS는 pt)
@@ -140,10 +244,10 @@ pub struct Metrics {
     pub section_gap: (f64, f64),
     /// 한 계정의 그래프를 여러 열로 나눌 때 열 사이
     pub column_gap: f64,
-    /// 가장 짧은 막대와, 막대와 값 사이
-    pub bar: (f64, f64),
-    /// 하나씩 볼 때 아래쪽 아이콘 줄
-    pub icons: f64,
+    /// 막대와 값 사이
+    pub bar_gap: f64,
+    /// 하나씩 볼 때 아래쪽 아이콘 줄의 너비와 높이
+    pub icons: (f64, f64),
 }
 
 /// 그래프 하나가 쓰는 너비
@@ -152,7 +256,8 @@ pub struct Graph {
     pub label: f64,
     /// 라벨과 막대를 뺀 나머지 (값과 그 앞의 간격)
     pub values: f64,
-    pub bar: bool,
+    /// 막대 길이. 막대를 그리지 않으면 0
+    pub bar: f64,
 }
 
 /// 계정 하나: 그래프들과 쌓는 줄 수. 그래프 대신 안내 글자를 보이면 그 너비
@@ -184,12 +289,13 @@ pub struct Slot {
     pub cells: Vec<Cell>,
 }
 
-/// 계정들을 카드에 놓음 → 카드 너비, 높이, 계정마다의 자리 (왼쪽 위가 원점)
+/// 계정들을 카드에 놓음 → 카드 너비, 높이, 계정마다의 자리 (왼쪽 위가 원점).
+/// 하나씩 볼 때 너비는 지금 계정에 맞추고, 높이는 가장 높은 계정에 맞춰 로고와 아이콘 줄의 높이가 그대로
 pub fn arrange(blocks: &[Block], view: View, m: &Metrics) -> (f64, f64, Vec<Slot>) {
     let per: Vec<usize> = blocks.iter().map(|b| crate::widget_graphs::per_column(b.graphs.len(), b.lines)).collect();
     // 위아래로 놓을 때는 같은 순서의 열끼리 너비를 맞춤
     let share = |columns: Vec<Vec<f64>>| -> Vec<Vec<f64>> {
-        if view == View::Across {
+        if view != View::Down {
             return columns;
         }
         let widest = |c: usize| columns.iter().filter_map(|w| w.get(c)).fold(0.0, |a: f64, b| a.max(*b));
@@ -197,36 +303,30 @@ pub fn arrange(blocks: &[Block], view: View, m: &Metrics) -> (f64, f64, Vec<Slot
     };
     let columns = |i: usize| blocks[i].graphs.chunks(per[i]);
     let labels = share((0..blocks.len()).map(|i| columns(i).map(|c| c.iter().fold(0.0, |a: f64, g| a.max(g.label))).collect()).collect());
-    let need = |g: &Graph, label: f64| label + g.values + if g.bar { m.bar.0 + m.bar.1 } else { 0.0 };
-    let mut widths = share((0..blocks.len()).map(|i| match blocks[i].graphs.is_empty() {
+    let need = |g: &Graph, label: f64| label + g.values + if g.bar > 0.0 { g.bar + m.bar_gap } else { 0.0 };
+    let widths = share((0..blocks.len()).map(|i| match blocks[i].graphs.is_empty() {
         true => vec![blocks[i].note],
         false => columns(i).zip(&labels[i]).map(|(c, label)| c.iter().fold(0.0, |a: f64, g| a.max(need(g, *label)))).collect(),
     }).collect());
     let span = |w: &[f64]| w.iter().sum::<f64>() + (w.len() - 1) as f64 * m.column_gap;
     let widest = widths.iter().map(|w| span(w)).fold(0.0, f64::max);
-    if view == View::One {
-        // 열이 적은 계정도 카드를 채움
-        for w in &mut widths {
-            let (more, n) = (widest - span(w), w.len() as f64);
-            w.iter_mut().for_each(|w| *w += (more / n).floor());
-        }
-    }
     let tall: Vec<f64> = blocks.iter().zip(&per).map(|(b, per)| (b.graphs.len().min(*per).max(1) as f64 * m.row).max(m.logo)).collect();
     let tallest = tall.iter().copied().fold(0.0, f64::max);
     let (mut x, mut y, mut slots) = (m.pad.0, m.pad.1, Vec::new());
     for (i, block) in blocks.iter().enumerate() {
         let left = x + m.logo + m.logo_gap;
-        let inner = if view == View::Across { span(&widths[i]) } else { widest };
+        let inner = match view {
+            View::Down => widest,
+            View::Across => span(&widths[i]),
+            View::One(_) => span(&widths[i]).max(m.icons.0 - m.logo - m.logo_gap),
+        };
         let area = Rect { x, y, w: left - x + inner, h: if view == View::Down { tall[i] } else { tallest } };
         let top = |rows: usize| area.y + ((area.h - rows as f64 * m.row) / 2.0).floor();
-        // 막대는 남는 자리를 모두 채움. 한 계정 안에서는 표시 값이 달라도 같은 길이
-        let room = |g: &Graph, c: usize| (widths[i][c] - labels[i][c] - g.values - m.bar.1).max(1.0).floor();
-        let bar = block.graphs.iter().enumerate().filter(|(_, g)| g.bar).map(|(n, g)| room(g, n / per[i])).fold(f64::MAX, f64::min);
         let mut cells = Vec::new();
         let mut at = left;
         for (c, graphs) in columns(i).enumerate() {
             let first = top(graphs.len());
-            cells.extend(graphs.iter().enumerate().map(|(n, g)| Cell { left: at, right: at + widths[i][c], top: first + n as f64 * m.row, label: labels[i][c], bar: if g.bar { bar } else { 0.0 } }));
+            cells.extend(graphs.iter().enumerate().map(|(n, g)| Cell { left: at, right: at + widths[i][c], top: first + n as f64 * m.row, label: labels[i][c], bar: g.bar }));
             at += widths[i][c] + m.column_gap;
         }
         let rows = block.graphs.len().min(per[i]).max(1);
@@ -234,22 +334,26 @@ pub fn arrange(blocks: &[Block], view: View, m: &Metrics) -> (f64, f64, Vec<Slot
         match view {
             View::Down => y += area.h + m.section_gap.1,
             View::Across => x += area.w + m.section_gap.0,
-            View::One => {}
+            View::One(_) => {}
         }
     }
-    let end = slots.last().map_or(Rect::default(), |s| s.area);
-    (end.x + end.w + m.pad.0, end.y + end.h + m.pad.1 + if view == View::One { m.icons } else { 0.0 }, slots)
+    let (end, icons) = match view {
+        View::One(current) => (slots.get(current), m.icons.1),
+        _ => (slots.last(), 0.0),
+    };
+    let end = end.map_or(Rect::default(), |s| s.area);
+    (end.x + end.w + m.pad.0, end.y + end.h + m.pad.1 + icons, slots)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const M: Metrics = Metrics { pad: (10.0, 7.0), row: 18.0, logo: 36.0, logo_gap: 8.0, section_gap: (21.0, 9.0), column_gap: 16.0, bar: (60.0, 8.0), icons: 22.0 };
+    const M: Metrics = Metrics { pad: (10.0, 7.0), row: 18.0, logo: 36.0, logo_gap: 8.0, section_gap: (21.0, 9.0), column_gap: 16.0, bar_gap: 8.0, icons: (100.0, 22.0) };
 
     /// 라벨 너비마다 그래프 하나 (값 50)
     fn block(labels: &[f64], lines: usize) -> Block {
-        Block { graphs: labels.iter().map(|label| Graph { label: *label, values: 50.0, bar: true }).collect(), lines, note: 0.0 }
+        Block { graphs: labels.iter().map(|label| Graph { label: *label, values: 50.0, bar: 60.0 }).collect(), lines, note: 0.0 }
     }
 
     #[test]
@@ -272,12 +376,25 @@ mod tests {
     }
 
     #[test]
-    fn one_at_a_time_keeps_the_card_and_logo_still() {
-        let out = Block { note: 70.0, lines: 2, ..Block::default() };
-        let (w, h, slots) = arrange(&[block(&[30.0; 4], 2), block(&[30.0], 2), out], View::One, &M);
-        assert_eq!((w, h), (10.0 + 44.0 + 2.0 * 148.0 + 16.0 + 10.0, 7.0 + 36.0 + 22.0 + 7.0));
-        assert!(slots.iter().all(|s| s.area == slots[0].area));
-        assert_eq!((slots[1].cells[0].right, slots[2].rows), (w - 10.0, (16.0, 18.0)), "열이 적은 계정도 카드를 채움");
+    fn one_at_a_time_fits_the_width_and_keeps_the_logo_still() {
+        let out = Block { note: 30.0, lines: 2, ..Block::default() };
+        let blocks = [block(&[30.0; 4], 2), block(&[40.0], 2), out];
+        let cards = [0, 1, 2].map(|i| arrange(&blocks, View::One(i), &M));
+        let h = 7.0 + 36.0 + 22.0 + 7.0;
+        assert_eq!(cards.each_ref().map(|c| (c.0, c.1)), [(10.0 + 44.0 + 2.0 * 148.0 + 16.0 + 10.0, h), (10.0 + 44.0 + 158.0 + 10.0, h), (10.0 + 100.0 + 10.0, h)], "짧은 안내 글자만 있어도 아이콘 줄은 들어감");
+        let slots = &cards[0].2;
+        assert!(slots.iter().all(|s| (s.area.x, s.area.y, s.area.h) == (10.0, 7.0, 36.0)), "로고는 같은 자리");
+        assert_eq!((slots[1].cells[0].bar, slots[2].rows), (60.0, (16.0, 18.0)), "막대는 정한 길이 그대로");
+    }
+
+    #[test]
+    fn bars_keep_the_length_they_were_given() {
+        let mut b = block(&[30.0, 30.0, 30.0], 6);
+        (b.graphs[1].bar, b.graphs[2].bar) = (120.0, 0.0);
+        let (w, _, slots) = arrange(&[b, block(&[90.0], 6)], View::Down, &M);
+        assert_eq!(slots[0].cells.iter().map(|c| c.bar).collect::<Vec<_>>(), [60.0, 120.0, 0.0]);
+        assert_eq!((slots[1].cells[0].bar, w), (60.0, 10.0 + 44.0 + 90.0 + 50.0 + 120.0 + 8.0 + 10.0));
+        assert_eq!([None, Some(5.0), Some(90.0), Some(900.0)].map(bar_length), [60.0, 20.0, 90.0, 400.0]);
     }
 
     fn screen(id: &str, x: f64, primary: bool) -> Screen {
@@ -309,6 +426,57 @@ mod tests {
         }
         // 모니터를 빼면 주 모니터의 처음 자리
         assert_eq!(place(&saved(&spot), &screens[..1], |_| (200.0, 100.0)).unwrap().1.x, 1920.0 - 216.0);
+    }
+
+    #[test]
+    fn a_pulled_corner_keeps_the_shape_and_the_opposite_corner() {
+        let (card, screen) = (Rect { x: 1000.0, y: 500.0, w: 200.0, h: 100.0 }, screen("A", 0.0, true).full);
+        let [tl, tr, bl, br] = [(false, false), (true, false), (false, true), (true, true)].map(|(right, bottom)| Corner { right, bottom });
+        // 네 모서리 모두 바깥으로 끌면 커지고 안으로 끌면 작아짐
+        for (corner, x, y) in [(tl, -1.0, -1.0), (tr, 1.0, -1.0), (bl, -1.0, 1.0), (br, 1.0, 1.0)] {
+            assert_eq!(corner.pulled(100.0, card, (200.0 * x, 100.0 * y), screen), 200.0);
+            assert_eq!(corner.pulled(100.0, card, (-50.0 * x, -25.0 * y), screen), 75.0);
+            assert_eq!(corner.pulled(100.0, card, (-900.0 * x, -900.0 * y), screen), 50.0, "가장 작은 크기");
+        }
+        assert_eq!(br.pulled(100.0, card, (10.0, -20.0), screen), 100.0, "대각선을 가로질러 끌면 그대로");
+        assert_eq!(br.pulled(100.0, card, (5000.0, 5000.0), screen), 460.0, "오른쪽 끝까지");
+        assert_eq!(tl.pulled(100.0, card, (-5000.0, -5000.0), screen), 600.0, "왼쪽 위 끝까지");
+        assert_eq!(tl.resized(card, (400.0, 200.0)), Rect { x: 800.0, y: 400.0, w: 400.0, h: 200.0 });
+        assert_eq!(br.resized(card, (400.0, 200.0)), Rect { w: 400.0, h: 200.0, ..card });
+        // 화면 밖에 걸친 카드를 잡아도 줄어들지 않음
+        assert_eq!(br.pulled(100.0, Rect { x: 1850.0, ..card }, (0.0, 0.0), screen), 100.0);
+    }
+
+    #[test]
+    fn corners_are_grabbed_inside_the_rounded_card() {
+        let at = |x: f64, y: f64| Corner::at((x, y), (300.0, 120.0), 10.0, 9.0);
+        assert_eq!((at(3.0, 3.0), at(298.0, 4.0)), (Some(Corner { right: false, bottom: false }), Some(Corner { right: true, bottom: false })));
+        assert_eq!((at(3.0, 60.0), at(150.0, 3.0), at(20.0, 20.0)), (None, None, None));
+        // 크게 늘리면 모서리도 크게 둥글어져 잡는 자리가 안쪽까지
+        assert!(Corner::at((30.0, 30.0), (3000.0, 1200.0), 10.0, 90.0).is_some());
+        assert!(Corner::at((30.0, 8.0), (60.0, 24.0), 10.0, 5.0).is_none(), "작은 카드도 가운데는 이동");
+    }
+
+    #[test]
+    fn a_card_bigger_than_the_monitor_is_drawn_to_fit() {
+        let draw = |zoom: f64| (zoom, ((200.0 * zoom).ceil(), (100.0 * zoom).ceil()));
+        assert_eq!(fitted(3.0, (1920.0, 1080.0), draw), (3.0, 3.0));
+        let (drawn, zoom) = fitted(30.0, (1920.0, 1080.0), draw);
+        assert!(drawn == zoom && (9.4..=9.6).contains(&zoom), "{zoom}");
+        assert_eq!(checked_size(99999.0), 3000.0);
+    }
+
+    #[test]
+    fn the_background_follows_the_system_until_chosen() {
+        let paper = |back: &str, light| paper(&State(json!({"prefs": {"screenWidgetBack": back}}).as_object().cloned().unwrap()), light);
+        for light in [false, true] {
+            assert_eq!((paper("auto", light), paper("gold", light)), (Paper::plain(light), Paper::plain(light)));
+            assert_eq!((paper("light", light), paper("dark", light)), (Paper::plain(true), Paper::plain(false)));
+            assert_eq!(paper("clear", light), Paper { light, color: None });
+            assert_eq!(paper("#1F3A68", light), Paper { light: false, color: Some((0x1F, 0x3A, 0x68)) }, "짙은 색에는 흰 글자");
+            assert!(paper("#FFD60A", light).light, "밝은 색에는 검은 글자");
+        }
+        assert_eq!((back_value("1f3a68"), back_value("plain"), back_value("gold")), (Some("#1F3A68".into()), None, None));
     }
 
     #[test]

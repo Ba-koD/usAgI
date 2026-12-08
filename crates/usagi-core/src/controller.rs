@@ -409,7 +409,7 @@ impl Controller {
     fn set_draft(&mut self, set: &Value) -> Vec<Effect> {
         let saved = self.notices.state.clone();
         match (set["cmd"].as_str(), set["key"].as_str()) {
-            (Some("pref"), Some(key @ ("barPx" | "screenWidgetSize" | "screenWidgetOpacity"))) => {
+            (Some("pref"), Some(key @ ("barPx" | "screenWidgetBarPx" | "screenWidgetSize" | "screenWidgetOpacity"))) => {
                 self.set_pref_inner(key, set["value"].clone());
             }
             (Some("accountLook"), _) => widget_look::apply(&mut self.notices.state, set),
@@ -496,6 +496,8 @@ impl Controller {
                 "screenWidget": crate::screen_widget::enabled(st),
                 "screenWidgetSize": crate::screen_widget::size_percent(st),
                 "screenWidgetOpacity": crate::screen_widget::opacity(st),
+                "screenWidgetBack": crate::screen_widget::back(st),
+                "screenWidgetBarPx": st.pref_f64("screenWidgetBarPx"),
                 // 작업 표시줄 위젯·메뉴 막대와 화면 위젯의 줄 수
                 "menubarRows": crate::widget_graphs::lines(st, Target::Bar),
                 "screenWidgetRows": crate::widget_graphs::lines(st, Target::Screen),
@@ -836,12 +838,14 @@ impl Controller {
             }
             // 위젯 막대 길이 (논리 px, 남은 시간 표시일 때의 길이). "default"·null이면 기본(예전 고정 길이)으로.
             // 0이면 길이는 두고 막대를 끔, 길이를 정하면 켬
-            "barPx" if value.as_f64() == Some(0.0) => st.set_pref("bars", json!(false)),
-            "barPx" => {
-                if !value.is_null() && !st.pref_bool("bars", true) {
-                    st.set_pref("bars", json!(true));
+            "barPx" | "screenWidgetBarPx" => {
+                let bars = if key == "barPx" { Target::Bar } else { Target::Screen }.keys().bars;
+                let off = value.as_f64() == Some(0.0);
+                if off || (!value.is_null() && !st.pref_bool(bars, true)) {
+                    st.set_pref(bars, json!(!off));
                 }
                 match widget_look::bar_pixels(&value) {
+                    _ if off => {}
                     Some(v) => st.set_pref(key, json!(v)),
                     None => {
                         if let Some(p) = st.0.get_mut("prefs").and_then(|p| p.as_object_mut()) {
@@ -933,6 +937,11 @@ impl Controller {
             "screenWidgetSize" => {
                 if let Some(v) = value.as_f64().filter(|v| v.is_finite()) {
                     st.set_pref(key, json!(crate::screen_widget::checked_size(v)));
+                }
+            }
+            "screenWidgetBack" => {
+                if let Some(v) = value.as_str().and_then(crate::screen_widget::back_value) {
+                    st.set_pref(key, json!(v));
                 }
             }
             "screenWidgetOpacity" => {
@@ -1448,7 +1457,7 @@ impl Controller {
         let widget = Target::of(scope);
         let keys: &[&str] = match scope {
             "bar" => &["side", "monitor", "barPx"],
-            "screen" => &["screenWidgetSize", "screenWidgetOpacity", "screenWidgetAt"],
+            "screen" => &["screenWidgetSize", "screenWidgetOpacity", "screenWidgetBack", "screenWidgetBarPx", "screenWidgetAt"],
             // 예전 한도·로그인·리필권 알림 설정도 함께 (만료 알림 기본값이 그 값을 따르지 않게)
             "alerts" => &["notify", "usageNotify", "expiryNotify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
             "general" => &["theme", "locale", "logo", "refresh_minutes", "poll"],
@@ -2180,9 +2189,20 @@ mod tests {
         ipc(&mut c, json!({"cmd": "pref", "key": "barPx", "value": null}));
         assert_eq!(c.state().pref_f64("barPx"), None, "기본값으로");
         // 설정 창의 슬라이더: 0은 끔. 끈 동안 길이는 남고, 길이를 정하면 켜짐
-        let bar = |c: &Controller, id: &str| { let l = widget_look::account(c.state(), Target::Bar, id); (l.bars, l.bar_px) };
-        for set in [json!({"cmd": "pref"}), json!({"cmd": "accountLook", "id": "claude-1", "target": "bar"})] {
-            let mut send = |key: &str, value: Value| { let mut m = set.clone(); (m["key"], m["value"]) = (json!(key), value); ipc(&mut c, m); bar(&c, "claude-1") };
+        for (target, keys, set) in [
+            (Target::Bar, ["barPx", "bars"], json!({"cmd": "pref"})),
+            (Target::Screen, ["screenWidgetBarPx", "screenWidgetBars"], json!({"cmd": "pref"})),
+            (Target::Bar, ["barPx", "bars"], json!({"cmd": "accountLook", "id": "claude-1", "target": "bar"})),
+            (Target::Screen, ["barPx", "bars"], json!({"cmd": "accountLook", "id": "claude-1", "target": "screen"})),
+        ] {
+            let mut send = |key: &str, value: Value| {
+                let key = match key { "barPx" => keys[0], "bars" => keys[1], _ => key };
+                let mut m = set.clone();
+                (m["key"], m["value"]) = (json!(key), value);
+                ipc(&mut c, m);
+                let l = widget_look::account(c.state(), target, "claude-1");
+                (l.bars, l.bar_px)
+            };
             if set["cmd"] == "accountLook" {
                 send("on", json!(true));
             }
@@ -2200,7 +2220,7 @@ mod tests {
         let drag = |key: &str, value: f64| json!({"cmd": "draft", "set": {"cmd": "pref", "key": key, "value": value}});
         assert!(ipc(&mut c, drag("screenWidgetSize", 70.0)).is_empty(), "위젯 설정을 보는 동안만");
         ipc(&mut c, json!({"cmd": "widgetPreview", "target": "screen"}));
-        for (key, dragged, saved) in [("barPx", 140.0, 160.0), ("screenWidgetSize", 70.0, 80.0), ("screenWidgetOpacity", 40.0, 60.0)] {
+        for (key, dragged, saved) in [("barPx", 140.0, 160.0), ("screenWidgetBarPx", 90.0, 100.0), ("screenWidgetSize", 70.0, 80.0), ("screenWidgetOpacity", 40.0, 60.0)] {
             let now = |c: &Controller| (c.widget_state().pref_f64(key), c.state().pref_f64(key));
             assert_eq!(ipc(&mut c, drag(key, dragged)), vec![Effect::Preview]);
             assert_eq!(now(&c), (Some(dragged), None), "위젯에만 적용하고 저장하지 않음");
@@ -2251,7 +2271,7 @@ mod tests {
 
     #[test]
     fn faint_text_colors_are_flagged_but_platform_colors_are_not() {
-        use crate::ui::hard_to_see;
+        let hard_to_see = |text, light| crate::ui::hard_to_see(text, crate::screen_widget::background(light));
         assert!(hard_to_see((0, 0, 0), false) && hard_to_see((0x50, 0x50, 0x50), false), "어두운 배경의 검은색·짙은 회색");
         assert!(hard_to_see((255, 255, 255), true) && hard_to_see((0xFF, 0xD6, 0x0A), true), "밝은 배경의 흰색·노란색");
         assert!(!hard_to_see((255, 255, 255), false) && !hard_to_see((0, 0, 0), true));
@@ -2313,6 +2333,9 @@ mod tests {
         c.set_pref("screenWidgetSize", json!("huge"));
         assert_eq!(crate::screen_widget::zoom(c.state()), 0.7);
         c.set_pref("screenWidgetOpacity", json!(5));
+        c.set_pref("screenWidgetBack", json!("#1f3a68"));
+        c.set_pref("screenWidgetBack", json!("gold"));
+        assert_eq!(c.settings_state(&host)["prefs"]["screenWidgetBack"], "#1F3A68");
         let prefs = c.settings_state(&host)["prefs"].clone();
         assert_eq!((&prefs["screenWidget"], &prefs["screenWidgetSize"], &prefs["screenWidgetOpacity"]), (&json!(true), &json!(70.0), &json!(10.0)));
         c.move_screen_widget(&crate::screen_widget::Spot { screen: "A".into(), right: true, bottom: false, dx: 1.0, dy: 2.0 });
@@ -2323,7 +2346,8 @@ mod tests {
         c.move_screen_widget(&crate::screen_widget::Spot { screen: "A".into(), right: true, bottom: false, dx: 1.0, dy: 2.0 });
         c.reset_scope("screen");
         assert!(crate::screen_widget::enabled(c.state()), "켠 상태는 그대로");
-        assert_eq!(c.settings_state(&host)["prefs"]["screenWidgetSize"], 100.0);
+        let prefs = &c.settings_state(&host)["prefs"];
+        assert_eq!((&prefs["screenWidgetSize"], &prefs["screenWidgetBack"]), (&json!(100.0), &json!("auto")));
         assert!(c.state().0["prefs"].get("screenWidgetAt").is_none());
     }
 

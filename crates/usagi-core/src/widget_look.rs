@@ -49,7 +49,7 @@ pub struct Look {
     pub bars: bool,
     /// 그래프를 위아래로 쌓는 줄 수
     pub lines: usize,
-    /// 막대 길이 (논리 px, Windows 작업 표시줄 위젯). 없으면 기본 길이
+    /// 막대 길이 (논리 px). 없으면 기본 길이
     pub bar_px: Option<f64>,
 }
 
@@ -77,7 +77,7 @@ pub fn widget(state: &State, target: Target) -> Look {
         ink: ui::text_ink(&state.pref_str(keys.ink, "plain")),
         bars: state.pref_bool(keys.bars, true),
         lines: widget_graphs::lines(state, target),
-        bar_px: state.pref_f64("barPx"),
+        bar_px: state.pref_f64(keys.bar_px),
     }
 }
 

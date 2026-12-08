@@ -293,7 +293,17 @@ impl App {
         if let (Target::Bar, Some(pages)) = (target, &pages) {
             sections = vec![sections.swap_remove(pages.current)];
         }
-        Content { sections, pages, across: target == Target::Screen && usagi_core::screen_widget::across(self.ctl.state()), rabbit: None, ink: self.ink }
+        let ink = match target {
+            Target::Bar => self.ink,
+            Target::Screen if self.card_paper().light => win::INK_ON_LIGHT,
+            Target::Screen => win::INK_ON_DARK,
+        };
+        Content { sections, pages, across: target == Target::Screen && usagi_core::screen_widget::across(self.ctl.state()), rabbit: None, ink }
+    }
+
+    /// 화면 위젯 바탕
+    fn card_paper(&self) -> usagi_core::screen_widget::Paper {
+        usagi_core::screen_widget::paper(self.ctl.widget_state(), win::taskbar_is_light())
     }
 
     /// 하나씩 보는 위젯을 다음 계정으로. 넘길 계정이 없으면 false
@@ -341,17 +351,19 @@ impl App {
             self.preview_sent.set(0);
             return None;
         }
+        // 크게 늘린 카드도 미리 보기 그림은 두 배까지만 (보이는 크기는 scale로 맞춤)
         let zoom = usagi_core::screen_widget::zoom(self.ctl.widget_state()) as f32;
+        let (drawn, paper) = (zoom.min(2.0), self.card_paper());
         let scale = win::taskbar_dpi() as f32 / 96.0;
         let light = win::taskbar_is_light();
-        let key = hash_of(&(format!("{target:?}{zoom}{focus}{content:?}"), light, (scale * 100.0) as i32)) | 1;
+        let key = hash_of(&(format!("{target:?}{zoom}{focus}{content:?}{paper:?}"), light, (scale * 100.0) as i32)) | 1;
         if self.preview_sent.get() == key {
             return Some(json!({ "keep": true }));
         }
         self.preview_sent.set(key);
         let mut preview = match target {
             Target::Bar => crate::widget::preview_json(&content, scale, light, focus),
-            Target::Screen => crate::widget::image_json(&crate::screen_widget::preview(&content, scale * zoom, light, focus), scale, light),
+            Target::Screen => crate::widget::image_json(&crate::screen_widget::preview(&content, scale * drawn, paper, focus), scale * drawn / zoom, paper),
         };
         preview["target"] = json!(target.keys().name);
         Some(preview)
@@ -381,8 +393,9 @@ impl App {
                     w.update(content.clone());
                 }
             }
+            let paper = self.card_paper();
             if let (Some(w), Some(content)) = (&mut self.screen, card) {
-                w.update(&content, self.ctl.widget_state(), win::taskbar_is_light());
+                w.update(&content, self.ctl.widget_state(), paper);
             }
             if let Some(w) = self.screen.take_if(|w| w.gone()) {
                 unsafe { DestroyWindow(w.hwnd) };
@@ -683,7 +696,7 @@ impl App {
             WM_MOUSEMOVE | WM_MOUSELEAVE => {
                 w.drag_move();
                 let changed = w.hover((msg == WM_MOUSEMOVE).then_some(at));
-                if w.on_gear() {
+                if msg == WM_MOUSEMOVE {
                     track_leave(w.hwnd);
                 }
                 if changed {
@@ -692,7 +705,16 @@ impl App {
             }
             // 놓았거나, 다른 창이 마우스를 가져가서 끌기가 끊김
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
-                match w.drag_end(msg == WM_LBUTTONUP) {
+                let released = w.drag_end(msg == WM_LBUTTONUP);
+                // 크기를 바꾸다 카드 밖에서 놓았으면 바로 벗어난 것으로
+                track_leave(w.hwnd);
+                match released {
+                    Some(CardRelease::Resized(spot, percent)) => {
+                        self.ctl.move_screen_widget(&spot);
+                        let fx = self.ctl.set_pref("screenWidgetSize", json!(percent));
+                        self.run(fx);
+                        self.redraw();
+                    }
                     Some(CardRelease::Moved(spot)) => {
                         self.ctl.move_screen_widget(&spot);
                         self.redraw();
@@ -707,6 +729,11 @@ impl App {
             }
             WM_RBUTTONUP => self.toggle_values(Target::Screen),
             WM_RBUTTONDOWN | WM_CONTEXTMENU => {}
+            WM_SETCURSOR => {
+                let shape = w.resize_cursor()?;
+                unsafe { SetCursor(LoadCursorW(null_mut(), shape)) };
+                return Some(1);
+            }
             _ => return None,
         }
         Some(0)

@@ -16,6 +16,7 @@ use crate::win::{self, Align, FontSpec, Image, Rgb, TextRenderer};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use tiny_skia::{LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use usagi_core::screen_widget::Paper;
 use usagi_core::animator::Pose;
 use usagi_core::engine::ProviderId;
 use usagi_core::motion::{self, Fade, Gear, Step};
@@ -1134,7 +1135,7 @@ fn draw_preview(content: &Content, scale: f32, height: i32, level: u8, tr: Optio
 /// 작업 표시줄 색은 설정 창이 칠함 (위젯을 꺼 흐리게 보일 때 그림 배경이 겹쳐 진해지지 않게). {w, h, scale, light, rgba}
 pub fn preview_json(content: &Content, scale: f32, light: bool, focus: &str) -> serde_json::Value {
     let height = (48.0 * scale).round() as i32;
-    image_json(&draw_preview(content, scale, height, if content.bars() { 0 } else { 1 }, None, focus), scale, light)
+    image_json(&draw_preview(content, scale, height, if content.bars() { 0 } else { 1 }, None, focus), scale, Paper::plain(light))
 }
 
 /// 설정 창 미리 보기에서 고른 계정·그래프의 테두리
@@ -1146,9 +1147,10 @@ pub(crate) fn outline(img: &mut Image, (x, y): (i32, i32), (w, h): (i32, i32), s
     img.blend_mask(x, y, &ring, w, h, FOCUS, 255);
 }
 
-pub fn image_json(img: &Image, scale: f32, light: bool) -> serde_json::Value {
+/// `paper`는 위젯 바탕 (설정 창이 글자 색이 잘 보이는지 확인)
+pub fn image_json(img: &Image, scale: f32, paper: Paper) -> serde_json::Value {
     let rgba: Vec<u8> = img.px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
-    serde_json::json!({ "w": img.w, "h": img.h, "scale": scale, "light": light, "rgba": usagi_core::b64::encode(&rgba) })
+    serde_json::json!({ "w": img.w, "h": img.h, "scale": scale, "light": paper.light, "back": paper.hex(), "rgba": usagi_core::b64::encode(&rgba) })
 }
 
 fn label_font(scale: f32) -> FontSpec {

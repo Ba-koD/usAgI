@@ -1271,10 +1271,6 @@ msgid "잘 안 보이는 색"
 msgstr "Hard to see"
 
 msgctxt "LookRows"
-msgid "끄면 라벨과 값만 표시"
-msgstr "When off, only labels and values are shown"
-
-msgctxt "LookRows"
 msgid "일부 모니터: {}"
 msgstr "On some monitors: {}"
 
@@ -1509,3 +1505,35 @@ msgstr "Left end: off · Length applies while the time is shown"
 msgctxt "LookRows"
 msgid "왼쪽 끝은 끔 · 기본 {}px"
 msgstr "Left end: off · Default {}px"
+
+msgctxt "SizeInput"
+msgid "크기"
+msgstr "Size"
+
+msgctxt "SizeInput"
+msgid "위젯 모서리를 끌어도 조절"
+msgstr "Or drag a corner"
+
+msgctxt "LookRows"
+msgid "바탕 색"
+msgstr "Background"
+
+msgctxt "LookRows"
+msgid "OS의 라이트·다크 설정을 따름"
+msgstr "Follows the OS light or dark setting"
+
+msgctxt "LookRows"
+msgid "테두리는 마우스를 올릴 때만 표시"
+msgstr "The border shows only while you hover"
+
+msgctxt "LookRows"
+msgid "라이트"
+msgstr "Light"
+
+msgctxt "LookRows"
+msgid "다크"
+msgstr "Dark"
+
+msgctxt "LookRows"
+msgid "투명"
+msgstr "Clear"

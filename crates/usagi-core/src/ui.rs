@@ -57,18 +57,23 @@ pub fn ink_rgb(value: &str) -> Option<(u8, u8, u8)> {
     Some(((n >> 16) as u8, (n >> 8) as u8, n as u8))
 }
 
-/// 글자 색이 작업 표시줄·메뉴 막대 배경(밝으면 #EEEEEE, 어두우면 #202020)과 비슷해 잘 안 보이는지.
-/// 명암비(WCAG) 2.5 미만. 플랫폼 대표 색은 밝은 배경에서도 이보다 높음
-pub fn hard_to_see((r, g, b): (u8, u8, u8), light: bool) -> bool {
-    let luminance = |rgb: [u8; 3]| {
-        let [r, g, b] = rgb.map(|c| {
+/// 글자 색이 위젯 바탕색과 비슷해 잘 안 보이는지.
+/// 명암비(WCAG) 2.5 미만. 플랫폼 대표 색은 기본 바탕(screen_widget::background)에서 이보다 높음
+pub fn hard_to_see(text: (u8, u8, u8), back: (u8, u8, u8)) -> bool {
+    contrast(text, back) < 2.5
+}
+
+/// 두 색의 명암비 (WCAG, 1..=21)
+pub(crate) fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+    let luminance = |(r, g, b): (u8, u8, u8)| {
+        let [r, g, b] = [r, g, b].map(|c| {
             let c = c as f64 / 255.0;
             if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
         });
         0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
     };
-    let (text, back) = (luminance([r, g, b]), luminance([if light { 0xEE } else { 0x20 }; 3]));
-    text.max(back) / text.min(back) < 2.5
+    let (a, b) = (luminance(a), luminance(b));
+    a.max(b) / a.min(b)
 }
 
 /// 저장된 글자 색 값 → 색. 모르는 값은 기본

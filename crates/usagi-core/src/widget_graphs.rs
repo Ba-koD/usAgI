@@ -35,8 +35,9 @@ pub struct Keys {
     pub ink: &'static str,
     /// 계정이나 그래프마다 따로 정한 모양 (widget_look)
     pub accounts: &'static str,
-    /// 막대를 그릴지
+    /// 막대를 그릴지와 그 길이
     pub bars: &'static str,
+    pub bar_px: &'static str,
     /// 그래프를 위아래로 쌓는 줄 수
     pub rows: &'static str,
     /// 계정 보기: "all" 모두(화면 위젯은 위아래로) | "across" 모두 옆으로 (화면 위젯만) | "one" 하나씩
@@ -47,8 +48,8 @@ pub struct Keys {
     graphs: &'static str,
 }
 
-const BAR: Keys = Keys { name: "bar", mode: "mode", order: "valueOrder", ink: "menubarInk", accounts: "widget_accounts", bars: "bars", rows: "menubarRows", view: "widgetView", account: "widgetAccount", graphs: "widget_meters" };
-const SCREEN: Keys = Keys { name: "screen", mode: "screenWidgetMode", order: "screenWidgetOrder", ink: "screenWidgetInk", accounts: "screen_accounts", bars: "screenWidgetBars", rows: "screenWidgetRows", view: "screenWidgetView", account: "screenWidgetAccount", graphs: "screen_meters" };
+const BAR: Keys = Keys { name: "bar", mode: "mode", order: "valueOrder", ink: "menubarInk", accounts: "widget_accounts", bars: "bars", bar_px: "barPx", rows: "menubarRows", view: "widgetView", account: "widgetAccount", graphs: "widget_meters" };
+const SCREEN: Keys = Keys { name: "screen", mode: "screenWidgetMode", order: "screenWidgetOrder", ink: "screenWidgetInk", accounts: "screen_accounts", bars: "screenWidgetBars", bar_px: "screenWidgetBarPx", rows: "screenWidgetRows", view: "screenWidgetView", account: "screenWidgetAccount", graphs: "screen_meters" };
 
 impl Target {
     pub const BOTH: [Target; 2] = [Target::Bar, Target::Screen];

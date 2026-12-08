@@ -35,7 +35,7 @@ use usagi_core::widget_look::Show;
 
 /// 메뉴 막대나 화면 위젯에 보일 내용
 pub struct Content {
-    /// 메뉴 막대는 하나씩 볼 때 지금 계정만, 화면 위젯은 (카드 크기를 고정하려고) 모든 계정
+    /// 메뉴 막대는 하나씩 볼 때 지금 계정만, 화면 위젯은 (카드 높이를 고정하려고) 모든 계정
     pub parts: Vec<Part>,
     /// 하나씩 볼 때의 계정 점
     pub pages: Option<Pages>,
@@ -101,7 +101,7 @@ pub struct Bar {
     pub fill: f64,
     /// 색 단계 (texts::level): 0 여유, 1 주의, 2 위험
     pub level: u8,
-    /// 메뉴 막대에서 정한 막대 길이 (pt, 없으면 줄 수에 맞는 기본 길이)
+    /// 정한 막대 길이 (pt, 없으면 메뉴 막대는 줄 수에 맞는 길이, 화면 위젯은 screen_widget::BAR의 기본 길이)
     pub len: Option<f64>,
 }
 

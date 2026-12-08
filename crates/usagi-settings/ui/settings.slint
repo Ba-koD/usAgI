@@ -2,8 +2,8 @@ import { FocusOut, Motion, Theme, CenterItem, NavItem, UiButton, Segments, Toggl
 export { Motion } from "style.slint";
 import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import { RuleEditor } from "rule-editor.slint";
-import { Account, AccountCard, AlertCard, LookPane, PlaceCard, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle, PeopleIcon, SideIcon, BellIcon, ThemeIcon } from "components.slint";
-export { Account, Look, MonitorPick, Shot, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Widgets } from "components.slint";
+import { Account, AccountCard, AlertCard, LookPane, PlaceCard, SizeInput, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle, PeopleIcon, SideIcon, BellIcon, ThemeIcon } from "components.slint";
+export { Account, Look, MonitorPick, Shot, BarRange, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Widgets } from "components.slint";
 
 export struct Preferences {
     // 다른 창 위에 떠 있는 화면 위젯
@@ -416,10 +416,8 @@ export component SettingsView inherits Window {
                                     titles: [@tr("크기"), @tr("불투명도"), @tr("위치"), @tr("계정 보기")];
                                     icons: [@image-url("icons/resize.svg"), @image-url("icons/opacity.svg"), @image-url("icons/move.svg"), @image-url("")];
                                     PeopleIcon { x: parent.at[3].x; y: parent.at[3].y - 28px; size: 16px; one: root.prefs.screen-one; }
-                                    SliderInput { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; height: 36px; track: parent.at[0].w - 144px;
-                                        label: @tr("크기"); unit: "%"; value: root.prefs.screen-size; minimum: 50; maximum: 200; enabled: Widgets.live;
-                                        preview(v, active) => { Actions.draft(active ? "screenWidgetSize" : "", v); }
-                                        commit(v) => { Actions.pref("screenWidgetSize", "" + v); } }
+                                    SizeInput { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; height: 36px; size: root.prefs.screen-size; enabled: Widgets.live;
+                                        edited(v) => { Actions.pref("screenWidgetSize", "" + v); } }
                                     SliderInput { x: parent.at[1].x; y: parent.at[1].y; width: parent.at[1].w; height: 36px; track: parent.at[1].w - 144px;
                                         label: @tr("불투명도"); unit: "%"; value: root.prefs.screen-opacity; minimum: 10; maximum: 100; enabled: Widgets.live;
                                         preview(v, active) => { root.solid = active ? v : root.prefs.screen-opacity; Actions.draft(active ? "screenWidgetOpacity" : "", v); }

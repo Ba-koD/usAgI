@@ -289,6 +289,16 @@ impl Image {
         }
     }
 
+    /// 같은 크기의 그림을 위에 얹음 (src-over)
+    pub fn over(&mut self, top: &Image) {
+        for (d, s) in self.px.chunks_exact_mut(4).zip(top.px.chunks_exact(4)).filter(|(_, s)| s[3] > 0) {
+            let inv = 255 - s[3] as u32;
+            for c in 0..4 {
+                d[c] = (s[c] as u32 + (d[c] as u32 * inv + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+
     /// 알파 마스크를 색으로 칠해 src-over 합성
     pub fn blend_mask(&mut self, x: i32, y: i32, mask: &[u8], mw: u32, mh: u32, (r, g, b): Rgb, opacity: u8) {
         for my in 0..mh as i32 {
@@ -420,6 +430,15 @@ impl TextRenderer {
     pub fn new() -> Self {
         let dc = unsafe { CreateCompatibleDC(null_mut()) };
         Self { dc, fonts: HashMap::new() }
+    }
+
+    /// 크기를 계속 바꾸며 그릴 때: 글꼴이 많이 쌓였으면 비움
+    pub fn trim(&mut self) {
+        if self.fonts.len() > 40 {
+            for (_, f) in self.fonts.drain() {
+                unsafe { DeleteObject(f as HGDIOBJ) };
+            }
+        }
     }
 
     fn font(&mut self, spec: FontSpec) -> HFONT {

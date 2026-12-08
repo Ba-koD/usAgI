@@ -7,6 +7,7 @@
 //!   usagi-core 컨트롤러. 이 파일은 메뉴 막대·창·알림·로그인할 때 실행·업데이트 적용만 맡음.
 
 use crate::screen_widget::{Action, ScreenWidget};
+use usagi_core::screen_widget::Paper;
 use usagi_core::settings_window::SettingsWindow;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -252,15 +253,30 @@ pub fn run() {
                     }
                     app.refresh_screen_widget();
                 }
+                Action::Stretch => {
+                    let content = app.content(Target::Screen, "");
+                    if let Some(card) = &mut app.screen {
+                        card.stretch(&content);
+                    }
+                }
+                Action::Stretched => {
+                    if let Some((spot, percent)) = app.screen.as_mut().and_then(ScreenWidget::stretched) {
+                        app.ctl.move_screen_widget(&spot);
+                        let fx = app.ctl.set_pref("screenWidgetSize", serde_json::json!(percent));
+                        app.run(fx);
+                    }
+                    app.refresh_screen_widget();
+                }
                 Action::Click => {
                     app.turn_account(Target::Screen);
                 }
                 Action::RightClick => app.toggle_values(Target::Screen),
                 Action::Settings => app.open_settings(),
-                Action::Hover(over) => {
+                Action::Hover(logo, over) => {
                     if let Some(card) = &mut app.screen {
-                        card.hover(over);
+                        card.hover(logo, over);
                     }
+                    app.refresh_screen_widget();
                 }
                 Action::Account(i) => app.go_to_account(i),
             },
@@ -633,12 +649,16 @@ impl App {
                 let _ = proxy.send_event(UserEvent::ScreenWidget(action));
             });
         }
-        let content = self.content(Target::Screen, "");
-        let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
+        let (content, paper) = (self.content(Target::Screen, ""), self.card_paper());
         if let Some(w) = &mut self.screen {
-            w.update(&content, self.ctl.widget_state(), dark);
+            w.update(&content, self.ctl.widget_state(), paper);
         }
         self.sync_card_stack();
+    }
+
+    /// 화면 위젯 바탕
+    fn card_paper(&self) -> Paper {
+        usagi_core::screen_widget::paper(self.ctl.widget_state(), !self.tray.as_ref().is_some_and(crate::title::is_dark))
     }
 
     /// 메뉴 누름
@@ -763,20 +783,26 @@ impl App {
             self.preview_sent.set(0);
             return None;
         }
+        // 크게 늘린 카드도 미리 보기 그림은 두 배까지만 (보이는 크기는 scale로 맞춤)
         let zoom = usagi_core::screen_widget::zoom(self.ctl.widget_state());
+        let drawn = zoom.min(2.0);
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
+        let (paper, shrink) = match target {
+            Target::Bar => (Paper::plain(!dark), 1.0),
+            Target::Screen => (self.card_paper(), drawn / zoom),
+        };
         let mut h = DefaultHasher::new();
-        (target.keys().name, focus, zoom.to_bits(), content.sig(), dark, usagi_core::i18n::lang().code()).hash(&mut h);
+        (target.keys().name, focus, zoom.to_bits(), content.sig(), paper, usagi_core::i18n::lang().code()).hash(&mut h);
         let key = h.finish() | 1;
         if self.preview_sent.get() == key {
             return Some(serde_json::json!({ "keep": true }));
         }
         let p = match target {
             Target::Bar => crate::title::preview(&content, dark, focus)?,
-            Target::Screen => crate::screen_widget::preview(&content, zoom, dark, focus)?,
+            Target::Screen => crate::screen_widget::preview(&content, drawn, paper, focus)?,
         };
         self.preview_sent.set(key);
-        Some(serde_json::json!({ "target": target.keys().name, "w": p.w, "h": p.h, "scale": p.scale, "light": !dark, "rgba": b64::encode(&p.rgba) }))
+        Some(serde_json::json!({ "target": target.keys().name, "w": p.w, "h": p.h, "scale": p.scale * shrink, "light": paper.light, "back": paper.hex(), "rgba": b64::encode(&p.rgba) }))
     }
 
     fn push_settings(&self) {
@@ -826,7 +852,7 @@ pub fn notify(title: &str, msg: &str) {
     }
 }
 
-/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, fable, lines=<줄 수>, bar=<막대 길이>, mixed(계정마다 다른 모양), graphs(그래프마다 다른 모양), screen, across(옆으로), page=<계정 번호>, named, turn=<전환 0..1, 첫 계정에서 넘어옴>, gear=<톱니바퀴 0..1>, focus=<codex 또는 codex:5h>)
+/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, fable, lines=<줄 수>, bar=<막대 길이>, mixed(계정마다 다른 모양), graphs(그래프마다 다른 모양), screen, across(옆으로), page=<계정 번호>, named, turn=<전환 0..1, 첫 계정에서 넘어옴>, gear=<톱니바퀴 0..1>, zoom=<화면 위젯 배율>, back=<바탕 색: light, dark, clear, #RRGGBB>, edge(투명한 바탕에 마우스를 올린 테두리), focus=<codex 또는 codex:5h>)
 #[cfg(debug_assertions)]
 pub fn write_menubar_preview(args: &[String]) {
     use crate::title::{Bar, Item, Part};
@@ -881,12 +907,15 @@ pub fn write_menubar_preview(args: &[String]) {
     let mut content = crate::title::Content { parts, pages: None, across: has("across") };
     let number = |name: &str| args.iter().find_map(|a| a.strip_prefix(name)).and_then(|v| v.parse::<f32>().ok());
     let mut turned = None;
+    let mut state = usagi_core::config::State(serde_json::Map::new());
+    state.set_pref("screenWidgetBack", serde_json::json!(args.iter().find_map(|a| a.strip_prefix("back=")).unwrap_or("auto")));
+    let (paper, edge) = (usagi_core::screen_widget::paper(&state, has("light")), if has("edge") { 1.0 } else { 0.0 });
     if let Some(current) = args.iter().find_map(|a| a.strip_prefix("page=")).and_then(|v| v.parse::<usize>().ok()).filter(|p| *p < content.parts.len()) {
         content.pages = Some(widget_graphs::Pages { current, name: if has("named") { "업무용 계정".into() } else { String::new() }, levels: content.parts.iter().map(|p| p.level).collect() });
         if let Some(t) = number("turn=").or_else(|| has("screen").then(|| number("gear=").map(|_| 1.0)).flatten()) {
             let step = usagi_core::motion::step(t);
             if has("screen") {
-                turned = crate::screen_widget::preview_turn(&content, 0, !has("light"), step, number("gear=").unwrap_or(0.0));
+                turned = crate::screen_widget::preview_turn(&content, 0, paper, step, number("gear=").unwrap_or(0.0), edge);
             } else {
                 let pages = |current| content.pages.clone().map(|p| widget_graphs::Pages { current, ..p });
                 let mut one = |at: usize, pages| crate::title::Content { parts: vec![content.parts.remove(at)], pages, across: false };
@@ -898,8 +927,11 @@ pub fn write_menubar_preview(args: &[String]) {
             content.parts = vec![content.parts.swap_remove(current)];
         }
     }
+    if has("screen") && has("edge") && turned.is_none() {
+        turned = crate::screen_widget::preview_turn(&content, 0, paper, usagi_core::motion::step(1.0), 0.0, edge);
+    }
     let focus = args.iter().find_map(|a| a.strip_prefix("focus=")).unwrap_or("-").to_string();
-    let image = if turned.is_some() { turned } else if has("screen") { crate::screen_widget::preview(&content, 1.0, !has("light"), &focus) } else { crate::title::preview(&content, !has("light"), &focus) };
+    let image = if turned.is_some() { turned } else if has("screen") { crate::screen_widget::preview(&content, number("zoom=").unwrap_or(1.0) as f64, paper, &focus) } else { crate::title::preview(&content, !has("light"), &focus) };
     let Some(p) = image else {
         eprintln!("미리 보기 실패");
         return;

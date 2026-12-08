@@ -1,4 +1,4 @@
-use super::{Account, Widgets, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Look, Meter, MonitorPick, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, Shot, UpdateInfo};
+use super::{Account, BarRange, Widgets, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Look, Meter, MonitorPick, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, Shot, UpdateInfo};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use usagi_core::{monitors, tr};
@@ -127,7 +127,7 @@ fn meter(v: &Value, previous: Option<Meter>, bar_default: i32) -> Meter {
         bar: flag(v, "bar"),
         screen: flag(v, "screen"),
         bar_look: look(&v["looks"]["bar"], bar_default),
-        screen_look: look(&v["looks"]["screen"], bar_default),
+        screen_look: look(&v["looks"]["screen"], CARD_BAR),
         pace: text(v, "pace").into(),
         runs_out: flag(v, "runsOut"),
         own_basis: flag(v, "hasOwnBasis"),
@@ -317,7 +317,7 @@ fn account(v: &Value, tab: String, previous: Option<Account>, bar_default: i32) 
         bar_graphs: graphs(v, "bar"),
         screen_graphs: graphs(v, "screen"),
         bar_look: look(&v["looks"]["bar"], bar_default),
-        screen_look: look(&v["looks"]["screen"], bar_default),
+        screen_look: look(&v["looks"]["screen"], CARD_BAR),
         meters: rows(old_meters, meters),
         route_head: text(route, "head").into(),
         routes: rows(old_routes, route_lines),
@@ -327,6 +327,9 @@ fn account(v: &Value, tab: String, previous: Option<Account>, bar_default: i32) 
 fn px(v: &Value, default: i32) -> i32 {
     v.as_f64().map_or(default, |n| n.round() as i32)
 }
+
+/// 화면 위젯의 기본 막대 길이
+const CARD_BAR: i32 = usagi_core::screen_widget::BAR.1 as i32;
 
 /// 본체가 보낸 모양. 막대 길이를 정하지 않았으면 기본 길이
 fn look(v: &Value, bar_default: i32) -> Look {
@@ -500,9 +503,12 @@ pub fn apply(view: &SettingsView, state: &Value) {
     widgets.set_bar(flag(prefs, "widget"));
     widgets.set_screen(flag(prefs, "screenWidget"));
     let bar_default = px(&prefs["barDefault"], 77);
-    widgets.set_bar_default(bar_default);
-    widgets.set_bar_min(px(&prefs["barMin"], 20));
-    widgets.set_bar_max(px(&prefs["barMax"], 240));
+    widgets.set_bar_range(BarRange { least: px(&prefs["barMin"], 20), normal: bar_default, most: px(&prefs["barMax"], 240) });
+    let (least, _, most) = usagi_core::screen_widget::BAR;
+    widgets.set_card_range(BarRange { least: least as i32, normal: CARD_BAR, most: most as i32 });
+    let back = text(prefs, "screenWidgetBack");
+    widgets.set_back(if back.is_empty() { "auto" } else { back }.into());
+    widgets.set_back_color(ink_color(back));
     widgets.set_rows_max(prefs["menubarRowsMax"].as_i64().unwrap_or(6) as i32);
     view.set_prefs(Preferences {
         widget: flag(prefs, "widget"),
@@ -513,7 +519,11 @@ pub fn apply(view: &SettingsView, state: &Value) {
             bar_px: px(&prefs["barPx"], bar_default),
             ..widget_look(&prefs["bar"])
         },
-        screen_look: Look { rows: prefs["screenWidgetRows"].as_i64().unwrap_or(6) as i32, ..widget_look(&prefs["screen"]) },
+        screen_look: Look {
+            rows: prefs["screenWidgetRows"].as_i64().unwrap_or(6) as i32,
+            bar_px: px(&prefs["screenWidgetBarPx"], CARD_BAR),
+            ..widget_look(&prefs["screen"])
+        },
         bar_one: text(&prefs["bar"], "view") == "one",
         screen_one: text(&prefs["screen"], "view") == "one",
         screen_across: text(&prefs["screen"], "view") == "across",
@@ -712,7 +722,8 @@ pub fn apply_widget_preview(view: &SettingsView, preview: &Value) {
             let (w, h) = (p["w"].as_u64().unwrap_or(0) as u32, p["h"].as_u64().unwrap_or(0) as u32);
             let scale = p["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0) as f32;
             let bytes = p["rgba"].as_str().and_then(usagi_core::b64::decode).unwrap_or_default();
-            let mut shot = Shot { light: flag(preview, "light"), ..Shot::default() };
+            let back = preview["back"].as_str().map(ink_color);
+            let mut shot = Shot { light: flag(preview, "light"), back: back.unwrap_or_default(), clear: back.is_none(), ..Shot::default() };
             if w > 0 && h > 0 && bytes.len() == (w * h * 4) as usize {
                 let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&bytes, w, h);
                 (shot.source, shot.has) = (slint::Image::from_rgba8_premultiplied(buffer), true);
@@ -761,7 +772,7 @@ mod tests {
         assert_eq!(whole("screen", "order", "time"), Some(("screenWidgetOrder".into(), json!("time"))));
         assert_eq!(whole("bar", "rows", "3"), Some(("menubarRows".into(), json!(3.0))));
         assert_eq!(whole("screen", "rows", "3"), Some(("screenWidgetRows".into(), json!(3.0))));
-        assert_eq!(whole("screen", "barPx", "90"), None, "화면 위젯은 막대 길이가 없음");
+        assert_eq!(whole("screen", "barPx", "90"), Some(("screenWidgetBarPx".into(), json!(90.0))));
         assert_eq!(widget_look(&json!({"mode": "both", "order": "time"})).show, 3);
         assert_eq!(widget_look(&json!({"mode": "time", "order": "time"})).show, 1);
     }

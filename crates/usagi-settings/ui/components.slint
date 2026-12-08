@@ -30,6 +30,8 @@ export component Stepper inherits HorizontalLayout {
     in-out property <int> value;
     in property <int> minimum: 0;
     in property <int> maximum: 100;
+    // −/+ 한 번에 바뀌는 만큼
+    in property <int> step: 1;
     in property <length> field-width: 46px;
     in property <bool> show-keys: true;
     in property <string> label;
@@ -52,7 +54,7 @@ export component Stepper inherits HorizontalLayout {
     changed minimum => { root.sync-bounds(); }
     changed maximum => { root.sync-bounds(); }
     if root.show-keys: CenterItem { StepKey { icon: @image-url("icons/minus.svg"); label: @tr("줄이기"); enabled: root.enabled && root.value > root.minimum; opacity: root.value > root.minimum ? 1 : 0.45;
-        clicked => { root.set(root.value - 1); } } }
+        clicked => { root.set(root.value - root.step); } } }
     Rectangle {
         width: root.field-width; border-radius: 8px; border-width: 1px;
         border-color: input.has-focus ? Theme.accent : Theme.field-line;
@@ -74,7 +76,7 @@ export component Stepper inherits HorizontalLayout {
         }
     }
     if root.show-keys: CenterItem { StepKey { icon: @image-url("icons/plus.svg"); label: @tr("늘리기"); enabled: root.enabled && root.value < root.maximum; opacity: root.value < root.maximum ? 1 : 0.45;
-        clicked => { root.set(root.value + 1); } } }
+        clicked => { root.set(root.value + root.step); } } }
 }
 
 // 길이 고르기 막대: 강조색 채움 + 흰 손잡이. 끄는 동안 moved, 놓으면 released
@@ -262,8 +264,10 @@ export global Debug {
 
 // 연결된 모니터. on: 위젯 표시, locked: 하나 남은 체크라 풀 수 없음
 export struct MonitorPick { id: string, text: string, on: bool, locked: bool }
-// 본체가 그려 보낸 위젯 그림과 크기. light는 위젯 바탕이 밝은지
-export struct Shot { source: image, width: length, height: length, light: bool, has: bool }
+// 본체가 그려 보낸 위젯 그림과 크기. light는 위젯 바탕이 밝은지, back은 바탕색, clear는 투명한 바탕
+export struct Shot { source: image, width: length, height: length, light: bool, back: color, clear: bool, has: bool }
+// 막대 길이의 범위와 기본 길이
+export struct BarRange { least: int, normal: int, most: int }
 
 // 위젯의 상태와, 위젯 페이지에서 지금 고른 것
 export global Widgets {
@@ -272,7 +276,10 @@ export global Widgets {
     in-out property <bool> bar: true;
     in-out property <bool> screen;
     // 막대 길이와 줄 수의 범위
-    in-out property <int> bar-min; in-out property <int> bar-max; in-out property <int> bar-default; in-out property <int> rows-max: 6;
+    in-out property <BarRange> bar-range; in-out property <BarRange> card-range; in-out property <int> rows-max: 6;
+    out property <BarRange> length: self.card ? self.card-range : self.bar-range;
+    // 화면 위젯 바탕: auto | light | dark | clear | #RRGGBB
+    in-out property <string> back: "auto"; in-out property <color> back-color;
     // 본체가 그려 보낸 그림
     in-out property <Shot> bar-shot; in-out property <Shot> card-shot;
     // 작업 표시줄 자리가 모자라 실제 위젯이 줄어든 정도 (Windows): 0 그대로, 1 막대 없음, 2 짧은 라벨, 3 숨김. some은 일부 모니터만
@@ -392,7 +399,7 @@ export global Actions {
     // 색 입력 정리: "#RRGGBB" (잘못된 값은 "")
     pure callback hex(string) -> string;
     // 글자 색이 작업 표시줄·메뉴 막대 색(light: 밝은지)과 비슷해 잘 안 보이는지
-    pure callback hard-to-see(color, bool) -> bool;
+    pure callback hard-to-see(color, color) -> bool;
     // 알림 칩을 줄마다 들어가는 만큼 놓을 때 각 줄이 시작하는 번호 (마지막은 전체 개수).
     // 칩마다 글자 폭, 칩 개수, 가장 긴 글자 폭(아직 재지 않은 칩), [알림 추가] 폭(없으면 0), 첫 줄 폭, 다음 줄 폭, 간격
     pure callback chip-rows([length], int, length, length, length, length, length) -> [int];
@@ -2105,9 +2112,12 @@ component BarInput inherits HorizontalLayout {
     private property <int> sent: root.length;
     // 끔은 가장 짧은 길이에서 떨어진 한 칸
     private property <int> gap: 24;
-    pure function place(v: int) -> float { v == 0 ? Widgets.bar-min - root.gap : v }
+    pure function place(v: int) -> float { v == 0 ? Widgets.length.least - root.gap : v }
     pure function words(v: int) -> string { v == 0 ? @tr("끔") : v }
     spacing: 6px;
+    // 작업 표시줄과 화면 위젯을 오가면 범위가 바뀜
+    private property <int> least: Widgets.length.least;
+    changed least => { slider.value = root.place(root.now); }
     changed length => { root.now = root.length; root.sent = root.length; slider.value = root.place(root.length); if !input.has-focus { input.text = root.words(root.length); } }
     function show(v: int) { if v != root.sent { root.sent = v; root.preview(v, true); } }
     function settle(v: int) {
@@ -2117,24 +2127,24 @@ component BarInput inherits HorizontalLayout {
     }
     Timer { interval: 20ms; running: slider.dragging; triggered => { root.show(root.now); } }
     CenterItem { slider := RangeSlider {
-        width: root.track; minimum: Widgets.bar-min - root.gap; maximum: Widgets.bar-max; value: root.place(root.length); label: @tr("막대 길이"); enabled: root.enabled;
-        moved(v) => { root.now = v < Widgets.bar-min - root.gap / 2 ? 0 : max(v, Widgets.bar-min); self.value = root.place(root.now); input.text = root.words(root.now); }
+        width: root.track; minimum: Widgets.length.least - root.gap; maximum: Widgets.length.most; value: root.place(root.length); label: @tr("막대 길이"); enabled: root.enabled;
+        moved(v) => { root.now = v < Widgets.length.least - root.gap / 2 ? 0 : max(v, Widgets.length.least); self.value = root.place(root.now); input.text = root.words(root.now); }
         released(v) => { root.settle(root.now); }
     } }
     Rectangle { width: 2px; }
     CenterItem { StepKey { icon: @image-url("icons/minus.svg"); label: @tr("줄이기"); enabled: root.enabled && root.now > 0; opacity: root.now > 0 ? 1 : 0.45;
-        clicked => { root.settle(root.now > Widgets.bar-min ? root.now - 1 : 0); } } }
+        clicked => { root.settle(root.now > Widgets.length.least ? root.now - 1 : 0); } } }
     CenterItem { Rectangle { width: 44px; height: 36px; border-radius: 8px; border-width: 1px; border-color: input.has-focus ? Theme.accent : Theme.field-line; background: Theme.field;
         input := TextInput { width: 100%; height: 100%; text: root.words(root.length); enabled: root.enabled; single-line: true; input-type: number; accessible-label: @tr("막대 길이");
             horizontal-alignment: center; vertical-alignment: center; color: Theme.ink; font-size: 14.5px;
             private property <int> typed: self.text.to-float();
-            function finish() { root.settle(self.text == root.words(0) ? 0 : !self.text.is-float() ? root.length : self.typed <= 0 ? 0 : clamp(self.typed, Widgets.bar-min, Widgets.bar-max)); }
-            edited => { if self.text.is-float() && (self.typed == 0 || (self.typed >= Widgets.bar-min && self.typed <= Widgets.bar-max)) { root.now = self.typed; slider.value = root.place(root.now); root.show(root.now); } }
+            function finish() { root.settle(self.text == root.words(0) ? 0 : !self.text.is-float() ? root.length : self.typed <= 0 ? 0 : clamp(self.typed, Widgets.length.least, Widgets.length.most)); }
+            edited => { if self.text.is-float() && (self.typed == 0 || (self.typed >= Widgets.length.least && self.typed <= Widgets.length.most)) { root.now = self.typed; slider.value = root.place(root.now); root.show(root.now); } }
             accepted => { self.finish(); if root.now == 0 { FocusOut.release(); } }
             changed has-focus => { if !self.has-focus { self.finish(); } else if root.now == 0 { self.text = ""; } }
         }
     } }
-    CenterItem { StepKey { icon: @image-url("icons/plus.svg"); label: @tr("늘리기"); enabled: root.enabled && root.now < Widgets.bar-max; opacity: root.now < Widgets.bar-max ? 1 : 0.45;
+    CenterItem { StepKey { icon: @image-url("icons/plus.svg"); label: @tr("늘리기"); enabled: root.enabled && root.now < Widgets.length.most; opacity: root.now < Widgets.length.most ? 1 : 0.45;
         clicked => { if root.length == 0 { root.restore(); } else { root.settle(root.now + 1); } } } }
     CenterItem { Text { width: 18px; horizontal-alignment: center; text: "px"; color: Theme.sub; font-size: Theme.size-small; opacity: root.now == 0 ? 0 : 1; } }
 }
@@ -2150,6 +2160,19 @@ component RowsInput inherits HorizontalLayout {
         edited-value(v) => { if self.in-range && v != root.rows { root.edited(v); } }
         committed(v) => { if v != root.rows { root.edited(v); } } }
     CenterItem { Text { width: max(16px, self.preferred-width); text: @tr("줄"); color: Theme.sub; font-size: Theme.size-small; } }
+}
+
+// 화면 위젯 크기 (%). 치는 숫자는 Enter나 칸을 벗어날 때 적용
+export component SizeInput inherits HorizontalLayout {
+    in property <int> size;
+    in property <bool> enabled: true;
+    callback edited(int);
+    spacing: 8px;
+    changed size => { step.value = root.size; }
+    step := Stepper { label: @tr("크기"); minimum: 50; maximum: 3000; step: 10; value: root.size; field-width: 52px; enabled: root.enabled;
+        committed(v) => { if v != root.size { root.edited(v); } } }
+    CenterItem { Text { text: "%"; color: Theme.sub; font-size: Theme.size-small; } }
+    CenterItem { horizontal-stretch: 1; Hint { text: @tr("위젯 모서리를 끌어도 조절"); } }
 }
 
 // 표시 값 아이콘: 퍼센트는 %, 남은 시간은 시계, 둘 다는 한쪽 원이 채운 시계인 % (퍼센트 먼저면 시계가 아래, 시간 먼저면 위).
@@ -2187,6 +2210,17 @@ component InkIcon inherits Rectangle {
     width: 18px; height: 18px;
     Image { width: 18px; height: 18px; source: @image-url("icons/color-letter.svg"); colorize: root.letter; }
     Image { width: 18px; height: 18px; source: @image-url("icons/color-line.svg"); colorize: Theme.sub; }
+}
+
+// 바탕 색 아이콘: 고른 바탕으로 채운 카드. 자동은 밝은 쪽과 어두운 쪽 반씩, 투명은 빈 카드
+component BackIcon inherits Rectangle {
+    in property <string> back;
+    in property <color> own;
+    private property <color> left: root.back == "clear" ? transparent : root.back == "dark" ? #202020 : root.back == "auto" || root.back == "light" ? #eeeeee : root.own;
+    private property <color> right: root.back == "auto" ? #202020 : root.left;
+    animate left, right { duration: 200ms; easing: ease-out; }
+    width: 18px; height: 18px;
+    Rectangle { x: 1px; y: 2px; width: 16px; height: 14px; border-radius: 4px; border-width: 1.5px; border-color: Theme.sub; background: @linear-gradient(90deg, root.left 50%, root.right 50%); }
 }
 
 // 계정 보기 아이콘: 모두는 세 명, 하나씩은 양옆이 가운데로 들어가며 사라져 한 명
@@ -2262,17 +2296,22 @@ component LookRows inherits VerticalLayout {
     in property <bool> flat;
     private property <bool> top: root.id == "" && !root.flat;
     private property <int> ink-mode: root.look.ink == "brand" ? 1 : root.look.ink == "plain" || root.look.ink == "" ? 0 : 2;
-    private property <bool> hard: root.enabled && root.ink-mode == 2 && Widgets.shot.has && Actions.hard-to-see(root.look.ink-color, Widgets.shot.light);
+    private property <bool> hard: root.enabled && root.ink-mode == 2 && Widgets.shot.has && !Widgets.shot.clear && Actions.hard-to-see(root.look.ink-color, Widgets.shot.back);
     private property <string> squeeze-text: Widgets.squeeze == 1 ? @tr("작업 표시줄 자리가 모자라 실제 위젯은 막대 없이 표시 중. 막대 길이나 그래프 수를 줄이면 막대 표시")
         : Widgets.squeeze == 2 ? @tr("작업 표시줄 자리가 모자라 실제 위젯은 짧은 라벨과 값만 표시 중. 그래프 수를 줄이면 전체 표시")
         : @tr("작업 표시줄 자리가 모자라 위젯이 숨겨진 상태. 그래프 수를 줄이면 표시");
     private property <float> both-k: root.look.show >= 2 ? 1 : 0;
     private property <float> ink-k: root.ink-mode == 2 ? 1 : 0;
+    // 화면 위젯 전체에만 있는 바탕 색: 자동 | 라이트 | 다크 | 투명 | 직접 입력
+    private property <bool> papers: root.id == "" && Widgets.card;
+    private property <int> back-mode: Widgets.back == "auto" ? 0 : Widgets.back == "light" ? 1 : Widgets.back == "dark" ? 2 : Widgets.back == "clear" ? 3 : 4;
+    private property <float> back-k: root.back-mode == 4 ? 1 : 0;
+    function paint(i: int) { if i != root.back-mode { Actions.pref("screenWidgetBack", i == 0 ? "auto" : i == 1 ? "light" : i == 2 ? "dark" : i == 3 ? "clear" : Widgets.shot.light ? "#FFFFFF" : "#000000"); } }
     // 좁은 창
     private property <bool> tight: root.flat && root.small;
     private property <length> gap: root.tight ? 8px : Theme.gap-l;
     private property <length> indent: 18px + root.gap;
-    animate both-k, ink-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    animate both-k, ink-k, back-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     function set(key: string, value: string) { Actions.look(root.id, Widgets.target, key, value, false); }
     spacing: root.top ? 12px : 5px;
     // 둘 다 볼 때만 순서를 고름 (앞의 값이 크고 진함)
@@ -2308,16 +2347,31 @@ component LookRows inherits VerticalLayout {
                     edited(v) => { root.set("ink", v); } } }
         }
     }
+    if root.papers: Rule { visible: !root.flat; }
+    if root.papers: VerticalLayout {
+        HorizontalLayout { spacing: root.gap;
+            CenterItem { BackIcon { back: Widgets.back; own: Widgets.back-color; } }
+            SettingRow { title: @tr("바탕 색");
+                subtitle: !root.top ? "" : root.back-mode == 0 ? @tr("OS의 라이트·다크 설정을 따름") : root.back-mode == 3 ? @tr("테두리는 마우스를 올릴 때만 표시") : "";
+                if !root.small: Segments { enabled: root.enabled; options: [@tr("자동"), @tr("라이트"), @tr("다크"), @tr("투명"), @tr("직접 입력")]; index: root.back-mode; selected(i) => { root.paint(i); } }
+                if root.small: Dropdown { width: 150px; label: @tr("바탕 색"); enabled: root.enabled; model: [@tr("자동"), @tr("라이트"), @tr("다크"), @tr("투명"), @tr("직접 입력")]; current: root.back-mode; selected(i) => { root.paint(i); } }
+            }
+        }
+        Fold { k: root.back-k; gap: 4px;
+            SettingRow { padding-left: root.indent; title: @tr("색");
+                ColorInput { enabled: root.enabled; value: root.back-mode == 4 ? Widgets.back : ""; color: Widgets.back-color;
+                    edited(v) => { Actions.pref("screenWidgetBack", v); } } }
+        }
+    }
     Rule { visible: !root.flat; }
     VerticalLayout { spacing: Theme.gap-s;
         HorizontalLayout { spacing: root.gap;
             CenterItem { Image { width: 18px; height: 18px; source: @image-url("icons/bars.svg"); colorize: Theme.sub; } }
             SettingRow { title: @tr("막대");
-                subtitle: !root.top ? "" : Widgets.card ? @tr("끄면 라벨과 값만 표시") : !Widgets.windows ? @tr("왼쪽 끝은 끔 · 자리가 모자라면 macOS가 항목을 숨김")
-                    : root.look.show == 0 ? @tr("왼쪽 끝은 끔 · 길이는 남은 시간이 보일 때 적용") : @tr("왼쪽 끝은 끔 · 기본 {}px", Widgets.bar-default);
-                if Widgets.card: Toggle { label: @tr("막대"); checked: root.look.bars; enabled: root.enabled; clicked => { root.set("bars", !root.look.bars ? "true" : "false"); } }
-                if !Widgets.card: BarInput { length: root.look.bars ? root.look.bar-px : 0; enabled: root.enabled; track: root.tight ? 80px : root.small ? 110px : 170px;
-                    preview(v, active) => { if active { Actions.look(root.id, "bar", "barPx", "" + v, true); } else { Actions.draft("", 0); } }
+                subtitle: !root.top ? "" : !Widgets.card && !Widgets.windows ? @tr("왼쪽 끝은 끔 · 자리가 모자라면 macOS가 항목을 숨김")
+                    : !Widgets.card && root.look.show == 0 ? @tr("왼쪽 끝은 끔 · 길이는 남은 시간이 보일 때 적용") : @tr("왼쪽 끝은 끔 · 기본 {}px", Widgets.length.normal);
+                BarInput { length: root.look.bars ? root.look.bar-px : 0; enabled: root.enabled; track: root.tight ? 80px : root.small ? 110px : 170px;
+                    preview(v, active) => { if active { Actions.look(root.id, Widgets.target, "barPx", "" + v, true); } else { Actions.draft("", 0); } }
                     commit(v) => { root.set("barPx", "" + v); }
                     restore => { root.set("bars", "true"); } }
             }

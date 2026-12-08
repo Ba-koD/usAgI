@@ -249,7 +249,12 @@ fn widget_preview_json(flags: &[String]) {
     let scale = flags.iter().find_map(|a| a.strip_prefix("scale=")).and_then(|v| v.parse().ok()).unwrap_or(1.0);
     let focus = flags.iter().find_map(|a| a.strip_prefix("focus=")).unwrap_or_default().to_string();
     if has("screen") {
-        println!("{}", widget::image_json(&screen_widget::preview(&content, scale, light, &focus), scale, light));
+        // 바탕 색: back=light | dark | clear | #RRGGBB
+        let mut state = usagi_core::config::State(serde_json::Map::new());
+        state.set_pref("screenWidgetBack", serde_json::json!(flags.iter().find_map(|a| a.strip_prefix("back=")).unwrap_or("auto")));
+        let paper = usagi_core::screen_widget::paper(&state, light);
+        content.ink = if paper.light { win::INK_ON_LIGHT } else { win::INK_ON_DARK };
+        println!("{}", widget::image_json(&screen_widget::preview(&content, scale, paper, &focus), scale, paper));
         return;
     }
     println!("{}", widget::preview_json(&content, scale, light, &focus));
