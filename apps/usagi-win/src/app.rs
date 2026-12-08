@@ -188,6 +188,7 @@ impl App {
         }
         if let Some(w) = &mut self.screen {
             w.set_on(on);
+            w.set_locked(usagi_core::screen_widget::locked(self.ctl.state()));
             w.replace();
         }
         self.sync_card_stack();
@@ -396,6 +397,9 @@ impl App {
             let paper = self.card_paper();
             if let (Some(w), Some(content)) = (&mut self.screen, card) {
                 w.update(&content, self.ctl.widget_state(), paper);
+                if let Some(spot) = w.take_pin() {
+                    self.ctl.move_screen_widget(&spot);
+                }
             }
             if let Some(w) = self.screen.take_if(|w| w.gone()) {
                 unsafe { DestroyWindow(w.hwnd) };
@@ -644,20 +648,23 @@ impl App {
             (0, ""),
             (4, usagi_core::tr!("작업 표시줄 위젯", "Taskbar widget")),
             (5, usagi_core::tr!("화면 위젯", "On-screen widget")),
+            (7, usagi_core::tr!("화면 위젯 잠금", "Lock on-screen widget")),
             (6, self.ctl.toggle_mode_label(target)),
             (0, ""),
             (3, usagi_core::tr!("usAgI 종료", "Quit usAgI")),
         ];
         let widget_on = self.widget_on();
         let screen_on = usagi_core::screen_widget::enabled(self.ctl.state());
+        let locked = usagi_core::screen_widget::locked(self.ctl.state());
         let cmd = unsafe {
             let menu = CreatePopupMenu();
             for (id, text) in items {
                 if id == 0 {
                     AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 } else {
-                    let checked = if (id == 4 && widget_on) || (id == 5 && screen_on) { MF_CHECKED } else { MF_UNCHECKED };
-                    AppendMenuW(menu, MF_STRING | checked, id as usize, wide(text).as_ptr());
+                    let checked = if (id == 4 && widget_on) || (id == 5 && screen_on) || (id == 7 && locked) { MF_CHECKED } else { MF_UNCHECKED };
+                    let usable = if id == 7 && !screen_on { MF_GRAYED } else { MF_ENABLED };
+                    AppendMenuW(menu, MF_STRING | checked | usable, id as usize, wide(text).as_ptr());
                 }
             }
             let mut pt = POINT { x: 0, y: 0 };
@@ -678,6 +685,10 @@ impl App {
             6 => self.toggle_values(target),
             5 => {
                 let fx = self.ctl.set_pref("screenWidget", json!(!screen_on));
+                self.run(fx);
+            }
+            7 => {
+                let fx = self.ctl.set_pref("screenWidgetLock", json!(!locked));
                 self.run(fx);
             }
             3 => self.quit(),

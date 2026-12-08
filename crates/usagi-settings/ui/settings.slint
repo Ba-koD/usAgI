@@ -7,7 +7,7 @@ export { Account, Look, MonitorPick, Shot, BarRange, RouteLine, Meter, AlertItem
 
 export struct Preferences {
     // 다른 창 위에 떠 있는 화면 위젯
-    screen-widget: bool, screen-size: int, screen-opacity: int,
+    screen-widget: bool, screen-size: int, screen-opacity: int, screen-lock: bool,
     // 작업 표시줄 위젯·메뉴 막대와 화면 위젯의 모양, 계정을 하나씩 보는지
     bar-look: Look, screen-look: Look, bar-one: bool, screen-one: bool, screen-across: bool,
     widget: bool, side: string, theme: string, locale: string, logo: string, most-graphs: int, most-screen-graphs: int, basis: string, refresh: int,
@@ -163,7 +163,7 @@ export component SettingsView inherits Window {
         if root.nav-group == 1 { root.nav-item = root.page; }
         root.nav-was = root.nav-group;
     }
-    private property <[image]> icons: [@image-url("icons/usage.svg"), @image-url("icons/widget.svg"), @image-url("icons/alerts.svg"), @image-url("icons/general.svg"), @image-url("icons/about.svg")];
+    private property <[image]> icons: [@image-url("icons/usage.svg"), @image-url("icons/widget.svg"), @image-url(""), @image-url("icons/general.svg"), @image-url("icons/about.svg")];
     changed width => {
         root.window-width = root.width; root.narrow = root.width <= 820px; root.small = root.width <= 680px;
         root.note-resize();
@@ -411,19 +411,25 @@ export component SettingsView inherits Window {
                                 if root.card: PlaceCard {
                                     dim: !Widgets.live;
                                     cells: 4;
-                                    note: root.prefs.screen-one ? @tr("클릭하면 다음 계정, 아래 아이콘을 누르면 그 계정. 끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시")
+                                    note: root.prefs.screen-lock ? (root.windows ? @tr("잠금 중: 클릭과 끌기는 뒤에 있는 창으로 전달. 설정 열기는 토끼 아이콘 더블클릭이나 usAgI 다시 실행")
+                                            : @tr("잠금 중: 클릭과 끌기는 뒤에 있는 창으로 전달. 설정 열기는 메뉴 막대의 usAgI 메뉴나 usAgI 다시 실행"))
+                                        : root.prefs.screen-one ? @tr("클릭하면 다음 계정, 아래 아이콘을 누르면 그 계정. 끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시")
                                         : @tr("끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시");
                                     titles: [@tr("크기"), @tr("불투명도"), @tr("위치"), @tr("계정 보기")];
                                     icons: [@image-url("icons/resize.svg"), @image-url("icons/opacity.svg"), @image-url("icons/move.svg"), @image-url("")];
                                     PeopleIcon { x: parent.at[3].x; y: parent.at[3].y - 28px; size: 16px; one: root.prefs.screen-one; }
-                                    SizeInput { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; height: 36px; size: root.prefs.screen-size; enabled: Widgets.live;
+                                    SizeInput { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; height: 36px; size: root.prefs.screen-size; locked: root.prefs.screen-lock; enabled: Widgets.live;
                                         edited(v) => { Actions.pref("screenWidgetSize", "" + v); } }
                                     SliderInput { x: parent.at[1].x; y: parent.at[1].y; width: parent.at[1].w; height: 36px; track: parent.at[1].w - 144px;
                                         label: @tr("불투명도"); unit: "%"; value: root.prefs.screen-opacity; minimum: 10; maximum: 100; enabled: Widgets.live;
                                         preview(v, active) => { root.solid = active ? v : root.prefs.screen-opacity; Actions.draft(active ? "screenWidgetOpacity" : "", v); }
                                         commit(v) => { root.solid = v; Actions.pref("screenWidgetOpacity", "" + v); } }
-                                    UiButton { x: parent.at[2].x; y: parent.at[2].y; width: parent.at[2].w; height: 36px; text: @tr("처음 위치로"); enabled: Widgets.live;
+                                    UiButton { x: parent.at[2].x; y: parent.at[2].y; width: (parent.at[2].w - 8px) / 2; height: 36px; text: @tr("처음 위치로"); enabled: Widgets.live && !root.prefs.screen-lock;
                                         clicked => { Actions.pref("screenWidgetAt", ""); } }
+                                    UiButton { x: parent.at[2].x + (parent.at[2].w + 8px) / 2; y: parent.at[2].y; width: (parent.at[2].w - 8px) / 2; height: 36px; enabled: Widgets.live;
+                                        text: root.prefs.screen-lock ? @tr("잠김") : @tr("잠금"); active: root.prefs.screen-lock;
+                                        icon: root.prefs.screen-lock ? @image-url("icons/lock.svg") : @image-url("icons/lock-open.svg");
+                                        clicked => { Actions.pref("screenWidgetLock", root.prefs.screen-lock ? "false" : "true"); } }
                                     Segments { x: parent.at[3].x; y: parent.at[3].y; width: parent.at[3].w; enabled: Widgets.live; options: [@tr("세로"), @tr("가로"), @tr("card" => "하나씩")]; index: root.prefs.screen-one ? 2 : root.prefs.screen-across ? 1 : 0;
                                         selected(i) => { Actions.pref("screenWidgetView", i == 2 ? "one" : i == 1 ? "across" : "all"); } }
                                 }
@@ -619,10 +625,12 @@ export component SettingsView inherits Window {
                         Text { x: 13px; y: 14px; opacity: root.sidebar-label-opacity; text: i == 1 ? @tr("설정") : @tr("기타");
                             color: Theme.faint; font-size: Theme.size-tiny; }
                     }
-                    NavItem {
+                    item := NavItem {
                         text: name; icon: root.icons[i]; active: root.page == i;
                         label-opacity: root.sidebar-label-opacity;
                         clicked => { root.page = i; }
+                        // 알림을 끄면 알림 페이지와 같이 빗금
+                        if i == 2: BellIcon { x: 13px; on: root.prefs.notify; tint: item.tint; }
                     }
                 }
                 Rectangle { vertical-stretch: 1; }

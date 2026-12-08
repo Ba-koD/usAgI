@@ -2,6 +2,7 @@
 //!
 //! - 메뉴 막대와 같은 사용량. 그래프·표시 값·글자 색·막대는 따로 정함 (usagi-core widget_graphs). 자리가 넉넉해서 라벨과 시간은 전체 이름으로
 //! - 모서리를 끌면 가로세로 비율 그대로 크기가 바뀜 (모니터 크기까지)
+//! - 잠그면 마우스를 받지 않음 (클릭과 끌기는 뒤에 있는 창으로)
 //! - 바탕이 투명하면 글자·막대·로고만 보이고, 테두리는 마우스를 올릴 때만
 //! - 끌어서 이동, 로고(마우스를 올리면 톱니바퀴): 설정 창, 우클릭: 표시 값 전환. 포커스는 가져가지 않음
 //! - 모두 볼 때는 어디든 더블클릭해도 설정 창
@@ -25,7 +26,7 @@ use std::rc::Rc;
 use std::time::Instant;
 use usagi_core::config::State;
 use usagi_core::motion::{self, Fade, Gear, Step};
-use usagi_core::screen_widget::{self, Block, Corner, Graph, Metrics, Paper, Rect, Screen, Spot, View};
+use usagi_core::screen_widget::{self, Block, Corner, Graph, Metrics, Paper, Place, Rect, Screen, Size as CardSize, Spot, View};
 use usagi_core::texts;
 use usagi_core::widget_look::Show;
 
@@ -101,6 +102,8 @@ struct Drag {
 struct Pull {
     percent: f64,
     card: Rect,
+    /// 카드 왼쪽 끝에서 아이콘 줄 가운데까지
+    middle: f64,
     screen: Rect,
 }
 
@@ -337,6 +340,12 @@ pub struct ScreenWidget {
     /// 그린 크기 (%)와, 모서리를 끄는 중이면 잡았을 때의 크기와 자리
     percent: f64,
     pull: Option<Pull>,
+    /// 하나씩 볼 때 카드 왼쪽 끝에서 아이콘 줄 가운데까지와, 가장 좁은 계정의 카드 너비
+    middle: f64,
+    narrow: Option<f64>,
+    /// 아이콘 줄의 자리를 정해 둘 놓인 자리 (앱이 가져가 저장)
+    pin: Option<Spot>,
+    locked: bool,
     paper: Paper,
     opacity: f64,
     /// 투명한 바탕에 마우스를 올리면 나타나는 테두리
@@ -395,11 +404,12 @@ impl ScreenWidget {
         view.addTrackingArea(&area);
         panel.setContentView(Some(&view));
         allow_cursor_in_background();
-        Some(Self { panel, view, drawn: String::new(), percent: 100.0, pull: None, paper: Paper::plain(false), opacity: 1.0, edge: Fade::default(), account: None, turn: None, gear: Gear::default(), now: None, morph: None, fade: Fade::default(), under: None })
+        Some(Self { panel, view, drawn: String::new(), percent: 100.0, pull: None, middle: 0.0, narrow: None, pin: None, locked: false, paper: Paper::plain(false), opacity: 1.0, edge: Fade::default(), account: None, turn: None, gear: Gear::default(), now: None, morph: None, fade: Fade::default(), under: None })
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 끄는 동안에는 건드리지 않음 (놓을 때 다시 불림)
     pub fn update(&mut self, content: &Content, state: &State, paper: Paper) {
+        self.lock(screen_widget::locked(state));
         if self.view.ivars().drag.get().is_some() || self.pull.is_some() {
             return;
         }
@@ -435,11 +445,12 @@ impl ScreenWidget {
             self.morph = None;
         }
         let (screens, top) = screens(self.panel.mtm());
-        let place = |size: CGSize| screen_widget::place(state, &screens, |_| (size.width, size.height));
+        let place = |size: CGSize, narrow| screen_widget::place(state, &screens, |_| CardSize { w: size.width, h: size.height, narrow });
         // 카드를 놓을 모니터의 크기
-        let room = place(CGSize::new(1.0, 1.0)).map(|(i, _)| (screens[i].full.w, screens[i].full.h));
+        let room = place(CGSize::new(1.0, 1.0), None).map(|p| (screens[p.screen].full.w, screens[p.screen].full.h));
         let drawn = format!("{}{zoom}{paper:?}{}{step:?}{:?}{mix:?}{:?}{repeat:?}{room:?}{}", content.sig(), usagi_core::i18n::lang().code(), self.gear.shown(), self.edge.level(), self.opacity);
-        let origin = |size: CGSize| place(size).map(|(_, r)| CGPoint::new(r.x, top - r.y - r.h));
+        // 카드의 왼쪽 아래와, 거기서 아이콘 줄 가운데까지의 거리
+        let origin = |size: CGSize, narrow| place(size, narrow).map(|Place { card: r, middle, .. }| (CGPoint::new(r.x, top - r.y - r.h), middle));
         if drawn != self.drawn {
             let solid = paper.color.is_some();
             let mut reshaped = std::mem::replace(&mut self.paper, paper).color.is_some() != solid;
@@ -451,20 +462,24 @@ impl ScreenWidget {
                 (face, size)
             });
             let face = Rc::new(face);
+            let narrow = face.narrow;
+            let middle = |size: CGSize| origin(size, narrow).map_or(size.width / 2.0, |o| o.1);
             let (marks, size) = match step {
                 // 누른 아이콘 쪽에서 밀려 들어옴
                 Some((from, step)) => {
                     let old = Rc::new(Face::new(content, zoom, paper.light, "", Some(from), self.gear.shown()));
-                    turning(&old, &face, step, if current > Some(from) { 1.0 } else { -1.0 } * motion::SLIDE as f64 * zoom)
+                    turning(&old, &face, step, if current > Some(from) { 1.0 } else { -1.0 } * motion::SLIDE as f64 * zoom, middle)
                 }
-                None => (face.clone().whole(), face.size),
+                None => (face.clone().whole(middle(face.size)), face.size),
             };
+            (self.middle, self.narrow) = (middle(size), narrow);
+            self.pin = narrow.and_then(|narrow| Spot::pinned(state, narrow));
             let shape = content.shape();
             if let Some(old) = self.now.take().filter(|old| old.shape != shape && self.panel.isVisible()) {
                 self.morph = Some((old, Instant::now()));
                 mix = Some(0.0);
             }
-            let frame = CGRect::new(origin(size).unwrap_or(self.card_frame().origin), size);
+            let frame = CGRect::new(origin(size, narrow).map_or(self.card_frame().origin, |o| o.0), size);
             let skin = Skin { paper, edge: self.edge.level(), opacity: self.opacity };
             let card = Card { draw: skin.on(size, zoom, marks), frame, shape };
             self.now = Some(card.clone());
@@ -481,7 +496,7 @@ impl ScreenWidget {
             self.drawn = drawn;
         }
         self.show_alpha(state);
-        if let Some(at) = self.now.as_ref().filter(|_| self.morph.is_none()).and_then(|now| origin(now.frame.size)) {
+        if let Some(at) = self.now.as_ref().filter(|_| self.morph.is_none()).and_then(|now| origin(now.frame.size, self.narrow)).map(|o| o.0) {
             if at != self.card_frame().origin {
                 let inset = self.view.ivars().card.get().origin;
                 self.panel.setFrameOrigin(CGPoint::new(at.x - inset.x, at.y - inset.y));
@@ -502,7 +517,7 @@ impl ScreenWidget {
         let ivars = self.view.ivars();
         ivars.card.set(CGRect::new(from(frame.origin), frame.size));
         ivars.radius.set(RADIUS * self.percent / 100.0);
-        ivars.zones.replace(face.zones.clone());
+        ivars.zones.replace(face.zones_at(self.middle));
         let draw = RcBlock::new(move |_: CGRect| {
             match &scene[..] {
                 [(card, _)] => (card.draw)(),
@@ -536,7 +551,7 @@ impl ScreenWidget {
         let (screens, top) = screens(self.panel.mtm());
         let card = flipped(self.card_frame(), top);
         let Some(screen) = nearest(&screens, card) else { return };
-        let pull = *self.pull.get_or_insert(Pull { percent: self.percent, card, screen: screen.full });
+        let pull = *self.pull.get_or_insert(Pull { percent: self.percent, card, middle: self.middle, screen: screen.full });
         let mouse = NSEvent::mouseLocation();
         let percent = corner.pulled(pull.percent, pull.card, (mouse.x - drag.mouse.x, drag.mouse.y - mouse.y), pull.screen);
         if percent == self.percent || content.parts.is_empty() {
@@ -546,10 +561,11 @@ impl ScreenWidget {
         self.edge.tick();
         let zoom = percent / 100.0;
         let face = Rc::new(Face::new(content, zoom, self.paper.light, "", content.pages.as_ref().map(|p| p.current), None));
+        (self.middle, self.narrow) = ((pull.middle / pull.card.w * face.size.width).round(), face.narrow);
         let r = corner.resized(pull.card, (face.size.width, face.size.height));
         let frame = CGRect::new(CGPoint::new(r.x, top - r.y - r.h), face.size);
         let skin = Skin { paper: self.paper, edge: self.edge.level(), opacity: self.opacity };
-        let card = Card { draw: skin.on(face.size, zoom, face.clone().whole()), frame, shape: content.shape() };
+        let card = Card { draw: skin.on(face.size, zoom, face.clone().whole(self.middle)), frame, shape: content.shape() };
         self.now = Some(card.clone());
         self.present(&face, frame, vec![(card, 1.0)], false);
     }
@@ -612,7 +628,32 @@ impl ScreenWidget {
     pub fn spot(&self) -> Option<Spot> {
         let (screens, top) = screens(self.panel.mtm());
         let card = flipped(self.card_frame(), top);
-        nearest(&screens, card).map(|s| Spot::of(card, s))
+        nearest(&screens, card).map(|s| match self.narrow {
+            Some(narrow) => Spot::paged(card, self.middle, narrow, s),
+            None => Spot::of(card, s),
+        })
+    }
+
+    /// 저장할 자리 (하나씩 보기로 바꾼 뒤 한 번)
+    pub fn take_pin(&mut self) -> Option<Spot> {
+        self.pin.take()
+    }
+
+    /// 잠그면 마우스가 카드를 지나 뒤에 있는 창으로 감. 잡고 있던 것과 마우스를 올린 모양도 되돌림
+    fn lock(&mut self, on: bool) {
+        if std::mem::replace(&mut self.locked, on) == on {
+            return;
+        }
+        self.panel.setIgnoresMouseEvents(on);
+        let ivars = self.view.ivars();
+        ivars.drag.set(None);
+        ivars.repeat.set(None);
+        ivars.over.set((None, false));
+        if ivars.resizing.replace(false) {
+            NSCursor::arrowCursor().set();
+        }
+        self.pull = None;
+        self.hover(None, false);
     }
 }
 
@@ -665,13 +706,33 @@ struct Face {
     layout: Layout,
     icons: usize,
     size: CGSize,
+    /// 하나씩 볼 때 가장 좁은 계정의 카드 너비
+    narrow: Option<f64>,
     zones: Vec<(CGRect, Zone)>,
 }
 
 impl Face {
+    /// 아이콘 줄의 가운데를 카드 왼쪽 끝에서 `middle`만큼으로 옮기는 거리
+    fn shift(&self, middle: f64) -> f64 {
+        (middle - self.size.width / 2.0).round()
+    }
+
     /// 내용 전체를 그리는 일
-    fn whole(self: Rc<Self>) -> Draw {
-        Rc::new(move || self.layout.draw(0.0, 0.0))
+    fn whole(self: Rc<Self>, middle: f64) -> Draw {
+        Rc::new(move || {
+            self.layout.draw_part(0..self.icons, 0.0, 0.0);
+            self.layout.draw_part(self.icons..self.layout.fixed, self.shift(middle), 0.0);
+            self.layout.draw_part(self.layout.fixed..self.layout.marks.len(), 0.0, 0.0);
+        })
+    }
+
+    /// 누를 수 있는 자리
+    fn zones_at(&self, middle: f64) -> Vec<(CGRect, Zone)> {
+        let moved = |(r, zone): &(CGRect, Zone)| match zone {
+            Zone::Account(_) => (CGRect::new(CGPoint::new(r.origin.x + self.shift(middle), r.origin.y), r.size), *zone),
+            _ => (*r, *zone),
+        };
+        self.zones.iter().map(moved).collect()
     }
 
     /// 계정마다 로고와 그래프들. 값 칸은 가장 긴 글자 기준이라 값이 바뀌어도 카드 너비가 그대로.
@@ -711,7 +772,7 @@ impl Face {
         let icons_w = z(parts.len() as f64 * (ICON + ICON_GAP) - ICON_GAP) + if named > 0.0 { z(NAME_GAP) + named.clamp(z(2.0 * ICON), z(NAME_ROOM)) } else { 0.0 };
         let m = Metrics { pad: (z(PAD_X), z(PAD_Y)), row: z(ROW_H), logo: z(LOGO), logo_gap: z(LOGO_GAP), section_gap: (z(ACROSS_GAP), z(SECTION_GAP)), column_gap: z(COLUMN_GAP), bar_gap: z(VALUE_GAP), icons: (icons_w, z(ICONS_H)) };
         let (w, h, slots) = screen_widget::arrange(&blocks, view, &m);
-        let card = CGSize::new(w.ceil(), h.ceil());
+        let (card, narrow) = (CGSize::new(w.ceil(), h.ceil()), screen_widget::narrowest(&slots, view, &m).map(f64::ceil));
         let right = card.width - z(PAD_X);
         let mut marks = Vec::new();
         // 누를 수 있는 자리는 그림보다 넓게
@@ -814,25 +875,24 @@ impl Face {
                 }
             }
         }
-        Face { layout: Layout { marks, width: card.width, fixed, logos: Vec::new() }, icons, size: card, zones }
+        Face { layout: Layout { marks, width: card.width, fixed, logos: Vec::new() }, icons, size: card, narrow, zones }
     }
 }
 
-/// 계정을 넘기는 한 장면과 그때의 카드 크기: 로고는 제자리에서, 아이콘 줄은 카드 가운데에서 섞이고, 그래프는 `slide`만큼 옆으로 밀리며 바뀜
-fn turning(old: &Rc<Face>, new: &Rc<Face>, step: Step, slide: f64) -> (Draw, CGSize) {
+/// 계정을 넘기는 한 장면과 그때의 카드 크기: 로고는 카드 왼쪽에서, 아이콘 줄은 제자리(`middle`: 카드 크기마다 왼쪽 끝에서의 거리)에서 섞이고, 그래프는 `slide`만큼 옆으로 밀리며 바뀜
+fn turning(old: &Rc<Face>, new: &Rc<Face>, step: Step, slide: f64, middle: impl Fn(CGSize) -> f64) -> (Draw, CGSize) {
     let t = step.into.1 as f64;
     let size = CGSize::new((old.size.width * (1.0 - t) + new.size.width * t).round(), new.size.height);
-    let (old, new) = (old.clone(), new.clone());
+    let (old, new, middle) = (old.clone(), new.clone(), middle(size));
     let draw = move || {
         // 바탕 위에 더하지 않게 한 장에 섞은 뒤 얹음
         let mixed = [(old.clone(), 1.0 - step.into.1), (new.clone(), step.into.1)];
         faded(size, 1.0, NSCompositingOperation::SourceOver, move || {
             for (face, alpha) in &mixed {
                 let (face, alpha) = (face.clone(), *alpha);
-                let middle = ((size.width - face.size.width) / 2.0).round();
                 faded(size, alpha, NSCompositingOperation::PlusLighter, move || {
                     face.layout.draw_part(0..face.icons, 0.0, 0.0);
-                    face.layout.draw_part(face.icons..face.layout.fixed, middle, 0.0);
+                    face.layout.draw_part(face.icons..face.layout.fixed, face.shift(middle), 0.0);
                 });
             }
         });
@@ -892,7 +952,7 @@ impl Skin {
 pub fn preview(content: &Content, zoom: f64, paper: Paper, focus: &str) -> Option<crate::title::Preview> {
     let face = Rc::new(Face::new(content, zoom, paper.light, focus, content.pages.as_ref().map(|p| p.current), None));
     let size = face.size;
-    let card = Skin { paper, edge: 0.0, opacity: 1.0 }.on(size, zoom, face.whole());
+    let card = Skin { paper, edge: 0.0, opacity: 1.0 }.on(size, zoom, face.whole(size.width / 2.0));
     crate::title::rasterize(size, None, || card())
 }
 
@@ -900,7 +960,7 @@ pub fn preview(content: &Content, zoom: f64, paper: Paper, focus: &str) -> Optio
 #[cfg(debug_assertions)]
 pub fn preview_turn(content: &Content, from: usize, paper: Paper, step: Step, gear: f32, edge: f32) -> Option<crate::title::Preview> {
     let face = |current| Rc::new(Face::new(content, 1.0, paper.light, "-", current, Some((0, gear))));
-    let (marks, size) = turning(&face(content.pages.as_ref().map(|_| from)), &face(content.pages.as_ref().map(|p| p.current)), step, motion::SLIDE as f64);
+    let (marks, size) = turning(&face(content.pages.as_ref().map(|_| from)), &face(content.pages.as_ref().map(|p| p.current)), step, motion::SLIDE as f64, |size| size.width / 2.0);
     let card = Skin { paper, edge, opacity: 1.0 }.on(size, 1.0, marks);
     crate::title::rasterize(size, None, || card())
 }
@@ -935,9 +995,19 @@ mod tests {
         assert!(size(1, "아주 긴 계정 이름도 카드를 끝없이 늘리지 않음").width <= 2.0 * PAD_X + 2.0 * ICON + ICON_GAP + NAME_GAP + NAME_ROOM + 1.0);
         // 넘기는 중에는 이전 너비에서 새 너비로
         let (old, new) = (Rc::new(face(&content(&[None; 3], Some(0), ""))), Rc::new(face(&content(&[None; 3], Some(1), ""))));
-        let width = |t| turning(&old, &new, motion::step(t), 0.0).1.width;
+        let width = |t| turning(&old, &new, motion::step(t), 0.0, |size| size.width / 2.0).1.width;
         assert_eq!((width(0.0), width(1.0)), (graphs.width, note.width));
         assert!(width(0.3) > note.width && width(0.3) < graphs.width);
+    }
+
+    #[test]
+    fn icons_can_sit_off_the_middle_of_a_wide_card() {
+        let f = face(&content(&[None; 3], Some(0), ""));
+        let icons = |middle| f.zones_at(middle).iter().map(|z| z.0.origin.x).collect::<Vec<_>>();
+        let (middle, moved) = (icons(f.size.width / 2.0), icons(f.size.width / 2.0 + 30.0));
+        assert_eq!(moved.iter().zip(&middle).map(|(a, b)| a - b).collect::<Vec<_>>(), [0.0, 30.0, 30.0], "로고는 그대로");
+        assert!(f.narrow.unwrap() < f.size.width && face(&content(&[None; 3], Some(1), "")).size.width == f.narrow.unwrap());
+        assert_eq!(face(&content(&[None; 3], None, "")).narrow, None);
     }
 
     #[test]
@@ -954,7 +1024,7 @@ mod tests {
         let alpha = |paper, edge, opacity: f64, y: usize| {
             let face = Rc::new(face(&c));
             let size = face.size;
-            let card = Skin { paper, edge, opacity }.on(size, 1.0, face.whole());
+            let card = Skin { paper, edge, opacity }.on(size, 1.0, face.whole(size.width / 2.0));
             let shot = crate::title::rasterize(size, None, || card()).unwrap();
             let w = shot.w as usize;
             (shot.rgba[(y * w + w / 2) * 4 + 3] as f64 * opacity, shot.rgba[3])

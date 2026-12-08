@@ -1148,7 +1148,7 @@ msgstr "Hidden, not enough room"
 
 msgctxt "SettingsView"
 msgid "처음 위치로"
-msgstr "Reset position"
+msgstr "Reset"
 
 msgctxt "CardPreview"
 msgid "위젯에 표시할 사용량 없음"
@@ -1537,3 +1537,19 @@ msgstr "Dark"
 msgctxt "LookRows"
 msgid "투명"
 msgstr "Clear"
+
+msgctxt "SettingsView"
+msgid "잠금 중: 클릭과 끌기는 뒤에 있는 창으로 전달. 설정 열기는 토끼 아이콘 더블클릭이나 usAgI 다시 실행"
+msgstr "Locked: clicks and drags go to the window behind. To open settings, double-click the rabbit icon or start usAgI again"
+
+msgctxt "SettingsView"
+msgid "잠금 중: 클릭과 끌기는 뒤에 있는 창으로 전달. 설정 열기는 메뉴 막대의 usAgI 메뉴나 usAgI 다시 실행"
+msgstr "Locked: clicks and drags go to the window behind. To open settings, use the usAgI menu in the menu bar or start usAgI again"
+
+msgctxt "SettingsView"
+msgid "잠김"
+msgstr "Locked"
+
+msgctxt "SettingsView"
+msgid "잠금"
+msgstr "Lock"

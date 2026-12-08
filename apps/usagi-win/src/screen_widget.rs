@@ -13,7 +13,8 @@
 //! - 바탕이 투명하면 글자와 막대만 그리고, 테두리는 마우스를 올릴 때만
 //! - 끌어서 이동, 로고(마우스를 올리면 톱니바퀴): 설정 창, 우클릭: 표시 값 전환 (작업 표시줄 위젯과 같음). 포커스는 가져가지 않음
 //! - 모두 볼 때는 어디든 더블클릭해도 설정 창
-//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정, 아래 아이콘을 클릭하면 그 계정 (로고는 제자리에서, 그래프는 옆으로 밀리며 바뀜). 카드 너비는 계정마다 다르지만, 마우스를 움직이지 않고 이어서 누르면 카드가 좁아졌어도 같은 동작이고 뒤의 창이 눌리지 않음
+//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정, 아래 아이콘을 클릭하면 그 계정 (로고는 제자리에서, 그래프는 옆으로 밀리며 바뀜). 카드 너비는 계정마다 다르지만 아이콘 줄에서 양쪽으로 늘어나 아이콘은 제자리이고, 마우스를 움직이지 않고 이어서 누르면 카드가 좁아졌어도 같은 동작이고 뒤의 창이 눌리지 않음
+//! - 잠그면 마우스를 받지 않음 (클릭과 끌기는 뒤에 있는 창으로)
 //! - 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위). 설정 창을 쓰는 동안만 설정 창 바로 뒤로
 
 use crate::widget::{self, Content, BAR_COLORS, SECOND_ALPHA, SECOND_GAP, SECOND_PX, VALUE_PX};
@@ -22,7 +23,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 use usagi_core::config::State;
 use usagi_core::motion::{self, Fade, Gear, Step};
-use usagi_core::screen_widget::{self, Block, Corner, Graph, Metrics, Paper, Rect, Slot, Spot, View};
+use usagi_core::screen_widget::{self, Block, Corner, Graph, Metrics, Paper, Rect, Size, Slot, Spot, View};
 use usagi_core::widget_look::{Look, Show};
 use usagi_core::{logos, texts};
 use usagi_core::widget_graphs::Pages;
@@ -86,6 +87,8 @@ struct Stretch {
     corner: Corner,
     percent: f64,
     card: Rect,
+    /// 카드 왼쪽 끝에서 아이콘 줄 가운데까지
+    middle: f64,
     screen: Rect,
     dpi: f64,
 }
@@ -108,6 +111,11 @@ pub struct ScreenWidget {
     size: (i32, i32),
     percent: f64,
     inset: (i32, i32),
+    /// 하나씩 볼 때 카드 왼쪽 끝에서 아이콘 줄 가운데까지와, 가장 좁은 계정의 카드 너비
+    middle: i32,
+    narrow: Option<f64>,
+    /// 아이콘 줄의 자리를 정해 둘 놓인 자리 (앱이 가져가 저장)
+    pin: Option<Spot>,
     /// 단추와 아이콘을 누를 수 있는 자리 (창 안 좌표)
     zones: Vec<(RECT, Zone)>,
     shown: bool,
@@ -137,7 +145,7 @@ pub struct ScreenWidget {
 
 impl ScreenWidget {
     pub fn new(hwnd: HWND) -> Self {
-        Self { hwnd, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), percent: 100.0, inset: (0, 0), zones: Vec::new(), shown: false, drag: None, pressed: Zone::Card, repeat: None, paper: Paper::plain(false), opacity: 255, edge: Fade::default(), account: None, turn: None, gear: Gear::default(), last: None, morph: None, fade: Fade::default(), leaving: false, under: std::ptr::null_mut() }
+        Self { hwnd, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), percent: 100.0, inset: (0, 0), middle: 0, narrow: None, pin: None, zones: Vec::new(), shown: false, drag: None, pressed: Zone::Card, repeat: None, paper: Paper::plain(false), opacity: 255, edge: Fade::default(), account: None, turn: None, gear: Gear::default(), last: None, morph: None, fade: Fade::default(), leaving: false, under: std::ptr::null_mut() }
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 바뀐 것이 없으면 아무것도 하지 않음.
@@ -179,7 +187,7 @@ impl ScreenWidget {
         let screens = win::screens();
         let list: Vec<_> = screens.iter().map(|(s, _)| s.clone()).collect();
         // 자리는 96 DPI 단위로 계산하고 그 모니터의 배율로 되돌림. 모니터보다 큰 카드는 모니터에 맞춤
-        let sizes: Vec<(Layout, f64, i32)> = screens
+        let mut sizes: Vec<(Layout, f64, i32)> = screens
             .iter()
             .map(|(s, dpi)| {
                 let (layout, zoom) = screen_widget::fitted(zoom, (s.full.w, s.full.h), |zoom| {
@@ -192,13 +200,23 @@ impl ScreenWidget {
                 (layout, zoom, w)
             })
             .collect();
-        let Some((i, rect)) = screen_widget::place(state, &list, |i| (sizes[i].2 as f64 / screens[i].1 as f64, sizes[i].0.h as f64 / screens[i].1 as f64)) else {
+        let place = screen_widget::place(state, &list, |i| {
+            let ((layout, _, w), dpi) = (&sizes[i], screens[i].1 as f64);
+            Size { w: *w as f64 / dpi, h: layout.h as f64 / dpi, narrow: layout.narrow.map(|n| n / dpi) }
+        });
+        let Some(screen_widget::Place { screen: i, card: rect, middle }) = place else {
             return self.hide();
         };
         let dpi = screens[i].1 as f64;
-        let (at, (layout, zoom, width)) = (((rect.x * dpi).round() as i32, (rect.y * dpi).round() as i32), &sizes[i]);
+        let (layout, zoom, width) = &mut sizes[i];
+        let (at, middle) = (((rect.x * dpi).round() as i32, (rect.y * dpi).round() as i32), (middle * dpi).round() as i32);
+        layout.slide_icons(middle);
+        self.pin = layout.narrow.and_then(|narrow| Spot::pinned(state, narrow / dpi));
         if let Some(old) = self.last.take().filter(|old| self.shown && old.shape(true) != content.shape(true)) {
-            let before = Layout::new(&mut self.text, &old, layout.scale);
+            let mut before = Layout::new(&mut self.text, &old, layout.scale);
+            if before.w == self.size.0 {
+                before.slide_icons(self.middle);
+            }
             self.morph = Some((skin.on(draw(&mut self.text, &old, &before, "", Moving::default()), old.ink, layout.scale), self.at, std::time::Instant::now()));
             mix = Some(0.0);
         }
@@ -214,12 +232,18 @@ impl ScreenWidget {
             None => (img, from),
         };
         win::blit_layered(self.hwnd, Some(from), &img, opacity);
-        (self.drawn, self.at, self.size, self.percent, self.inset) = (Some(key), at, (*width, layout.h), zoom * 100.0, (at.0 - from.0, at.1 - from.1));
+        (self.drawn, self.at, self.size, self.percent, self.inset) = (Some(key), at, (*width, layout.h), *zoom * 100.0, (at.0 - from.0, at.1 - from.1));
+        (self.middle, self.narrow) = (middle, layout.narrow);
         self.zones = layout.zones();
         if !self.shown {
             self.shown = true;
             self.stack(SWP_SHOWWINDOW);
         }
+    }
+
+    /// 저장할 자리 (하나씩 보기로 바꾼 뒤 한 번)
+    pub fn take_pin(&mut self) -> Option<Spot> {
+        self.pin.take()
     }
 
     /// 설정 창을 쓰는 동안에는 그 창(`settings`)을 가리지 않게 바로 뒤로. null이면 다시 항상 위
@@ -246,6 +270,23 @@ impl ScreenWidget {
     pub fn set_on(&mut self, on: bool) {
         self.leaving = !on;
         self.fade.set(on);
+    }
+
+    /// 잠그면 마우스가 카드를 지나 뒤에 있는 창으로 감
+    pub fn set_locked(&mut self, on: bool) {
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let through = WS_EX_TRANSPARENT as isize;
+            if (style & through != 0) == on {
+                return;
+            }
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if on { style | through } else { style & !through });
+        }
+        // 잡고 있던 것과 마우스를 올린 모양도 되돌림
+        if self.drag.take().is_some() {
+            unsafe { ReleaseCapture() };
+        }
+        self.hover(None);
     }
 
     /// 꺼서 다 사라짐 (창을 없애도 됨)
@@ -346,7 +387,7 @@ impl ScreenWidget {
             let device = win::monitor_device_of(self.hwnd)?.0;
             let (screen, dpi) = win::screens().into_iter().find(|(s, _)| s.id == device)?;
             let (full, dpi) = (screen.full, dpi as f64);
-            Some(Stretch { corner, percent: self.percent, card: self.rect(1.0), screen: Rect { x: full.x * dpi, y: full.y * dpi, w: full.w * dpi, h: full.h * dpi }, dpi })
+            Some(Stretch { corner, percent: self.percent, card: self.rect(1.0), middle: self.middle as f64, screen: Rect { x: full.x * dpi, y: full.y * dpi, w: full.w * dpi, h: full.h * dpi }, dpi })
         });
         self.drag = Some(Drag { cursor: cursor(), window: POINT { x: self.at.0, y: self.at.1 }, moved: false, stretch });
     }
@@ -382,7 +423,10 @@ impl ScreenWidget {
         let Some(content) = self.last.take() else { return };
         self.text.trim();
         self.edge.tick();
-        let layout = Layout::new(&mut self.text, &content, (s.dpi as f32) * (percent / 100.0) as f32);
+        let mut layout = Layout::new(&mut self.text, &content, (s.dpi as f32) * (percent / 100.0) as f32);
+        let middle = (s.middle / s.card.w * layout.w as f64).round() as i32;
+        layout.slide_icons(middle);
+        (self.middle, self.narrow) = (middle, layout.narrow);
         let at = s.corner.resized(s.card, (layout.w as f64, layout.h as f64));
         let img = self.skin().on(draw(&mut self.text, &content, &layout, "", Moving::default()), content.ink, layout.scale);
         (self.at, self.size, self.percent, self.inset) = ((at.x.round() as i32, at.y.round() as i32), (layout.w, layout.h), percent, (0, 0));
@@ -402,7 +446,11 @@ impl ScreenWidget {
         self.drawn = None; // 화면 밖으로 나갔거나 배율이 다른 모니터면 다시 놓음
         let device = win::monitor_device_of(self.hwnd)?.0;
         let (screen, dpi) = win::screens().into_iter().find(|(s, _)| s.id == device)?;
-        let spot = Spot::of(self.rect(dpi as f64), &screen);
+        let (card, dpi) = (self.rect(dpi as f64), dpi as f64);
+        let spot = match self.narrow {
+            Some(narrow) => Spot::paged(card, self.middle as f64 / dpi, narrow / dpi, &screen),
+            None => Spot::of(card, &screen),
+        };
         Some(if drag.stretch.is_some() { Release::Resized(spot, self.percent) } else { Release::Moved(spot) })
     }
 }
@@ -498,6 +546,9 @@ struct Layout {
     seconds: Vec<Vec<i32>>,
     /// 하나씩 볼 때 아래쪽 아이콘마다 왼쪽 끝과 너비 (지금 계정은 이름까지)
     icons: Vec<(i32, i32)>,
+    /// 카드 왼쪽 끝에서 아이콘 줄 가운데까지 (보통은 카드 가운데)와, 하나씩 볼 때 가장 좁은 계정의 카드 너비
+    middle: i32,
+    narrow: Option<f64>,
     /// 자리에 맞춘 지금 계정 이름
     name: String,
 }
@@ -505,6 +556,12 @@ struct Layout {
 impl Layout {
     fn px(&self, v: f32) -> i32 {
         (v * self.scale).round() as i32
+    }
+
+    /// 아이콘 줄의 가운데를 카드 왼쪽 끝에서 `middle`만큼으로
+    fn slide_icons(&mut self, middle: i32) {
+        let by = middle - std::mem::replace(&mut self.middle, middle);
+        self.icons.iter_mut().for_each(|i| i.0 += by);
     }
 
     /// 누를 수 있는 자리. 그림보다 넓게, 옆 아이콘과의 가운데까지
@@ -577,6 +634,7 @@ impl Layout {
         let f = |v: f32| px(v) as f64;
         let m = Metrics { pad: (f(PAD_X), f(PAD_Y)), row: f(ROW_H), logo: f(LOGO), logo_gap: f(LOGO_GAP), section_gap: (f(ACROSS_GAP), f(SECTION_GAP)), column_gap: f(COLUMN_GAP), bar_gap: f(VALUE_GAP), icons: (f(icons), f(ICONS_H)) };
         let (w, h, slots) = screen_widget::arrange(&blocks, view, &m);
+        let narrow = screen_widget::narrowest(&slots, view, &m);
         let (w, h) = (w as i32, h as i32);
         let seconds = values.iter().map(|rows| rows.iter().map(|r| r.1.1).collect()).collect();
         let (mut row, mut name) = (Vec::new(), String::new());
@@ -587,7 +645,7 @@ impl Layout {
             let label = if name.is_empty() { 0 } else { px(NAME_GAP) + text.measure(&name, name_font).0 };
             row = at.iter().enumerate().map(|(i, at)| (px(PAD_X + (room - total as f32) / 2.0 + *at as f32), px(ICON) + if i == pages.current { label } else { 0 })).collect();
         }
-        Layout { scale, view, w, h, slots, seconds, icons: row, name }
+        Layout { scale, view, w, h, slots, seconds, icons: row, middle: w / 2, narrow, name }
     }
 }
 
@@ -645,17 +703,17 @@ fn draw(text: &mut TextRenderer, content: &Content, l: &Layout, focus: &str, mov
         }
         return img;
     };
-    // 로고는 제자리에서, 아이콘 줄은 카드 가운데에서 섞이고, 그래프는 누른 아이콘 쪽에서 밀려 들어옴
+    // 로고는 카드 왼쪽에서, 아이콘 줄은 제자리에서 섞이고, 그래프는 누른 아이콘 쪽에서 밀려 들어옴
     let (to, width) = (pages.current, l.turning_width(from, step));
     let old = Content { pages: Some(Pages { current: from, ..pages.clone() }), ..content.clone() };
-    let before = Layout::new(text, &old, l.scale);
+    let mut before = Layout::new(text, &old, l.scale);
+    before.slide_icons(l.middle);
     let mut mixed = Image::new(width as u32, l.h as u32);
     for (content, l, alpha) in [(&old, &before, 1.0 - step.into.1), (content, l, step.into.1)] {
-        let (mut logo, mut row) = (Image::new(l.w as u32, l.h as u32), Image::new(l.w as u32, l.h as u32));
-        logo_marks(&mut logo, content, l, moving.gear);
-        icon_row(text, &mut row, content, l);
-        mixed.add(&logo, (0, 0), 0..l.w, alpha);
-        mixed.add(&row, ((width - l.w) / 2, 0), 0..l.w, alpha);
+        let mut fixed = Image::new(width as u32, l.h as u32);
+        logo_marks(&mut fixed, content, l, moving.gear);
+        icon_row(text, &mut fixed, content, l);
+        mixed.add(&fixed, (0, 0), 0..width, alpha);
     }
     let way = if to > from { motion::SLIDE } else { -motion::SLIDE };
     for (i, (slide, alpha)) in [(from, step.out), (to, step.into)] {
@@ -801,6 +859,10 @@ mod tests {
         state
     }
 
+    fn pref(s: &Spot) -> serde_json::Value {
+        serde_json::json!({ "screen": s.screen, "right": s.right, "bottom": s.bottom, "dx": s.dx, "dy": s.dy, "mid": s.mid })
+    }
+
     #[test]
     fn pulling_a_corner_resizes_the_card_and_keeps_the_opposite_corner() {
         let (c, mut state) = (content("5분", 2, None), spot(300.0, 200.0, false));
@@ -822,7 +884,7 @@ mod tests {
         let Some(Release::Resized(spot, percent)) = w.drag_end(true) else { panic!("크기 바꾸기") };
         // 저장한 값으로 다시 그려도 그 자리 그 크기
         let drawn = (w.at, w.size);
-        state.set_pref("screenWidgetAt", serde_json::json!({ "screen": spot.screen, "right": spot.right, "bottom": spot.bottom, "dx": spot.dx, "dy": spot.dy }));
+        state.set_pref("screenWidgetAt", pref(&spot));
         state.set_pref("screenWidgetSize", serde_json::json!(percent));
         w.update(&c, &state, Paper::plain(false));
         assert_eq!((w.at, w.size), drawn);
@@ -841,18 +903,19 @@ mod tests {
         c.sections[1].key = "d".into();
         let pages = |current| Some(Pages { current, name: String::new(), levels: vec![Some(0), Some(2)] });
         c.pages = pages(0);
-        // 오른쪽에 붙인 카드라 좁은 계정으로 넘기면 왼쪽이 줄어듦
+        // 좁은 계정으로 넘기면 아이콘 줄은 그대로이고 양쪽이 줄어듦
         let state = spot(100.0, 200.0, true);
         let mut w = card(&c, &state);
         let wide = (w.at, w.size);
         let press = |w: &mut ScreenWidget, p| { w.drag_start(p); matches!(w.drag_end(true), Some(Release::Click(Zone::Card))) };
-        let here = (wide.0.0 + 70, wide.0.1 + 4);
+        let (here, icons) = ((wide.0.0 + 18, wide.0.1 + 4), w.at.0 + w.middle);
         let p = move_to(&w, here);
         assert!(press(&mut w, p));
         c.pages = pages(1);
         w.account = Some("d".into()); // 넘기는 움직임 없이
         w.update(&c, &state, Paper::plain(false));
-        assert!(w.at.0 > here.0 + 8 && w.at.0 + w.size.0 == wide.0.0 + wide.1.0, "누른 자리가 카드 밖");
+        assert!(w.at.0 > here.0 + 8 && w.at.0 + w.size.0 < wide.0.0 + wide.1.0, "누른 자리가 카드 밖");
+        assert!((w.at.0 + w.middle - icons).abs() <= 1 && (w.middle - w.size.0 / 2).abs() <= 1, "아이콘 줄은 제자리");
         assert_eq!(w.at.0 - w.inset.0, here.0 - slack().0, "창은 누른 자리까지");
         let p = move_to(&w, here);
         assert!(!w.hover(Some(p)) && press(&mut w, p), "이어서 누르면 다시 다음 계정");
@@ -861,6 +924,33 @@ mod tests {
         assert!(w.hover(Some(p)) && w.repeat.is_none());
         w.update(&c, &state, Paper::plain(false));
         assert_eq!(w.inset, (0, 0));
+    }
+
+    #[test]
+    fn a_wide_account_at_the_edge_keeps_the_icons_where_they_were() {
+        let mut c = content("5분", 3, Some("로그인 필요"));
+        let pages = |current| Some(Pages { current, name: String::new(), levels: vec![Some(0), Some(2)] });
+        // 화면 위 아이콘들의 왼쪽 끝
+        let icons = |w: &ScreenWidget| w.zones.iter().filter(|z| matches!(z.1, Zone::Account(_))).map(|z| z.0.left + w.at.0).collect::<Vec<_>>();
+        let mut at = |state: &State, current| {
+            c.pages = pages(current);
+            card(&c, state)
+        };
+        let near = |a: &[i32], b: &[i32]| a.len() == 2 && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1);
+        let state = spot(5.0, 200.0, true);
+        let (wide, narrow) = (at(&state, 0), at(&state, 1));
+        assert!(near(&icons(&wide), &icons(&narrow)), "{:?} {:?}", icons(&wide), icons(&narrow));
+        assert!((wide.at.0 + wide.size.0 - narrow.at.0 - narrow.size.0).abs() <= 1 && wide.middle > wide.size.0 / 2 + 8, "안쪽으로만 늘어남");
+        // 하나씩 보기로 바꾼 뒤 한 번 정해 두면, 막대를 늘려도 아이콘은 제자리
+        let mut free = spot(300.0, 200.0, true);
+        let mut w = at(&free, 0);
+        free.set_pref("screenWidgetAt", pref(&w.take_pin().unwrap()));
+        let before = icons(&at(&free, 0));
+        assert!(near(&before, &icons(&w)) && at(&free, 0).take_pin().is_none());
+        c.sections[0].look.bar_px = Some(140.0);
+        c.pages = pages(0);
+        let longer = card(&c, &free);
+        assert!(longer.size.0 > w.size.0 && near(&before, &icons(&longer)));
     }
 
     #[test]

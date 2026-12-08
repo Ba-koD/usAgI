@@ -527,6 +527,7 @@ pub fn apply(view: &SettingsView, state: &Value) {
         bar_one: text(&prefs["bar"], "view") == "one",
         screen_one: text(&prefs["screen"], "view") == "one",
         screen_across: text(&prefs["screen"], "view") == "across",
+        screen_lock: flag(prefs, "screenWidgetLock"),
         screen_opacity: prefs["screenWidgetOpacity"].as_f64().unwrap_or(100.0).round() as i32,
         side: text(prefs, "side").into(),
         theme: match text(prefs, "theme") {

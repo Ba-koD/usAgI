@@ -494,6 +494,7 @@ impl Controller {
                 "barMax": host.bar_range.map(|r| r.2),
                 // 다른 창 위에 떠 있는 화면 위젯
                 "screenWidget": crate::screen_widget::enabled(st),
+                "screenWidgetLock": crate::screen_widget::locked(st),
                 "screenWidgetSize": crate::screen_widget::size_percent(st),
                 "screenWidgetOpacity": crate::screen_widget::opacity(st),
                 "screenWidgetBack": crate::screen_widget::back(st),
@@ -919,6 +920,12 @@ impl Controller {
                 if let Some(v) = value.as_bool() {
                     st.set_pref(key, json!(v));
                     return vec![Effect::PlatformPref(key.into()), Effect::Redraw, Effect::Push];
+                }
+            }
+            "screenWidgetLock" => {
+                if let Some(v) = value.as_bool() {
+                    st.set_pref(key, json!(v));
+                    return vec![Effect::PlatformPref("screenWidget".into()), Effect::Redraw, Effect::Push];
                 }
             }
             // 화면 위젯을 처음 위치로 (옮긴 자리는 move_screen_widget이 저장)
@@ -1457,7 +1464,7 @@ impl Controller {
         let widget = Target::of(scope);
         let keys: &[&str] = match scope {
             "bar" => &["side", "monitor", "barPx"],
-            "screen" => &["screenWidgetSize", "screenWidgetOpacity", "screenWidgetBack", "screenWidgetBarPx", "screenWidgetAt"],
+            "screen" => &["screenWidgetSize", "screenWidgetOpacity", "screenWidgetBack", "screenWidgetBarPx", "screenWidgetAt", "screenWidgetLock"],
             // 예전 한도·로그인·리필권 알림 설정도 함께 (만료 알림 기본값이 그 값을 따르지 않게)
             "alerts" => &["notify", "usageNotify", "expiryNotify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
             "general" => &["theme", "locale", "logo", "refresh_minutes", "poll"],
@@ -2338,14 +2345,18 @@ mod tests {
         assert_eq!(c.settings_state(&host)["prefs"]["screenWidgetBack"], "#1F3A68");
         let prefs = c.settings_state(&host)["prefs"].clone();
         assert_eq!((&prefs["screenWidget"], &prefs["screenWidgetSize"], &prefs["screenWidgetOpacity"]), (&json!(true), &json!(70.0), &json!(10.0)));
-        c.move_screen_widget(&crate::screen_widget::Spot { screen: "A".into(), right: true, bottom: false, dx: 1.0, dy: 2.0 });
+        c.move_screen_widget(&crate::screen_widget::Spot { screen: "A".into(), right: true, bottom: false, dx: 1.0, dy: 2.0, mid: None });
         assert_eq!(c.state().0["prefs"]["screenWidgetAt"]["screen"], "A");
         let fx = c.set_pref("screenWidgetAt", Value::Null);
         assert!(fx.contains(&Effect::PlatformPref("screenWidget".into())), "창이 처음 위치로 옮기게 알림");
         assert!(c.state().0["prefs"].get("screenWidgetAt").is_none());
-        c.move_screen_widget(&crate::screen_widget::Spot { screen: "A".into(), right: true, bottom: false, dx: 1.0, dy: 2.0 });
+        c.move_screen_widget(&crate::screen_widget::Spot { screen: "A".into(), right: true, bottom: false, dx: 1.0, dy: 2.0, mid: None });
+        let fx = c.set_pref("screenWidgetLock", json!(true));
+        assert!(fx.contains(&Effect::PlatformPref("screenWidget".into())), "창이 마우스를 받지 않게 알림");
+        assert_eq!(c.settings_state(&host)["prefs"]["screenWidgetLock"], true);
         c.reset_scope("screen");
         assert!(crate::screen_widget::enabled(c.state()), "켠 상태는 그대로");
+        assert!(!crate::screen_widget::locked(c.state()), "잠금은 풀림");
         let prefs = &c.settings_state(&host)["prefs"];
         assert_eq!((&prefs["screenWidgetSize"], &prefs["screenWidgetBack"]), (&json!(100.0), &json!("auto")));
         assert!(c.state().0["prefs"].get("screenWidgetAt").is_none());

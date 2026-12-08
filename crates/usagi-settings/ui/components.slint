@@ -2165,6 +2165,8 @@ component RowsInput inherits HorizontalLayout {
 // 화면 위젯 크기 (%). 치는 숫자는 Enter나 칸을 벗어날 때 적용
 export component SizeInput inherits HorizontalLayout {
     in property <int> size;
+    // 잠그면 모서리를 끌 수 없음
+    in property <bool> locked;
     in property <bool> enabled: true;
     callback edited(int);
     spacing: 8px;
@@ -2172,7 +2174,7 @@ export component SizeInput inherits HorizontalLayout {
     step := Stepper { label: @tr("크기"); minimum: 50; maximum: 3000; step: 10; value: root.size; field-width: 52px; enabled: root.enabled;
         committed(v) => { if v != root.size { root.edited(v); } } }
     CenterItem { Text { text: "%"; color: Theme.sub; font-size: Theme.size-small; } }
-    CenterItem { horizontal-stretch: 1; Hint { text: @tr("위젯 모서리를 끌어도 조절"); } }
+    CenterItem { horizontal-stretch: 1; Hint { text: root.locked ? "" : @tr("위젯 모서리를 끌어도 조절"); } }
 }
 
 // 표시 값 아이콘: 퍼센트는 %, 남은 시간은 시계, 둘 다는 한쪽 원이 채운 시계인 % (퍼센트 먼저면 시계가 아래, 시간 먼저면 위).

@@ -568,8 +568,9 @@ impl App {
         let mode = self.ctl.toggle_mode_label(self.mode_target());
         let bar_on = self.ctl.state().pref_bool("widget", true);
         let screen_on = usagi_core::screen_widget::enabled(self.ctl.state());
+        let locked = usagi_core::screen_widget::locked(self.ctl.state());
         // 언어도 넣어 둠: 바뀌면 항목 글자를 새 언어로 다시 만듦
-        let sig = format!("{mode}{bar_on}{screen_on}{}", usagi_core::i18n::lang().code());
+        let sig = format!("{mode}{bar_on}{screen_on}{locked}{}", usagi_core::i18n::lang().code());
         if sig == self.menu_sig {
             return;
         }
@@ -580,6 +581,7 @@ impl App {
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&CheckMenuItem::with_id("widget", usagi_core::tr!("메뉴 막대 위젯", "Menu bar widget"), true, bar_on, None));
         let _ = menu.append(&CheckMenuItem::with_id("screenWidget", usagi_core::tr!("화면 위젯", "On-screen widget"), true, screen_on, None));
+        let _ = menu.append(&CheckMenuItem::with_id("screenWidgetLock", usagi_core::tr!("화면 위젯 잠금", "Lock on-screen widget"), screen_on, locked, None));
         let _ = menu.append(&MenuItem::with_id("mode", mode, true, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id("quit", usagi_core::tr!("usAgI 종료", "Quit usAgI"), true, None));
@@ -652,6 +654,9 @@ impl App {
         let (content, paper) = (self.content(Target::Screen, ""), self.card_paper());
         if let Some(w) = &mut self.screen {
             w.update(&content, self.ctl.widget_state(), paper);
+            if let Some(spot) = w.take_pin() {
+                self.ctl.move_screen_widget(&spot);
+            }
         }
         self.sync_card_stack();
     }
@@ -676,6 +681,11 @@ impl App {
             "screenWidget" => {
                 let on = usagi_core::screen_widget::enabled(self.ctl.state());
                 let fx = self.ctl.set_pref("screenWidget", serde_json::json!(!on));
+                self.run(fx);
+            }
+            "screenWidgetLock" => {
+                let on = usagi_core::screen_widget::locked(self.ctl.state());
+                let fx = self.ctl.set_pref("screenWidgetLock", serde_json::json!(!on));
                 self.run(fx);
             }
             _ => {}

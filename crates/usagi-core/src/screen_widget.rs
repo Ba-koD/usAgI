@@ -33,6 +33,24 @@ pub struct Spot {
     pub bottom: bool,
     pub dx: f64,
     pub dy: f64,
+    /// 하나씩 볼 때 같은 가장자리에서 아이콘 줄 가운데까지의 거리. 계정마다 카드 너비가 달라도 아이콘은 제자리 (모두 볼 때 놓은 자리면 None)
+    pub mid: Option<f64>,
+}
+
+/// 카드 크기. `narrow`는 하나씩 볼 때 가장 좁은 계정의 카드 너비
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    pub w: f64,
+    pub h: f64,
+    pub narrow: Option<f64>,
+}
+
+/// 카드를 놓을 모니터 번호와 자리, 카드 왼쪽 끝에서 아이콘 줄 가운데까지의 거리
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub screen: usize,
+    pub card: Rect,
+    pub middle: f64,
 }
 
 /// 처음 뜰 때 오른쪽 아래 모서리에서 떨어진 거리
@@ -45,17 +63,43 @@ impl Spot {
         let card = inside(card, s);
         let (left, right) = (card.x - s.x, s.x + s.w - card.x - card.w);
         let (top, bottom) = (card.y - s.y, s.y + s.h - card.y - card.h);
-        Spot { screen: screen.id.clone(), right: right < left, bottom: bottom < top, dx: left.min(right), dy: top.min(bottom) }
+        Spot { screen: screen.id.clone(), right: right < left, bottom: bottom < top, dx: left.min(right), dy: top.min(bottom), mid: None }
+    }
+
+    /// 하나씩 볼 때 놓은 자리. `middle`은 카드 왼쪽 끝에서 아이콘 줄 가운데까지, `narrow`는 가장 좁은 계정의 카드 너비.
+    /// 가장자리에 걸려 아이콘 줄이 가운데가 아니던 카드는 그 가장자리에 그대로 있을 때만 아이콘 자리를 지키고, 떼어 놓으면 카드 가운데로
+    pub fn paged(card: Rect, middle: f64, narrow: f64, screen: &Screen) -> Spot {
+        let (spot, s) = (Spot::of(card, screen), screen.full);
+        let mid = |middle: f64| spot.dx + if spot.right { card.w - middle } else { middle };
+        let kept = Spot { mid: Some(mid(middle)), ..spot.clone() };
+        if (kept.centered(s, card.w, narrow).0 - inside(card, s).x).abs() < 0.75 {
+            return kept;
+        }
+        Spot { mid: Some(mid(card.w / 2.0)), ..spot }
+    }
+
+    /// 하나씩 볼 때 너비 `w`인 카드의 왼쪽 끝과, 거기서 아이콘 줄 가운데까지의 거리. 아이콘 줄에서 양쪽으로 똑같이 늘어나고,
+    /// 화면 가장자리에 걸리면 반대쪽으로만 늘어나 아이콘은 그대로. 가장 좁은 계정은 언제나 아이콘이 카드 가운데
+    fn centered(&self, s: Rect, w: f64, narrow: f64) -> (f64, f64) {
+        let gap = self.dx.min(MARGIN);
+        let mid = self.mid.unwrap_or(self.dx + narrow / 2.0).max(gap + narrow / 2.0).min((s.w - narrow / 2.0).max(0.0));
+        let near = (mid - w / 2.0).max(gap).min(s.w - w).max(0.0);
+        if self.right { (s.x + s.w - near - w, w - (mid - near)) } else { (s.x + near, mid - near) }
+    }
+
+    /// 모두 볼 때 놓은 자리에 아이콘 줄의 자리를 정해 둠 (뒤로는 막대 길이나 크기를 바꿔도 아이콘이 제자리). 이미 정해졌거나 옮긴 적이 없으면 None
+    pub fn pinned(state: &State, narrow: f64) -> Option<Spot> {
+        Spot::load(state).filter(|spot| spot.mid.is_none()).map(|spot| Spot { mid: Some(spot.dx + narrow / 2.0), ..spot })
     }
 
     fn load(state: &State) -> Option<Spot> {
         let v = state.0.get("prefs")?.get("screenWidgetAt")?;
         let distance = |key: &str| v[key].as_f64().filter(|d| d.is_finite());
-        Some(Spot { screen: v["screen"].as_str()?.into(), right: v["right"].as_bool()?, bottom: v["bottom"].as_bool()?, dx: distance("dx")?, dy: distance("dy")? })
+        Some(Spot { screen: v["screen"].as_str()?.into(), right: v["right"].as_bool()?, bottom: v["bottom"].as_bool()?, dx: distance("dx")?, dy: distance("dy")?, mid: distance("mid") })
     }
 
     pub(crate) fn json(&self) -> Value {
-        json!({ "screen": self.screen, "right": self.right, "bottom": self.bottom, "dx": self.dx, "dy": self.dy })
+        json!({ "screen": self.screen, "right": self.right, "bottom": self.bottom, "dx": self.dx, "dy": self.dy, "mid": self.mid })
     }
 }
 
@@ -64,24 +108,37 @@ fn inside(card: Rect, s: Rect) -> Rect {
     Rect { x: card.x.min(s.x + s.w - card.w).max(s.x), y: card.y.min(s.y + s.h - card.h).max(s.y), ..card }
 }
 
-/// 카드를 놓을 자리와 그 모니터 번호. 옮겨 둔 모니터가 없으면 주 모니터의 오른쪽 아래 (저장된 자리는 그대로라 다시 연결하면 돌아감).
+/// 카드를 놓을 자리. 옮겨 둔 모니터가 없으면 주 모니터의 오른쪽 아래 (저장된 자리는 그대로라 다시 연결하면 돌아감).
 /// `size`는 모니터마다 다를 수 있어서(배율) 모니터를 정한 뒤에 물어봄
-pub fn place(state: &State, screens: &[Screen], size: impl Fn(usize) -> (f64, f64)) -> Option<(usize, Rect)> {
-    let spot = Spot::load(state).and_then(|spot| Some((screens.iter().position(|s| s.id == spot.screen)?, spot)));
-    let Some((i, spot)) = spot else {
-        let i = screens.iter().position(|s| s.primary).or((!screens.is_empty()).then_some(0))?;
-        let ((w, h), work) = (size(i), screens[i].work);
-        return Some((i, inside(Rect { x: work.x + work.w - MARGIN - w, y: work.y + work.h - MARGIN - h, w, h }, screens[i].full)));
+pub fn place(state: &State, screens: &[Screen], size: impl Fn(usize) -> Size) -> Option<Place> {
+    let spot = Spot::load(state).and_then(|spot| {
+        let i = screens.iter().position(|s| s.id == spot.screen)?;
+        Some((i, spot, screens[i].full))
+    });
+    let (i, spot, s) = match spot {
+        Some(spot) => spot,
+        None => {
+            let i = screens.iter().position(|s| s.primary).or((!screens.is_empty()).then_some(0))?;
+            (i, Spot { screen: String::new(), right: true, bottom: true, dx: MARGIN, dy: MARGIN, mid: None }, screens[i].work)
+        }
     };
-    let ((w, h), s) = (size(i), screens[i].full);
-    let x = if spot.right { s.x + s.w - spot.dx - w } else { s.x + spot.dx };
+    let Size { w, h, narrow } = size(i);
+    let (x, middle) = match narrow {
+        Some(narrow) => spot.centered(s, w, narrow),
+        None => (if spot.right { s.x + s.w - spot.dx - w } else { s.x + spot.dx }, w / 2.0),
+    };
     let y = if spot.bottom { s.y + s.h - spot.dy - h } else { s.y + spot.dy };
-    Some((i, inside(Rect { x, y, w, h }, s)))
+    Some(Place { screen: i, card: inside(Rect { x, y, w, h }, screens[i].full), middle })
 }
 
 /// 화면 위젯을 켰는지 (기본 꺼짐)
 pub fn enabled(state: &State) -> bool {
     state.pref_bool("screenWidget", false)
+}
+
+/// 잠갔는지: 마우스가 카드를 지나 뒤에 있는 창으로 감 (기본 꺼짐)
+pub fn locked(state: &State) -> bool {
+    state.pref_bool("screenWidgetLock", false)
 }
 
 /// 크기 % (50부터, 기본 100). 위쪽은 모니터를 채우고도 남는 값이고, 그리는 크기는 모니터까지 (`fitted`).
@@ -345,6 +402,11 @@ pub fn arrange(blocks: &[Block], view: View, m: &Metrics) -> (f64, f64, Vec<Slot
     (end.x + end.w + m.pad.0, end.y + end.h + m.pad.1 + icons, slots)
 }
 
+/// 하나씩 볼 때 가장 좁은 계정의 카드 너비 (`arrange`의 자리로)
+pub fn narrowest(slots: &[Slot], view: View, m: &Metrics) -> Option<f64> {
+    matches!(view, View::One(_)).then(|| slots.iter().map(|s| s.area.w).fold(f64::MAX, f64::min) + 2.0 * m.pad.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +459,11 @@ mod tests {
         assert_eq!([None, Some(5.0), Some(90.0), Some(900.0)].map(bar_length), [60.0, 20.0, 90.0, 400.0]);
     }
 
+    /// 모두 볼 때의 크기
+    fn all(w: f64, h: f64) -> impl Fn(usize) -> Size {
+        move |_| Size { w, h, narrow: None }
+    }
+
     fn screen(id: &str, x: f64, primary: bool) -> Screen {
         Screen { id: id.into(), full: Rect { x, y: 0.0, w: 1920.0, h: 1080.0 }, work: Rect { x, y: 0.0, w: 1920.0, h: 1032.0 }, primary }
     }
@@ -410,9 +477,9 @@ mod tests {
     #[test]
     fn starts_above_the_taskbar_at_the_bottom_right() {
         let screens = [screen("B", 1920.0, false), screen("A", 0.0, true)];
-        let (i, r) = place(&State(serde_json::Map::new()), &screens, |_| (200.0, 100.0)).unwrap();
-        assert_eq!((i, r.x, r.y), (1, 1920.0 - 216.0, 1032.0 - 116.0));
-        assert_eq!(place(&State(serde_json::Map::new()), &[], |_| (200.0, 100.0)), None);
+        let p = place(&State(serde_json::Map::new()), &screens, all(200.0, 100.0)).unwrap();
+        assert_eq!((p.screen, p.card.x, p.card.y), (1, 1920.0 - 216.0, 1032.0 - 116.0));
+        assert_eq!(place(&State(serde_json::Map::new()), &[], all(200.0, 100.0)), None);
     }
 
     #[test]
@@ -422,10 +489,49 @@ mod tests {
         let spot = Spot::of(Rect { x: 3840.0 - 210.0, y: 20.0, w: 200.0, h: 100.0 }, &screens[1]);
         assert_eq!((spot.right, spot.bottom, spot.dx, spot.dy), (true, false, 10.0, 20.0));
         for (w, h) in [(200.0, 100.0), (300.0, 180.0)] {
-            assert_eq!(place(&saved(&spot), &screens, |_| (w, h)), Some((1, Rect { x: 3840.0 - 10.0 - w, y: 20.0, w, h })));
+            assert_eq!(place(&saved(&spot), &screens, all(w, h)), Some(Place { screen: 1, card: Rect { x: 3840.0 - 10.0 - w, y: 20.0, w, h }, middle: w / 2.0 }));
         }
         // 모니터를 빼면 주 모니터의 처음 자리
-        assert_eq!(place(&saved(&spot), &screens[..1], |_| (200.0, 100.0)).unwrap().1.x, 1920.0 - 216.0);
+        assert_eq!(place(&saved(&spot), &screens[..1], all(200.0, 100.0)).unwrap().card.x, 1920.0 - 216.0);
+    }
+
+    #[test]
+    fn icons_stay_put_while_accounts_of_different_widths_take_turns() {
+        let (screens, empty) = ([screen("A", 0.0, true)], State(serde_json::Map::new()));
+        // 너비 `w`인 계정을 보일 때 카드의 양 끝과 화면 위 아이콘 줄 가운데
+        let at = |state: &State, w: f64, narrow: f64| {
+            let p = place(state, &screens, |_| Size { w, h: 100.0, narrow: Some(narrow) }).unwrap();
+            (p.card.x, p.card.x + w, p.card.x + p.middle)
+        };
+        let drop = |x: f64, w: f64, middle: f64| saved(&Spot::paged(Rect { x, y: 300.0, w, h: 100.0 }, middle, 200.0, &screens[0]));
+        // 넓은 곳에서는 양쪽으로 똑같이. 어느 계정을 보다가 옮겼어도
+        for (x, w) in [(900.0, 200.0), (800.0, 400.0), (300.0, 200.0), (200.0, 400.0)] {
+            let (state, mid) = (drop(x, w, w / 2.0), x + w / 2.0);
+            assert_eq!([200.0, 300.0, 400.0].map(|w| at(&state, w, 200.0)), [200.0, 300.0, 400.0].map(|w| (mid - w / 2.0, mid + w / 2.0, mid)));
+            assert_eq!(at(&state, 260.0, 260.0), (mid - 130.0, mid + 130.0, mid), "막대나 크기를 늘려도");
+        }
+        // 처음 자리(오른쪽 아래)와 왼쪽 끝: 넓은 계정은 안쪽으로만 늘어나고 아이콘은 그대로
+        assert_eq!((at(&empty, 200.0, 200.0), at(&empty, 400.0, 200.0)), ((1704.0, 1904.0, 1804.0), (1504.0, 1904.0, 1804.0)));
+        assert_eq!((at(&drop(5.0, 200.0, 100.0), 200.0, 200.0), at(&drop(5.0, 200.0, 100.0), 400.0, 200.0)), ((5.0, 205.0, 105.0), (5.0, 405.0, 105.0)));
+        assert_eq!(at(&empty, 260.0, 260.0), (1644.0, 1904.0, 1774.0), "가장 좁은 계정은 언제나 아이콘이 가운데");
+        // 가장자리를 따라 옮기면 그대로, 떼어 놓으면 놓은 자리에서 아이콘만 가운데로
+        assert_eq!(at(&drop(1504.0, 400.0, 300.0), 400.0, 200.0), (1504.0, 1904.0, 1804.0));
+        assert_eq!(at(&drop(1510.0, 400.0, 300.0), 400.0, 200.0), (1510.0, 1910.0, 1810.0));
+        assert_eq!(at(&drop(1300.0, 400.0, 300.0), 400.0, 200.0), (1300.0, 1700.0, 1500.0));
+        for x in [0.0, 3.0, 40.0, 700.0, 1400.0, 1512.0, 1520.0] {
+            assert_eq!(at(&drop(x, 400.0, 200.0), 400.0, 200.0), (x, x + 400.0, x + 200.0), "놓은 카드는 움직이지 않음");
+        }
+        assert_eq!(at(&drop(1000.0, 200.0, 100.0), 1900.0, 200.0).0, 4.0, "화면만큼 넓어도 화면 안");
+    }
+
+    #[test]
+    fn a_card_placed_with_all_accounts_gets_an_icon_place_once() {
+        let screens = [screen("A", 0.0, true)];
+        let spot = Spot::of(Rect { x: 1000.0, y: 300.0, w: 500.0, h: 100.0 }, &screens[0]);
+        let pinned = Spot::pinned(&saved(&spot), 200.0).unwrap();
+        assert_eq!((pinned.mid, pinned.dx), (Some(520.0), 420.0));
+        assert_eq!((Spot::pinned(&saved(&pinned), 300.0), Spot::pinned(&State(serde_json::Map::new()), 200.0)), (None, None));
+        assert_eq!(place(&saved(&pinned), &screens, all(500.0, 100.0)).unwrap().card.x, 1000.0, "다시 모두 보면 원래 자리");
     }
 
     #[test]
@@ -485,6 +591,7 @@ mod tests {
         let spot = Spot::of(Rect { x: -80.0, y: 1050.0, w: 200.0, h: 100.0 }, &screens[0]);
         assert_eq!((spot.dx, spot.dy, spot.right, spot.bottom), (0.0, 0.0, false, true));
         let far = Spot { dx: 5000.0, ..spot };
-        assert_eq!(place(&saved(&far), &screens, |_| (200.0, 100.0)).unwrap().1.x, 1720.0);
+        assert_eq!(place(&saved(&far), &screens, all(200.0, 100.0)).unwrap().card.x, 1720.0);
+        assert_eq!(place(&saved(&far), &screens, |_| Size { w: 200.0, h: 100.0, narrow: Some(200.0) }).unwrap().card.x, 1720.0);
     }
 }
