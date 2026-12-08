@@ -237,6 +237,8 @@ pub struct Content {
     pub sections: Vec<Section>,
     /// 하나씩 볼 때의 계정 점
     pub pages: Option<Pages>,
+    /// 화면 위젯에서 계정을 옆으로 놓음
+    pub across: bool,
     pub rabbit: Option<Pose>,
     pub ink: Rgb,
 }
@@ -1165,7 +1167,7 @@ mod tests {
 
     fn content(sections: Vec<Vec<Row>>) -> Content {
         let section = |(i, rows): (usize, Vec<Row>)| Section { id: ProviderId::Claude, key: format!("claude-{i}"), rows, note: None, ink: None, look: Look { show: Show::Time, ..Look::default() } };
-        Content { sections: sections.into_iter().enumerate().map(section).collect(), pages: None, rabbit: None, ink: (255, 255, 255) }
+        Content { sections: sections.into_iter().enumerate().map(section).collect(), pages: None, across: false, rabbit: None, ink: (255, 255, 255) }
     }
 
     /// 모든 계정의 모양을 바꾼 내용

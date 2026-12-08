@@ -20,7 +20,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 use usagi_core::config::State;
 use usagi_core::motion::{self, Gear, Step};
-use usagi_core::screen_widget::{self, Rect, Spot};
+use usagi_core::screen_widget::{self, Block, Graph, Metrics, Rect, Slot, Spot, View};
 use usagi_core::widget_look::Show;
 use usagi_core::{logos, texts};
 use windows_sys::Win32::Foundation::*;
@@ -32,7 +32,7 @@ const PAD_X: f32 = 10.0;
 const PAD_Y: f32 = 7.0;
 const ROW_H: f32 = 18.0;
 /// 줄 수와 상관없이 같은 크기. 한 줄짜리 계정은 로고 높이만큼 자리를 차지함
-const LOGO: f32 = 30.0;
+const LOGO: f32 = 36.0;
 const LOGO_GAP: f32 = 8.0;
 const LABEL_GAP: f32 = 8.0;
 const BAR_W: f32 = 60.0;
@@ -40,6 +40,9 @@ const BAR_H: f32 = 5.0;
 const VALUE_GAP: f32 = 8.0;
 /// 계정 사이 (가운데에 구분선)
 const SECTION_GAP: f32 = 9.0;
+const ACROSS_GAP: f32 = 21.0;
+/// 한 계정의 그래프를 여러 열로 나눌 때 열 사이
+const COLUMN_GAP: f32 = 16.0;
 const RADIUS: f32 = 9.0;
 /// 하나씩 볼 때 아래쪽 계정 아이콘 줄 (위 여백 포함)
 const ICONS_H: f32 = 22.0;
@@ -246,23 +249,16 @@ impl ScreenWidget {
     }
 }
 
-/// 그래프 하나의 너비 (실제 px). 막대를 그리지 않으면 bar가 0, 둘 다 볼 때만 뒤의 값 칸이 있음
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Part {
-    bar: i32,
-    second: i32,
-}
-
 /// 칸 너비와 전체 크기 (실제 px)
 struct Layout {
     scale: f32,
-    label: i32,
-    /// 계정·그래프마다
-    parts: Vec<Vec<Part>>,
+    view: View,
     w: i32,
     h: i32,
-    /// 계정마다 자리의 위쪽 끝, 첫 줄의 위쪽 끝, 로고 세로 가운데 (하나씩 볼 때는 계정을 넘겨도 같은 자리)
-    tops: Vec<(i32, i32, i32)>,
+    /// 계정마다의 자리 (하나씩 볼 때는 계정을 넘겨도 로고가 같은 자리)
+    slots: Vec<Slot>,
+    /// 계정·그래프마다 둘 다 볼 때 뒤의 값 칸 너비
+    seconds: Vec<Vec<i32>>,
     /// 하나씩 볼 때 아래쪽 아이콘마다 왼쪽 끝과 너비 (지금 계정은 이름까지)
     icons: Vec<(i32, i32)>,
     /// 자리에 맞춘 지금 계정 이름
@@ -276,9 +272,9 @@ impl Layout {
 
     /// 누를 수 있는 자리. 그림보다 넓게, 옆 아이콘과의 가운데까지
     fn zones(&self) -> Vec<(RECT, Zone)> {
-        let (logo, icon, pad, edge, left) = (self.px(LOGO), self.px(ICON), self.px(ZONE_PAD), self.px(ICON_PAD.0), self.px(PAD_X));
-        let logos = if self.icons.is_empty() { &self.tops[..] } else { &self.tops[..1] };
-        let mut zones: Vec<_> = logos.iter().enumerate().map(|(i, (.., mid))| (RECT { left: left - pad, top: mid - logo / 2 - pad, right: left + logo + pad, bottom: mid + logo / 2 + pad }, Zone::Logo(i))).collect();
+        let (logo, icon, pad, edge) = (self.px(LOGO), self.px(ICON), self.px(ZONE_PAD), self.px(ICON_PAD.0));
+        let logos = if self.view == View::One { 0..1 } else { 0..self.slots.len() };
+        let mut zones: Vec<_> = logos.map(|i| (i, self.logo(i))).map(|(i, (x, y))| (RECT { left: x - pad, top: y - pad, right: x + logo + pad, bottom: y + logo + pad }, Zone::Logo(i))).collect();
         let top = self.icons_top();
         for (i, &(x, w)) in self.icons.iter().enumerate() {
             let left = if i == 0 { x - edge } else { (self.icons[i - 1].0 + self.icons[i - 1].1 + x) / 2 };
@@ -286,6 +282,12 @@ impl Layout {
             zones.push((RECT { left, top: top - pad, right, bottom: top + icon + pad }, Zone::Account(i)));
         }
         zones
+    }
+
+    /// 로고의 왼쪽 위
+    fn logo(&self, i: usize) -> (i32, i32) {
+        let area = self.slots[i].area;
+        (area.x as i32, (area.y + area.h / 2.0) as i32 - self.px(LOGO) / 2)
     }
 
     fn icons_top(&self) -> i32 {
@@ -309,34 +311,21 @@ impl Layout {
         let values: Vec<Vec<(bool, (i32, i32))>> = content.sections.iter().map(|s| s.rows.iter().map(|r| s.look_of(r)).map(|l| (l.bars, value(l.show))).collect()).collect();
         let spec = FontSpec { px: px(LABEL.px as f32), ..LABEL };
         let mut measure = |t: &String| text.measure(t, spec).0;
-        let label = content.sections.iter().flat_map(|s| &s.rows).map(|r| measure(&r.label)).max().unwrap_or(0);
-        let note = content.sections.iter().filter_map(|s| s.note.as_ref()).map(&mut measure).max().unwrap_or(0);
-        // 막대를 뺀 너비
-        let plain = |(first, second): (i32, i32)| label + px(LABEL_GAP) + first + if second > 0 { px(SECOND_GAP) + second } else { 0 };
-        let inner = values.iter().flatten().map(|(bar, v)| plain(*v) + if *bar { px(BAR_W) + px(VALUE_GAP) } else { 0 }).max().unwrap_or(0).max(note);
-        // 막대는 남는 자리를 모두 채움. 한 계정 안에서는 표시 값이 달라도 같은 길이
-        let parts = values.iter().map(|rows| {
-            let bar = rows.iter().filter(|r| r.0).map(|r| (inner - plain(r.1) - px(VALUE_GAP)).max(1)).min().unwrap_or(0);
-            rows.iter().map(|(on, v)| Part { bar: if *on { bar } else { 0 }, second: v.1 }).collect()
+        let blocks: Vec<Block> = content.sections.iter().zip(&values).map(|(s, values)| Block {
+            graphs: s.rows.iter().zip(values).map(|(r, (bar, (first, second)))| Graph {
+                label: measure(&r.label) as f64,
+                values: (px(LABEL_GAP) + first + if *second > 0 { px(SECOND_GAP) + second } else { 0 }) as f64,
+                bar: *bar,
+            }).collect(),
+            lines: s.look.lines,
+            note: s.note.as_ref().map_or(0, &mut measure) as f64,
         }).collect();
-        let lines = content.sections.iter().map(|s| s.rows.len().max(1));
-        let tall = |rows: usize| (rows as i32 * px(ROW_H)).max(px(LOGO));
-        let (rows, gaps, icons) = match content.pages {
-            Some(_) => (tall(lines.max().unwrap_or(1)), 0, px(ICONS_H)),
-            None => (lines.map(tall).sum(), content.sections.len().saturating_sub(1) as i32, 0),
-        };
-        let w = 2 * px(PAD_X) + px(LOGO) + px(LOGO_GAP) + inner;
-        let h = 2 * px(PAD_Y) + rows + gaps * px(SECTION_GAP) + icons;
-        let mut y = px(PAD_Y);
-        let tops = content.sections.iter().map(|s| {
-            let n = s.rows.len().max(1);
-            // 하나씩 볼 때는 모두 같은 자리에 겹치고, 짧은 계정은 그 가운데에
-            let (start, tall) = (y, if content.pages.is_some() { rows } else { tall(n) });
-            if content.pages.is_none() {
-                y += tall + px(SECTION_GAP);
-            }
-            (start, start + (tall - n as i32 * px(ROW_H)) / 2, start + tall / 2)
-        }).collect();
+        let view = if content.pages.is_some() { View::One } else if content.across { View::Across } else { View::Down };
+        let f = |v: f32| px(v) as f64;
+        let m = Metrics { pad: (f(PAD_X), f(PAD_Y)), row: f(ROW_H), logo: f(LOGO), logo_gap: f(LOGO_GAP), section_gap: (f(ACROSS_GAP), f(SECTION_GAP)), column_gap: f(COLUMN_GAP), bar: (f(BAR_W), f(VALUE_GAP)), icons: f(ICONS_H) };
+        let (w, h, slots) = screen_widget::arrange(&blocks, view, &m);
+        let (w, h) = (w as i32, h as i32);
+        let seconds = values.iter().map(|rows| rows.iter().map(|r| r.1.1).collect()).collect();
         let (mut row, mut name) = (Vec::new(), String::new());
         if let Some(pages) = &content.pages {
             let font = FontSpec { px: px(NAME_PX), ..LABEL };
@@ -347,7 +336,7 @@ impl Layout {
             let label = if name.is_empty() { 0 } else { px(NAME_GAP) + text.measure(&name, font).0 };
             row = at.iter().enumerate().map(|(i, at)| (px(PAD_X + (room - total as f32) / 2.0 + *at as f32), px(ICON) + if i == pages.current { label } else { 0 })).collect();
         }
-        Layout { scale, label, parts, w, h, tops, icons: row, name }
+        Layout { scale, view, w, h, slots, seconds, icons: row, name }
     }
 }
 
@@ -428,11 +417,15 @@ fn base(text: &mut TextRenderer, content: &Content, l: &Layout, light: bool, cur
 
     for (at, i) in current.map_or(0..content.sections.len(), |i| i..i + 1).enumerate() {
         if at > 0 {
-            let (line, len) = (px(1.0).max(1), l.w - 2 * px(PAD_X));
-            img.blend_mask(px(PAD_X), l.tops[i].0 - (px(SECTION_GAP) + line) / 2, &vec![255; (len * line) as usize], len as u32, line as u32, content.ink, 36);
+            let (line, area) = (px(1.0).max(1), l.slots[i].area);
+            let (x, y, w, h) = match l.view {
+                View::Across => (area.x as i32 - (px(ACROSS_GAP) + line) / 2, area.y as i32, line, area.h as i32),
+                _ => (px(PAD_X), area.y as i32 - (px(SECTION_GAP) + line) / 2, l.w - 2 * px(PAD_X), line),
+            };
+            img.blend_mask(x, y, &vec![255; (w * h) as usize], w as u32, h as u32, content.ink, 36);
         }
         let (id, logo) = (content.sections[i].id, px(LOGO) as u32);
-        let (x, y, color) = (px(PAD_X), l.tops[i].2 - logo as i32 / 2, logos::brand_color(id).unwrap_or(content.ink));
+        let ((x, y), color) = (l.logo(i), logos::brand_color(id).unwrap_or(content.ink));
         let [mark, gear] = match gear.filter(|g| g.0 == at) {
             Some((_, t)) => logos::gear_turn(id, logo, t),
             None => [logos::render(id, logo), Vec::new()],
@@ -466,28 +459,26 @@ fn base(text: &mut TextRenderer, content: &Content, l: &Layout, light: bool, cur
 fn graphs(text: &mut TextRenderer, img: &mut Image, content: &Content, l: &Layout, i: usize, focus: &str, (slide, alpha): (f32, f32)) {
     let px = |v: f32| l.px(v);
     let faded = |a: u8| (a as f32 * alpha).round() as u8;
-    let (sec, row_h, mut y) = (&content.sections[i], px(ROW_H), l.tops[i].1);
-    let (left, right) = (px(PAD_X + slide) + px(LOGO) + px(LOGO_GAP), l.w - px(PAD_X) + px(slide));
+    let (sec, slot, row_h) = (&content.sections[i], &l.slots[i], px(ROW_H));
     let label_font = FontSpec { px: px(LABEL.px as f32), ..LABEL };
-    let area = |from: i32, y: i32, rows: usize| ((from - px(5.0), y), (right - from + px(10.0), rows as i32 * row_h));
+    let frame = |img: &mut Image, (x, y): (f64, f64), right: f64, h: i32| widget::outline(img, (x as i32 - px(5.0), y as i32), ((right - x) as i32 + px(10.0), h), l.scale);
     if focus == sec.key {
-        let (at, size) = area(px(PAD_X), y, sec.rows.len().max(1));
-        widget::outline(img, at, size, l.scale);
+        // 줄이 적으면 로고가 더 높음: 계정 자리 전체를 조금 띄워서
+        frame(img, (slot.area.x, slot.area.y - px(3.0) as f64), slot.area.x + slot.area.w, slot.area.h as i32 + 2 * px(3.0));
     }
     if let Some(note) = &sec.note {
-        text.draw(img, left, y + row_h / 2, note, label_font, BAR_COLORS[2], faded(255), Align::Left);
+        text.draw(img, slot.left as i32 + px(slide), (slot.rows.0 as i32) + row_h / 2, note, label_font, BAR_COLORS[2], faded(255), Align::Left);
         return;
     }
-    for (row, part) in sec.rows.iter().zip(&l.parts[i]) {
+    for ((row, cell), second_w) in sec.rows.iter().zip(&slot.cells).zip(&l.seconds[i]) {
         let ink = sec.ink_of(row).unwrap_or(content.ink);
-        let mid = y + row_h / 2;
+        let (left, right, mid) = (cell.left as i32 + px(slide), cell.right as i32 + px(slide), cell.top as i32 + row_h / 2);
         if focus.strip_prefix(&sec.key).and_then(|k| k.strip_prefix(':')) == Some(&row.key) {
-            let (at, size) = area(left, y, 1);
-            widget::outline(img, at, size, l.scale);
+            frame(img, (cell.left, cell.top), cell.right, row_h);
         }
         text.draw(img, left, mid, &row.label, label_font, ink, faded(235), Align::Left);
-        if part.bar > 0 {
-            let (bw, bh, bx) = (part.bar as u32, px(BAR_H).max(4) as u32, left + l.label + px(LABEL_GAP));
+        if cell.bar > 0.0 {
+            let (bw, bh, bx) = (cell.bar as u32, px(BAR_H).max(4) as u32, left + cell.label as i32 + px(LABEL_GAP));
             let top = mid - bh as i32 / 2;
             img.blend_mask(bx, top, &widget::bar_mask(bw, bh, bw), bw, bh, content.ink, faded(55));
             let shown = if row.left { (1.0 - row.ratio).max(0.0) } else { row.ratio };
@@ -496,12 +487,11 @@ fn graphs(text: &mut TextRenderer, img: &mut Image, content: &Content, l: &Layou
                 img.blend_mask(bx, top, &widget::bar_mask(bw, bh, fill), bw, bh, BAR_COLORS[texts::level(row.ratio) as usize], faded(255));
             }
         }
-        let first_right = if part.second > 0 { right - part.second - px(SECOND_GAP) } else { right };
+        let first_right = if *second_w > 0 { right - second_w - px(SECOND_GAP) } else { right };
         text.draw(img, first_right, mid, &row.value, widget::value_font(&row.value, px(VALUE_PX)), ink, faded(255), Align::Right);
         if let Some(second) = &row.second {
             text.draw(img, right, mid, second, widget::value_font(second, px(SECOND_PX)), ink, faded(SECOND_ALPHA), Align::Right);
         }
-        y += row_h;
     }
 }
 
@@ -521,10 +511,10 @@ mod tests {
 
     fn content(value: &str, rows: usize, note: Option<&str>) -> Content {
         let row = Row { key: "5시간".into(), label: "5시간".into(), value: value.into(), ratio: 0.4, known: true, left: false, percent: false, second: None, short: None, own: None };
-        let section = |rows, note: Option<&str>| Section { id: ProviderId::Claude, key: "c".into(), rows, note: note.map(Into::into), ink: None, look: Look { show: Show::Time, ..Look::default() } };
+        let section = |rows, note: Option<&str>| Section { id: ProviderId::Claude, key: "c".into(), rows, note: note.map(Into::into), ink: None, look: Look { show: Show::Time, lines: 6, ..Look::default() } };
         let mut sections = vec![section(vec![row; rows], None)];
         sections.extend(note.map(|n| section(Vec::new(), Some(n))));
-        Content { sections, pages: None, rabbit: None, ink: win::INK_ON_DARK }
+        Content { sections, pages: None, across: false, rabbit: None, ink: win::INK_ON_DARK }
     }
 
     #[test]
@@ -556,15 +546,15 @@ mod tests {
         let mut text = TextRenderer::new();
         let mut logos = |c: &Content, scale| {
             let l = Layout::new(&mut text, c, scale);
-            let half = l.px(LOGO) / 2;
-            assert!(l.tops.iter().all(|t| t.2 - half >= 0 && t.2 + half <= l.h));
-            l.tops.iter().map(|t| t.2).collect::<Vec<_>>()
+            let (half, tops) = (l.px(LOGO) / 2, (0..l.slots.len()).map(|i| l.logo(i).1));
+            assert!(tops.clone().all(|y| y >= 0 && y + 2 * half <= l.h));
+            tops.map(|y| y + half).collect::<Vec<_>>()
         };
         for scale in [0.5, 1.0, 1.25] {
             let one = logos(&Content { pages: Some(usagi_core::widget_graphs::Pages { current: 0, name: String::new(), levels: vec![Some(0), Some(2)] }), ..content("5분", 3, Some("로그인 필요")) }, scale);
             assert_eq!(one[0], one[1], "그래프 수가 다른 계정으로 넘겨도 같은 자리");
         }
-        assert_eq!(logos(&content("5분", 3, Some("로그인 필요")), 1.0), [7 + 27, 7 + 54 + 9 + 15], "모두 볼 때는 계정마다 그래프들의 가운데. 한 줄이어도 로고가 들어감");
+        assert_eq!(logos(&content("5분", 3, Some("로그인 필요")), 1.0), [7 + 27, 7 + 54 + 9 + 18], "모두 볼 때는 계정마다 그래프들의 가운데. 한 줄이어도 로고가 들어감");
     }
 
     #[test]
@@ -604,15 +594,15 @@ mod tests {
         c.sections[1].look.show = Show::Both { time_first: false };
         c.sections[2].look.bars = false;
         let l = Layout::new(&mut TextRenderer::new(), &c, 1.0);
-        let bars: Vec<i32> = l.parts.iter().map(|p| p[0].bar).collect();
+        let bars: Vec<i32> = l.slots.iter().map(|s| s.cells[0].bar as i32).collect();
         assert_eq!((bars[0], bars[1], bars[2]), (bars[3], BAR_W as i32, 0), "가장 넓은 계정이 카드 너비를 정함");
         assert!(bars[0] > bars[1]);
         c.sections[0].rows[1].own = Some((Look { bars: false, ..Look::default() }, None));
         let l = Layout::new(&mut TextRenderer::new(), &c, 1.0);
-        assert_eq!((l.parts[0][0].bar, l.parts[0][1].bar), (bars[0], 0), "막대를 끈 그래프만");
+        assert_eq!((l.slots[0].cells[0].bar as i32, l.slots[0].cells[1].bar as i32), (bars[0], 0), "막대를 끈 그래프만");
         c.sections[0].rows[1].own = Some((Look { show: Show::Both { time_first: false }, ..Look::default() }, None));
         let l = Layout::new(&mut TextRenderer::new(), &c, 1.0);
-        assert_eq!((l.parts[0][0].bar, l.parts[0][1].bar), (bars[1], bars[1]), "한 계정 안에서는 표시 값이 달라도 같은 길이");
+        assert_eq!((l.slots[0].cells[0].bar as i32, l.slots[0].cells[1].bar as i32), (bars[1], bars[1]), "한 계정 안에서는 표시 값이 달라도 같은 길이");
     }
 
     #[test]

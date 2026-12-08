@@ -16,7 +16,7 @@ msgstr "Usage"
 #: ui/settings.slint:69
 msgctxt "SettingsView"
 msgid "위젯"
-msgstr "Widget"
+msgstr "Widgets"
 
 #: ui/settings.slint:69
 msgctxt "SettingsView"
@@ -1211,46 +1211,6 @@ msgctxt "MeterCard"
 msgid "{} 표시할 위젯"
 msgstr "Widgets that show {}"
 
-msgctxt "MeterCard"
-msgid "위젯"
-msgstr "Widgets"
-
-msgctxt "MeterCard"
-msgid "작업 표시줄"
-msgstr "Taskbar"
-
-msgctxt "MeterCard"
-msgid "메뉴 막대"
-msgstr "Menu bar"
-
-msgctxt "MeterCard"
-msgid "화면"
-msgstr "On screen"
-
-msgctxt "MeterCard"
-msgid "화면만"
-msgstr "On screen only"
-
-msgctxt "MeterCard"
-msgid "작업 표시줄만"
-msgstr "Taskbar only"
-
-msgctxt "MeterCard"
-msgid "메뉴 막대만"
-msgstr "Menu bar only"
-
-msgctxt "MeterCard"
-msgid "위젯 모양 설정"
-msgstr "Widget appearance"
-
-msgctxt "AccountCard"
-msgid "위젯"
-msgstr "Widgets"
-
-msgctxt "AccountCard"
-msgid "{} 위젯에 표시"
-msgstr "Show {} in widgets"
-
 msgctxt "PlaceCard"
 msgid "배치"
 msgstr "Layout"
@@ -1297,7 +1257,7 @@ msgstr "Can also be switched by right-clicking the menu bar item"
 
 msgctxt "LookRows"
 msgid "퍼센트"
-msgstr "Percentage"
+msgstr "Percent"
 
 msgctxt "LookRows"
 msgid "남은 시간"
@@ -1376,6 +1336,10 @@ msgid "남은 시간이 보일 때 적용 · 기본 {}px"
 msgstr "Length when showing time left · default {}px"
 
 msgctxt "LookRows"
+msgid "기본 {}px · 자리가 모자라면 macOS가 항목을 숨김"
+msgstr "Default {}px · hidden when too wide"
+
+msgctxt "LookRows"
 msgid "일부 모니터: {}"
 msgstr "On some monitors: {}"
 
@@ -1390,6 +1354,10 @@ msgstr "Stacks up to {}, the most graphs shown for one account"
 msgctxt "LookRows"
 msgid "표시하는 그래프가 {}개라 그만큼만 쌓음"
 msgstr "Stacks up to {}, the number of graphs shown"
+
+msgctxt "LookRows"
+msgid "계정마다 그래프를 위아래로 쌓고, 넘치면 옆 칸에 표시"
+msgstr "Stacks each account's graphs. Extra graphs go in the next column"
 
 msgctxt "LookRows"
 msgid "계정마다 그래프를 위아래로 쌓음. 3줄부터 글자가 작아짐"
@@ -1464,6 +1432,14 @@ msgid "모두"
 msgstr "All"
 
 msgctxt "SettingsView"
+msgid "세로"
+msgstr "Column"
+
+msgctxt "SettingsView"
+msgid "가로"
+msgstr "Row"
+
+msgctxt "SettingsView"
 msgid "하나씩"
 msgstr "One at a time"
 
@@ -1490,3 +1466,47 @@ msgstr "Drag to move, click the logo for settings. Stays behind the settings win
 msgctxt "SettingsView"
 msgid "로고를 누르면 설정"
 msgstr "Click the logo for settings"
+
+msgctxt "Widgets"
+msgid "위젯"
+msgstr "Widgets"
+
+msgctxt "Widgets"
+msgid "화면만"
+msgstr "On screen only"
+
+msgctxt "Widgets"
+msgid "작업 표시줄만"
+msgstr "Taskbar only"
+
+msgctxt "Widgets"
+msgid "메뉴 막대만"
+msgstr "Menu bar only"
+
+msgctxt "PlaceCheck"
+msgid "일부"
+msgstr "Some"
+
+msgctxt "PlaceList"
+msgid "작업 표시줄"
+msgstr "Taskbar"
+
+msgctxt "PlaceList"
+msgid "메뉴 막대"
+msgstr "Menu bar"
+
+msgctxt "PlaceList"
+msgid "화면"
+msgstr "On screen"
+
+msgctxt "PlaceList"
+msgid "위젯 모양 설정"
+msgstr "Widget appearance"
+
+msgctxt "AccountPlaces"
+msgid "{} 표시할 위젯"
+msgstr "Widgets that show {}"
+
+msgctxt "card"
+msgid "하나씩"
+msgstr "Single"

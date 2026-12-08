@@ -496,8 +496,9 @@ impl Controller {
                 "screenWidget": crate::screen_widget::enabled(st),
                 "screenWidgetSize": crate::screen_widget::size_percent(st),
                 "screenWidgetOpacity": crate::screen_widget::opacity(st),
-                // 작업 표시줄 위젯·메뉴 막대 줄 수
-                "menubarRows": crate::widget_graphs::lines(st),
+                // 작업 표시줄 위젯·메뉴 막대와 화면 위젯의 줄 수
+                "menubarRows": crate::widget_graphs::lines(st, Target::Bar),
+                "screenWidgetRows": crate::widget_graphs::lines(st, Target::Screen),
                 "menubarRowsMax": crate::widget_graphs::MAX_LINES,
                 "basis": st.pref_str("basis", "used"),
                 "refresh": engine::refresh_minutes(st),
@@ -877,7 +878,7 @@ impl Controller {
                     st.set_pref(key, v);
                 }
             }
-            "menubarRows" => {
+            "menubarRows" | "screenWidgetRows" => {
                 if let Some(v) = value.as_f64().filter(|v| (1.0..=crate::widget_graphs::MAX_LINES as f64).contains(v)) {
                     st.set_pref(key, json!(v.round()));
                 }
@@ -918,8 +919,9 @@ impl Controller {
                 }
                 return vec![Effect::PlatformPref("screenWidget".into()), Effect::Redraw, Effect::Push];
             }
+            // 화면 위젯은 모든 계정을 옆으로 놓을 수도 있음
             "widgetView" | "screenWidgetView" => {
-                if let Some(v) = one_of(&value, &["all", "one"]) {
+                if let Some(v) = one_of(&value, if key == "widgetView" { &["all", "one"] } else { &["all", "across", "one"] }) {
                     st.set_pref(key, v);
                 }
             }
@@ -1440,7 +1442,7 @@ impl Controller {
         let previous = self.notices.state.clone();
         let widget = Target::of(scope);
         let keys: &[&str] = match scope {
-            "bar" => &["side", "monitor", "barPx", "menubarRows"],
+            "bar" => &["side", "monitor", "barPx"],
             "screen" => &["screenWidgetSize", "screenWidgetOpacity", "screenWidgetAt"],
             // 예전 한도·로그인·리필권 알림 설정도 함께 (만료 알림 기본값이 그 값을 따르지 않게)
             "alerts" => &["notify", "usageNotify", "expiryNotify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
@@ -2116,14 +2118,34 @@ mod tests {
         assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], 5);
         for wrong in [json!(0), json!(7), json!("three")] {
             ipc(&mut c, json!({"cmd": "pref", "key": "menubarRows", "value": wrong}));
-            assert_eq!(crate::widget_graphs::lines(c.state()), 5, "잘못된 값은 무시");
+            assert_eq!(crate::widget_graphs::lines(c.state(), Target::Bar), 5, "잘못된 값은 무시");
         }
+        // 화면 위젯은 따로, 기본은 한 열
+        assert_eq!(c.settings_state(&host)["prefs"]["screenWidgetRows"], 6);
+        ipc(&mut c, json!({"cmd": "pref", "key": "screenWidgetRows", "value": 3}));
+        let rows = |c: &Controller| [Target::Bar, Target::Screen].map(|t| crate::widget_look::account(c.state(), t, "claude-1").lines);
+        assert_eq!(rows(&c), [5, 3]);
+        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "screen"}));
+        assert_eq!(rows(&c), [5, 6]);
         // 메뉴 막대 페이지 초기화로 되돌아옴
         ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "bar"}));
         assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], 2);
         // 0.7.0까지 저장한 값
         c.notices.state.set_pref("menubarRows", json!("one"));
-        assert_eq!(crate::widget_graphs::lines(c.state()), 1);
+        assert_eq!(crate::widget_graphs::lines(c.state(), Target::Bar), 1);
+    }
+
+    #[test]
+    fn only_the_screen_widget_puts_accounts_side_by_side() {
+        let mut c = ctl("windows", None);
+        for (key, kept) in [("widgetView", "all"), ("screenWidgetView", "across")] {
+            ipc(&mut c, json!({"cmd": "pref", "key": key, "value": "across"}));
+            assert_eq!(c.state().pref_str(key, "all"), kept);
+        }
+        assert!(crate::screen_widget::across(c.state()));
+        assert_eq!(c.settings_state(&HostInfo::default())["prefs"]["screen"]["view"], "across");
+        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "screen"}));
+        assert!(!crate::screen_widget::across(c.state()));
     }
 
     #[test]

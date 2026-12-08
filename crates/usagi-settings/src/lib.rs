@@ -53,6 +53,7 @@ fn look_command(id: &str, target: &str, key: &str, value: &str) -> Option<Value>
         ("bars", false) => "bars",
         ("bars", true) => "screenWidgetBars",
         ("rows", false) => "menubarRows",
+        ("rows", true) => "screenWidgetRows",
         ("barPx", false) => "barPx",
         _ => return None,
     };

@@ -250,8 +250,8 @@ export struct Account {
     collapsed: bool, meters: [Meter],
     // 위젯 설정 탭의 짧은 이름
     tab: string,
-    // 위젯별로 표시하는 그래프 (0 없음, 1 일부, 2 전부), 작업 표시줄 위젯·메뉴 막대에 표시하는 그래프 수
-    bar: int, screen: int, bar-graphs: int,
+    // 위젯별로 표시하는 그래프 (0 없음, 1 일부, 2 전부), 표시하는 그래프 수
+    bar: int, screen: int, bar-graphs: int, screen-graphs: int,
     bar-look: Look, screen-look: Look,
     route-head: string, routes: [RouteLine],
 }
@@ -286,7 +286,11 @@ export global Widgets {
     // 모양 탭에서 고른 계정(""은 전체)과 그래프 키(""은 모든 그래프). 미리 보기에 테두리로 표시
     in-out property <string> account; in-out property <string> graph;
     out property <string> focus: self.graph != "" ? self.graph : self.account;
-    // 사용량 페이지에서 그래프의 모양 설정을 열 때마다 늘어남. 한 위젯에만 표시하는 그래프면 그 위젯으로
+    // 사용량 페이지의 위젯 단추 글자. 두 위젯을 켜고 한쪽에만 표시하면 그 이름
+    public pure function places(bar: bool, screen: bool) -> string {
+        return !self.bar || !self.screen || bar == screen ? @tr("위젯") : screen ? @tr("화면만") : self.windows ? @tr("작업 표시줄만") : @tr("메뉴 막대만");
+    }
+    // 사용량 페이지에서 모양 설정을 열 때마다 늘어남. 한 위젯에만 표시하는 계정·그래프면 그 위젯으로
     in-out property <int> jump;
     public function open(account: string, key: string, bar: bool, screen: bool) {
         if (self.bar && bar) != (self.screen && screen) { self.card = self.screen && screen; }
@@ -524,6 +528,59 @@ export component WidgetTab inherits Rectangle {
         clicked => { Actions.pref(root.key, !root.checked ? "true" : "false"); } }
 }
 
+// 미리 보기가 상자보다 넓으면 옆으로 밀어서 봄 (휠, 끌기, 아래 스크롤 막대)
+component SideScroll inherits Rectangle {
+    // 안에 든 그림의 너비 (여백 포함)
+    in property <length> content-width;
+    // Windows는 세로 휠로도 옆으로 밀기 (트랙패드를 쓰는 Mac은 두 손가락 가로 밀기)
+    in property <bool> windows;
+    in property <color> thumb-color;
+    // 상자보다 넓어 가려진 길이
+    out property <length> hidden: max(0px, root.content-width - root.width);
+    out property <length> at: flick.content-x;
+    // 크기가 바뀌어도 밀어 둔 위치 유지 (그림 밖으로 나가지만 않게)
+    changed hidden => { root.slide(flick.content-x); }
+    function slide(x: length) { flick.content-x = clamp(x, -root.hidden, 0px); }
+    flick := Flickable {
+        width: 100%; height: 100%;
+        content-width: max(root.width, root.content-width); content-height: root.height;
+        TouchArea {
+            mouse-cursor: root.hidden > 0.5px ? MouseCursor.grab : MouseCursor.default;
+            pointer-event(e) => { if e.kind == PointerEventKind.down { FocusOut.release(); } }
+            // 끝까지 밀었으면 페이지가 스크롤됨
+            scroll-event(e) => {
+                if !root.windows || e.delta-x != 0 || e.delta-y == 0 || clamp(flick.content-x + e.delta-y, -root.hidden, 0px) == flick.content-x { return reject; }
+                root.slide(flick.content-x + e.delta-y);
+                return accept;
+            }
+        }
+        @children
+    }
+    // 스크롤 막대: 손잡이를 끌거나 빈 곳을 누름
+    if root.hidden > 0.5px: bar := Rectangle {
+        property <length> thumb: max(32px, self.width * root.width / root.content-width);
+        property <length> travel: max(1px, self.width - self.thumb);
+        property <length> at: self.travel * (-flick.content-x / root.hidden);
+        x: 12px; width: parent.width - 24px; height: 14px; y: parent.height - self.height;
+        Rectangle { x: bar.at; y: 5px; width: bar.thumb; height: 4px; border-radius: 2px;
+            background: root.thumb-color.with-alpha(grip.has-hover || grip.pressed ? 0.5 : 0.28);
+            animate background { duration: 120ms; }
+        }
+        grip := TouchArea {
+            property <length> hold;
+            function follow() { root.slide(-root.hidden * ((self.mouse-x - self.hold) / bar.travel)); }
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                    FocusOut.release();
+                    self.hold = self.mouse-x >= bar.at && self.mouse-x <= bar.at + bar.thumb ? self.mouse-x - bar.at : bar.thumb / 2;
+                    self.follow();
+                }
+            }
+            moved => { if self.pressed { self.follow(); } }
+        }
+    }
+}
+
 // 화면 위젯 미리 보기: 창이 열린 바탕 화면 위에 카드. 불투명도만큼 뒤가 비쳐 보임
 export component CardPreview inherits Rectangle {
     in property <Shot> shot;
@@ -531,8 +588,12 @@ export component CardPreview inherits Rectangle {
     in property <int> solid: 100;
     // 위젯을 꺼 둠
     in property <bool> dim;
-    // 상자 높이는 정해 두고(설정이 가려지거나 밀리지 않게), 카드가 상자보다 크면 뒤의 창까지 함께 줄임
-    private property <float> k: min(1, min((root.width - 24px) / max(1px, root.shot.width), (root.height - 20px) / max(1px, root.shot.height)));
+    in property <bool> windows;
+    // 상자 높이는 정해 두고(설정이 가려지거나 밀리지 않게), 카드가 상자보다 크면 뒤의 창까지 함께 줄임.
+    // 옆으로 길어서 글자가 안 읽힐 만큼 줄어야 하면 높이에만 맞추고 옆으로 밀어서 봄
+    private property <float> by-height: min(1, (root.height - 20px) / max(1px, root.shot.height));
+    private property <float> by-width: (root.width - 24px) / max(1px, root.shot.width);
+    private property <float> k: root.by-width < root.by-height * 0.7 ? root.by-height : min(root.by-width, root.by-height);
     private property <float> far: root.shot.has ? max(0.2, root.k) : 1;
     border-radius: 10px; border-width: 1px; border-color: Theme.line; clip: true;
     background: Theme.dark ? @linear-gradient(150deg, #24364f 0%, #41587c 100%) : @linear-gradient(150deg, #9db9dd 0%, #cfdef1 100%);
@@ -545,9 +606,14 @@ export component CardPreview inherits Rectangle {
             width: (parent.width - 28px * root.far) * (mod(i, 4) == 3 ? 0.5 : mod(i, 3) == 1 ? 0.8 : 1);
             background: Theme.dark ? #8f98a5 : #b4bdc9; }
     }
-    if root.shot.has: Image {
-        width: root.shot.width * root.k; height: root.shot.height * root.k;
-        source: root.shot.source; image-fit: fill; image-rendering: smooth; opacity: root.solid / 100;
+    SideScroll {
+        width: 100%; height: 100%; windows: root.windows; content-width: root.shot.has ? root.shot.width * root.k + 24px : 0px;
+        thumb-color: Theme.dark ? #ffffff : #000000;
+        if root.shot.has: Image {
+            x: (max(root.width, root.shot.width * root.k + 24px) - self.width) / 2; y: (root.height - self.height) / 2;
+            width: root.shot.width * root.k; height: root.shot.height * root.k;
+            source: root.shot.source; image-fit: fill; image-rendering: smooth; opacity: root.solid / 100;
+        }
     }
     if !root.shot.has: Text {
         width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
@@ -575,26 +641,12 @@ export component WidgetPreview inherits Rectangle {
     background: root.strip;
     clip: true;
     accessible-role: none;
-    // 크기가 바뀌어도 밀어 둔 위치 유지 (그림 밖으로 나가지만 않게)
-    changed hidden => { root.slide(flick.content-x); }
-    function slide(x: length) { flick.content-x = clamp(x, -root.hidden, 0px); }
     // 카드가 흐리면 배경도 반투명해져 글자가 묻히므로 배경만 겹쳐 칠함
     for _ in (root.dim ? 2 : 0): Rectangle { background: root.strip; border-radius: root.border-radius; }
-    flick := Flickable {
-        width: 100%; height: 100%;
-        content-width: max(root.width, root.content-width); content-height: root.height;
-        TouchArea {
-            mouse-cursor: root.hidden > 0.5px ? MouseCursor.grab : MouseCursor.default;
-            pointer-event(e) => { if e.kind == PointerEventKind.down { FocusOut.release(); } }
-            // 끝까지 밀었으면 페이지가 스크롤됨
-            scroll-event(e) => {
-                if !root.windows || e.delta-x != 0 || e.delta-y == 0 || clamp(flick.content-x + e.delta-y, -root.hidden, 0px) == flick.content-x { return reject; }
-                root.slide(flick.content-x + e.delta-y);
-                return accept;
-            }
-        }
+    view := SideScroll {
+        width: 100%; height: 100%; windows: root.windows; content-width: root.content-width; thumb-color: root.shot.light ? #000000 : #ffffff;
         if root.shot.has: Image {
-            x: (flick.content-width - self.width) / 2; y: (root.height - root.bar-room - self.height) / 2;
+            x: (max(root.width, root.content-width) - self.width) / 2; y: (root.height - root.bar-room - self.height) / 2;
             width: root.shot.width; height: root.shot.height;
             source: root.shot.source; image-fit: fill; image-rendering: smooth;
         }
@@ -603,37 +655,14 @@ export component WidgetPreview inherits Rectangle {
     Rectangle {
         x: 1px; y: 1px; width: 32px; height: parent.height - 2px;
         background: @linear-gradient(90deg, root.strip 0%, root.strip.with-alpha(0) 100%);
-        opacity: !root.dim && flick.content-x < -0.5px ? 1 : 0;
+        opacity: !root.dim && view.at < -0.5px ? 1 : 0;
         animate opacity { duration: 140ms; easing: ease-out; }
     }
     Rectangle {
         x: parent.width - self.width - 1px; y: 1px; width: 32px; height: parent.height - 2px;
         background: @linear-gradient(90deg, root.strip.with-alpha(0) 0%, root.strip 100%);
-        opacity: !root.dim && flick.content-x + flick.content-width > root.width + 0.5px ? 1 : 0;
+        opacity: !root.dim && view.at + root.hidden > 0.5px ? 1 : 0;
         animate opacity { duration: 140ms; easing: ease-out; }
-    }
-    // 스크롤 막대: 손잡이를 끌거나 빈 곳을 누름
-    if root.hidden > 0.5px: bar := Rectangle {
-        property <length> thumb: max(32px, self.width * root.width / root.content-width);
-        property <length> travel: max(1px, self.width - self.thumb);
-        property <length> at: self.travel * (-flick.content-x / root.hidden);
-        x: 12px; width: parent.width - 24px; height: 14px; y: parent.height - self.height;
-        Rectangle { x: bar.at; y: 5px; width: bar.thumb; height: 4px; border-radius: 2px;
-            background: (root.shot.light ? #000000 : #ffffff).with-alpha(grip.has-hover || grip.pressed ? 0.5 : 0.28);
-            animate background { duration: 120ms; }
-        }
-        grip := TouchArea {
-            property <length> hold;
-            function follow() { root.slide(-root.hidden * ((self.mouse-x - self.hold) / bar.travel)); }
-            pointer-event(e) => {
-                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
-                    FocusOut.release();
-                    self.hold = self.mouse-x >= bar.at && self.mouse-x <= bar.at + bar.thumb ? self.mouse-x - bar.at : bar.thumb / 2;
-                    self.follow();
-                }
-            }
-            moved => { if self.pressed { self.follow(); } }
-        }
     }
     if !root.shot.has: Text {
         width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
@@ -1224,9 +1253,45 @@ component CompoundChip inherits ClickTarget {
     }
 }
 
-// 그래프를 표시할 위젯 하나. 꺼 둔 위젯은 고를 수 없음
+// 표시할 위젯 하나. 꺼 둔 위젯은 고를 수 없음. some은 계정의 그래프를 일부만 표시
 component PlaceCheck inherits MenuCheck {
-    if !root.enabled: Hint { x: root.width - self.width - 12px; width: self.preferred-width; text: @tr("위젯 꺼짐"); wrap: no-wrap; }
+    in property <bool> some;
+    if !root.enabled || root.some: Hint { x: root.width - self.width - 12px; width: self.preferred-width; text: !root.enabled ? @tr("위젯 꺼짐") : @tr("일부"); wrap: no-wrap; }
+}
+
+// 표시할 위젯 목록: 그래프 하나, 또는 계정의 모든 그래프(graph가 ""). 표시 정도는 0 없음, 1 일부, 2 전부
+component PlaceList inherits VerticalLayout {
+    in property <string> account; in property <string> graph;
+    in property <int> bar; in property <int> screen;
+    callback close();
+    private property <string> key: root.graph != "" ? root.graph : root.account + ":";
+    padding: 6px; spacing: 2px;
+    PlaceCheck { text: Widgets.windows ? @tr("작업 표시줄") : @tr("메뉴 막대"); checked: root.bar > 0; some: root.bar == 1; enabled: Widgets.bar;
+        clicked => { Actions.graph("bar", root.key, root.bar == 0); } }
+    PlaceCheck { text: @tr("화면"); checked: root.screen > 0; some: root.screen == 1; enabled: Widgets.screen;
+        clicked => { Actions.graph("screen", root.key, root.screen == 0); } }
+    VerticalLayout { padding: 4px; Rule {} }
+    UiButton { text: @tr("위젯 모양 설정"); icon: @image-url("icons/tune.svg"); ghost: true; border-width: self.focused ? 1px : 0px; start: true;
+        clicked => { root.close(); Widgets.open(root.account, root.graph, root.bar > 0, root.screen > 0); } }
+}
+
+// 계정 카드의 위젯 단추: 그래프의 위젯 단추와 같고, 계정의 모든 그래프에 적용
+component AccountPlaces inherits UiButton {
+    in property <Account> entry; in property <bool> wide;
+    private property <string> dbg: Debug.open;
+    changed dbg => { if root.dbg == "places:" + root.entry.id { pop.show(); } }
+    text: root.wide ? Widgets.places(root.entry.bar > 0, root.entry.screen > 0) : "";
+    label: @tr("{} 표시할 위젯", root.entry.title); icon: @image-url("icons/eye.svg"); small: true; pill: true;
+    active: (Widgets.bar && root.entry.bar > 0) || (Widgets.screen && root.entry.screen > 0);
+    clicked => { pop.show(); }
+    pop := PopupWindow {
+        close-policy: close-on-click-outside;
+        x: root.width - self.width; y: root.height; width: 200px; height: list.preferred-height;
+        PopupFrame {
+            dismiss => { pop.close(); }
+            list := PlaceList { account: root.entry.id; bar: root.entry.bar; screen: root.entry.screen; close => { pop.close(); } }
+        }
+    }
 }
 
 component MeterCard inherits Rectangle {
@@ -1320,9 +1385,9 @@ component MeterCard inherits Rectangle {
                 visible: root.meter.exact && root.detail-opacity > 0; opacity: root.detail-opacity;
                 if !root.alerts-page: UiButton {
                     enabled: !root.folded && root.k >= 0.95;
-                    // 좁은 카드에서 긴 기간 이름과 함께 표시할 공간이 부족하면 아이콘만 남김
-                    text: !root.compact-controls || meter-header.control-room >= controls.spacing + basis-button.preferred-width
-                        + widget-label.preferred-width + root.compact-button-extra ? widget-label.text : "";
+                    // 긴 기간 이름과 함께 표시할 공간이 부족하면 아이콘만 남김
+                    text: meter-header.control-room >= controls.spacing + basis-button.preferred-width
+                        + widget-label.preferred-width + (root.compact-controls ? root.compact-button-extra : 39px) ? widget-label.text : "";
                     label: @tr("{} 표시할 위젯", root.meter.label); icon: @image-url("icons/eye.svg"); small: true; pill: true;
                     flush: root.compact-controls; active: root.in-widget;
                     clicked => { places.show(); }
@@ -1336,9 +1401,7 @@ component MeterCard inherits Rectangle {
                 }
             }
             widget-label := Text {
-                // 두 위젯을 켜고 한쪽에만 표시하면 그 이름
-                text: !Widgets.bar || !Widgets.screen || root.meter.bar == root.meter.screen ? @tr("위젯")
-                    : root.meter.screen ? @tr("화면만") : Widgets.windows ? @tr("작업 표시줄만") : @tr("메뉴 막대만");
+                text: Widgets.places(root.meter.bar, root.meter.screen);
                 font-size: Theme.size-small; font-weight: 500;
                 visible: false; accessible-role: none;
             }
@@ -1431,15 +1494,7 @@ component MeterCard inherits Rectangle {
             width: 200px; height: place-list.preferred-height;
             PopupFrame {
                 dismiss => { places.close(); }
-                place-list := VerticalLayout { padding: 6px; spacing: 2px;
-                    PlaceCheck { text: Widgets.windows ? @tr("작업 표시줄") : @tr("메뉴 막대"); checked: root.meter.bar; enabled: Widgets.bar;
-                        clicked => { Actions.graph("bar", root.meter.key, !root.meter.bar); } }
-                    PlaceCheck { text: @tr("화면"); checked: root.meter.screen; enabled: Widgets.screen;
-                        clicked => { Actions.graph("screen", root.meter.key, !root.meter.screen); } }
-                    VerticalLayout { padding: 4px; Rule {} }
-                    UiButton { text: @tr("위젯 모양 설정"); icon: @image-url("icons/tune.svg"); ghost: true; border-width: self.focused ? 1px : 0px; start: true;
-                        clicked => { places.close(); Widgets.open(root.account, root.meter.key, root.meter.bar, root.meter.screen); } }
-                }
+                place-list := PlaceList { account: root.account; graph: root.meter.key; bar: root.meter.bar ? 2 : 0; screen: root.meter.screen ? 2 : 0; close => { places.close(); } }
             }
         }
         basis := PopupWindow {
@@ -1586,16 +1641,14 @@ export component AccountCard inherits Panel {
     init => { if Reorder.placed { root.settled = true; } }
     private property <length> meter-gap: Theme.gap-m;
     private property <length> meter-min-width: 240px;
-    private property <bool> meters-in-row: root.room >= 2 * root.inset
-        + root.entry.meters.length * root.meter-min-width
-        + max(0, root.entry.meters.length - 1) * root.meter-gap;
+    // 한 줄에 놓는 그래프 수: 모두 들어가면 모두, 아니면 둘씩, 좁으면 하나씩. 마지막에 혼자 남은 그래프는 줄을 채움
+    pure function fits(n: int) -> bool { root.room >= 2 * root.inset + n * root.meter-min-width + max(0, n - 1) * root.meter-gap }
+    private property <int> per-line: root.fits(root.entry.meters.length) ? max(1, root.entry.meters.length) : root.fits(2) ? 2 : 1;
+    pure function in-line(line: int) -> int { min(root.per-line, root.entry.meters.length - line * root.per-line) }
     private property <bool> folded: root.entry.collapsed && !root.alerts-page;
     // 접기 진행 (0 접힘 ~ 1 펼침): 그래프 카드와 아래쪽 줄이 같은 값으로 함께 움직임
     private property <float> k: root.folded ? 0 : 1;
     animate k { duration: Motion.resizing ? 0ms : 280ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-    private property <length> meter-width: root.meters-in-row
-        ? (root.room - 2 * root.inset - max(0, root.entry.meters.length - 1) * root.meter-gap) / max(1, root.entry.meters.length)
-        : root.room - 2 * root.inset;
     private property <bool> has-extras: root.entry.credits != "" || root.entry.balance != "" || root.entry.refills != "" || root.entry.coupons != "" || root.entry.subscription != "";
     private property <bool> show-reconnect: root.entry.reconnect-soon || root.entry.status == "out";
     private property <bool> has-drag: !root.alerts-page && !(root.first && root.last);
@@ -1714,12 +1767,7 @@ export component AccountCard inherits Panel {
                     label: @tr("사용량 페이지"); small: true; pill: true; ghost: true;
                     clicked => { Actions.account("openUsage", root.entry.provider, ""); }
                 } }
-                if !root.alerts-page && (Widgets.bar || Widgets.screen): HorizontalLayout { spacing: Theme.gap-s;
-                    Hint { text: @tr("위젯"); wrap: no-wrap; }
-                    CenterItem { Toggle { label: @tr("{} 위젯에 표시", root.entry.title);
-                        checked: (Widgets.bar && root.entry.bar > 0) || (Widgets.screen && root.entry.screen > 0);
-                        clicked => { Actions.graph("", root.entry.id + ":", !self.checked); } } }
-                }
+                if !root.alerts-page: CenterItem { AccountPlaces { entry: root.entry; wide: root.room > 420px; } }
                 if !root.alerts-page: CenterItem { UiButton {
                     icon: root.folded ? @image-url("icons/fold-right.svg") : @image-url("icons/fold.svg"); label: root.folded ? @tr("펼치기") : @tr("접기"); small: true; ghost: true;
                     border-width: 0px; clicked => { Actions.account("collapse", root.entry.id, !root.folded ? "true" : "false"); }
@@ -1766,20 +1814,16 @@ export component AccountCard inherits Panel {
     // 로그아웃된 계정은 예전 값을 숨기므로 이유를 알림
     if root.entry.meters.length == 0 && !root.folded && root.entry.status != "out": VerticalLayout { padding-top: Theme.gap-l;
         Hint { text: @tr("사용량 정보 없음"); } }
-    if root.entry.meters.length > 0 && root.meters-in-row: HorizontalLayout {
+    if root.entry.meters.length > 0: VerticalLayout {
         padding-top: Theme.gap-l; spacing: root.meter-gap;
-        for meter in root.entry.meters: MeterCard { account: root.entry.id;
-            horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
-            meter: meter; folded: root.folded; k: root.k; alerts-page: root.alerts-page; wide: root.meter-width >= 400px; intro: !root.settled;
-            alerts-live: root.usage-global;
-        }
-    }
-    if root.entry.meters.length > 0 && !root.meters-in-row: VerticalLayout {
-        padding-top: Theme.gap-l; spacing: root.meter-gap;
-        for meter in root.entry.meters: MeterCard { account: root.entry.id;
-            horizontal-stretch: 1;
-            meter: meter; folded: root.folded; k: root.k; alerts-page: root.alerts-page; wide: root.meter-width >= 400px; intro: !root.settled;
-            alerts-live: root.usage-global;
+        for line in ceil(root.entry.meters.length / root.per-line): HorizontalLayout {
+            spacing: root.meter-gap;
+            for i in root.in-line(line): MeterCard { account: root.entry.id;
+                horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+                meter: root.entry.meters[line * root.per-line + i]; folded: root.folded; k: root.k; alerts-page: root.alerts-page; intro: !root.settled;
+                wide: (root.room - 2 * root.inset - (root.in-line(line) - 1) * root.meter-gap) / root.in-line(line) >= 400px;
+                alerts-live: root.usage-global;
+            }
         }
     }
     if !root.alerts-page: VerticalLayout {
@@ -1971,7 +2015,7 @@ component RowsInput inherits HorizontalLayout {
     step := Stepper { label: @tr("줄 수"); minimum: 1; maximum: Widgets.rows-max; value: root.rows; field-width: 44px; enabled: root.enabled;
         edited-value(v) => { if self.in-range && v != root.rows { root.edited(v); } }
         committed(v) => { if v != root.rows { root.edited(v); } } }
-    CenterItem { Text { width: 16px; text: @tr("줄"); color: Theme.sub; font-size: Theme.size-small; } }
+    CenterItem { Text { width: max(16px, self.preferred-width); text: @tr("줄"); color: Theme.sub; font-size: Theme.size-small; } }
 }
 
 // 모양 설정 줄들: 표시 값, 글자 색, 막대 표시, 막대 길이, 줄 수. 위젯 전체·계정·그래프가 같은 줄을 씀
@@ -2032,10 +2076,10 @@ component LookRows inherits VerticalLayout {
     Rule {}
     SettingRow { icon: root.top ? @image-url("icons/bars.svg") : @image-url(""); title: @tr("막대 표시"); subtitle: root.top ? @tr("끄면 라벨과 값만 표시") : "";
         Toggle { label: @tr("막대 표시"); checked: root.look.bars; enabled: root.enabled; clicked => { root.set("bars", !root.look.bars ? "true" : "false"); } } }
-    if !Widgets.card && Widgets.windows: Rule {}
-    if !Widgets.card && Widgets.windows: VerticalLayout { spacing: Theme.gap-s;
+    if !Widgets.card: Rule {}
+    if !Widgets.card: VerticalLayout { spacing: Theme.gap-s;
         SettingRow { icon: root.top ? @image-url("icons/length.svg") : @image-url(""); title: @tr("막대 길이"); dim: root.enabled && !root.look.bars;
-            subtitle: root.top ? @tr("남은 시간이 보일 때 적용 · 기본 {}px", Widgets.bar-default) : "";
+            subtitle: !root.top ? "" : Widgets.windows ? @tr("남은 시간이 보일 때 적용 · 기본 {}px", Widgets.bar-default) : @tr("기본 {}px · 자리가 모자라면 macOS가 항목을 숨김", Widgets.bar-default);
             SliderInput {
                 label: @tr("막대 길이"); unit: "px"; value: root.look.bar-px; minimum: Widgets.bar-min; maximum: Widgets.bar-max; small: root.small;
                 enabled: root.enabled && root.look.bars;
@@ -2047,10 +2091,10 @@ component LookRows inherits VerticalLayout {
         if Widgets.squeezed: HorizontalLayout { padding-left: root.indent;
             Hint { color: Theme.warn; text: Widgets.squeeze-some ? @tr("일부 모니터: {}", root.squeeze-text) : root.squeeze-text; } }
     }
-    if !Widgets.card && !root.single: Rule {}
-    if !Widgets.card && !root.single: SettingRow { icon: root.top ? @image-url("icons/rows.svg") : @image-url(""); title: @tr("줄 수");
+    if !root.single: Rule {}
+    if !root.single: SettingRow { icon: root.top ? @image-url("icons/rows.svg") : @image-url(""); title: @tr("줄 수");
         subtitle: root.graphs > 0 && root.look.rows > root.graphs ? (root.top ? @tr("한 계정에 표시하는 그래프가 최대 {}개라 그만큼만 쌓음", root.graphs) : @tr("표시하는 그래프가 {}개라 그만큼만 쌓음", root.graphs))
-            : root.top ? @tr("계정마다 그래프를 위아래로 쌓음. 3줄부터 글자가 작아짐") : "";
+            : !root.top ? "" : Widgets.card ? @tr("계정마다 그래프를 위아래로 쌓고, 넘치면 옆 칸에 표시") : @tr("계정마다 그래프를 위아래로 쌓음. 3줄부터 글자가 작아짐");
         RowsInput { rows: root.look.rows; enabled: root.enabled; edited(v) => { root.set("rows", "" + v); } }
     }
 }
@@ -2153,7 +2197,7 @@ component AccountPane inherits VerticalLayout {
             Toggle { label: @tr("{} 위젯에 표시", root.entry.title); checked: root.shown > 0; enabled: Widgets.live;
                 clicked => { Actions.graph(Widgets.target, root.entry.id + ":", !self.checked); } } }
         Rule {}
-        OwnLook { id: root.entry.id; name: root.entry.title; parent-name: @tr("전체"); look: root.look; enabled: Widgets.live && root.shown > 0; graphs: root.entry.bar-graphs; small: root.small; }
+        OwnLook { id: root.entry.id; name: root.entry.title; parent-name: @tr("전체"); look: root.look; enabled: Widgets.live && root.shown > 0; graphs: Widgets.card ? root.entry.screen-graphs : root.entry.bar-graphs; small: root.small; }
     }
     if root.many && Widgets.graph != "": VerticalLayout {
         for m in root.entry.meters: VerticalLayout {
@@ -2168,16 +2212,15 @@ component AccountPane inherits VerticalLayout {
     }
 }
 
-// 카드 위에 붙은 탭: [로고] 이름 [따로 설정 점]
+// 카드 맨 위의 밑줄 탭: [로고] 이름 [따로 설정 점]
 component TrayTab inherits ClickTarget {
     in property <string> text;
     in property <string> provider;
     in property <bool> active; in property <bool> own; in property <bool> faded;
     label: root.text; accessible-role: tab; accessible-item-selected: root.active;
-    height: 40px; min-width: 40px;
-    // 고른 탭은 아래 내용과 이어짐 (아래쪽은 띠가 잘라 냄)
-    if root.active: Rectangle { y: 0; height: 60px; border-radius: 10px; border-width: 1px; border-color: Theme.line; background: Theme.card; }
-    if !root.active && (root.hovered || root.focused): Rectangle { x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 8px; border-radius: 8px; background: Theme.track;
+    height: 44px; min-width: 40px;
+    if root.active: Rectangle { x: 10px; y: parent.height - 2px; width: parent.width - 20px; height: 2px; border-radius: 1px; background: Theme.accent; }
+    if root.focused || (root.hovered && !root.active): Rectangle { x: 3px; y: 5px; width: parent.width - 6px; height: parent.height - 10px; border-radius: 8px; background: Theme.track;
         border-width: root.focused ? 1px : 0px; border-color: Theme.accent; }
     HorizontalLayout { padding-left: 14px; padding-right: 14px; spacing: 8px;
         if root.provider != "": CenterItem { Image { width: 18px; height: 18px; opacity: root.faded ? 0.45 : 1;
@@ -2198,9 +2241,9 @@ export component LookTabs inherits VerticalLayout {
     spacing: 10px;
     Section { text: @tr("모양"); opacity: Widgets.live ? 1 : 0.5; }
     Panel { inset: 0px; gap: 0px; dim: !Widgets.live;
-        Rectangle { height: 46px; clip: true; background: Theme.side;
+        Rectangle { height: 44px; clip: true;
             Rule { y: parent.height - 1px; }
-            HorizontalLayout { alignment: start; padding-left: 6px; padding-right: 6px; padding-top: 6px;
+            HorizontalLayout { alignment: start; padding-left: 8px; padding-right: 8px;
                 TrayTab { text: @tr("전체"); active: Widgets.account == ""; clicked => { Widgets.account = ""; Widgets.graph = ""; } }
                 for a in root.accounts: TrayTab { text: a.tab; provider: a.provider; active: Widgets.account == a.id;
                     own: Widgets.card ? a.screen-look.on : a.bar-look.on; faded: (Widgets.card ? a.screen : a.bar) == 0;

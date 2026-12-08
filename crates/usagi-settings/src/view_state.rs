@@ -314,7 +314,8 @@ fn account(v: &Value, tab: String, previous: Option<Account>, bar_default: i32) 
         bar,
         screen,
         tab: tab.into(),
-        bar_graphs: bar_graphs(v),
+        bar_graphs: graphs(v, "bar"),
+        screen_graphs: graphs(v, "screen"),
         bar_look: look(&v["looks"]["bar"], bar_default),
         screen_look: look(&v["looks"]["screen"], bar_default),
         meters: rows(old_meters, meters),
@@ -340,9 +341,9 @@ fn look(v: &Value, bar_default: i32) -> Look {
     }
 }
 
-/// 작업 표시줄 위젯·메뉴 막대에 표시하는 그래프 수
-fn bar_graphs(account: &Value) -> i32 {
-    list(&account["meters"]).iter().filter(|m| flag(m, "bar")).count() as i32
+/// 위젯("bar" | "screen")에 표시하는 그래프 수
+fn graphs(account: &Value, widget: &str) -> i32 {
+    list(&account["meters"]).iter().filter(|m| flag(m, widget)).count() as i32
 }
 
 /// 위젯 설정 탭의 짧은 이름: 붙인 이름, 없으면 플랫폼 이름 (이름 없는 계정이 여럿이면 번호)
@@ -512,9 +513,10 @@ pub fn apply(view: &SettingsView, state: &Value) {
             bar_px: px(&prefs["barPx"], bar_default),
             ..widget_look(&prefs["bar"])
         },
-        screen_look: widget_look(&prefs["screen"]),
+        screen_look: Look { rows: prefs["screenWidgetRows"].as_i64().unwrap_or(6) as i32, ..widget_look(&prefs["screen"]) },
         bar_one: text(&prefs["bar"], "view") == "one",
         screen_one: text(&prefs["screen"], "view") == "one",
+        screen_across: text(&prefs["screen"], "view") == "across",
         screen_opacity: prefs["screenWidgetOpacity"].as_f64().unwrap_or(100.0).round() as i32,
         side: text(prefs, "side").into(),
         theme: match text(prefs, "theme") {
@@ -522,8 +524,9 @@ pub fn apply(view: &SettingsView, state: &Value) {
             _ => "system",
         }
         .into(),
-        // 작업 표시줄 위젯·메뉴 막대에 그래프를 가장 많이 표시하는 계정의 그래프 수
-        most_graphs: list(&state["accounts"]).iter().map(bar_graphs).max().unwrap_or(0),
+        // 위젯마다 그래프를 가장 많이 표시하는 계정의 그래프 수
+        most_graphs: list(&state["accounts"]).iter().map(|a| graphs(a, "bar")).max().unwrap_or(0),
+        most_screen_graphs: list(&state["accounts"]).iter().map(|a| graphs(a, "screen")).max().unwrap_or(0),
         locale: match text(prefs, "locale") {
             "ko" | "en" => text(prefs, "locale"),
             _ => "system",
@@ -757,7 +760,8 @@ mod tests {
         assert_eq!(whole("bar", "show", "both"), Some(("mode".into(), json!("both"))));
         assert_eq!(whole("screen", "order", "time"), Some(("screenWidgetOrder".into(), json!("time"))));
         assert_eq!(whole("bar", "rows", "3"), Some(("menubarRows".into(), json!(3.0))));
-        assert_eq!(whole("screen", "rows", "3"), None, "화면 위젯은 줄 수가 없음");
+        assert_eq!(whole("screen", "rows", "3"), Some(("screenWidgetRows".into(), json!(3.0))));
+        assert_eq!(whole("screen", "barPx", "90"), None, "화면 위젯은 막대 길이가 없음");
         assert_eq!(widget_look(&json!({"mode": "both", "order": "time"})).show, 3);
         assert_eq!(widget_look(&json!({"mode": "time", "order": "time"})).show, 1);
     }

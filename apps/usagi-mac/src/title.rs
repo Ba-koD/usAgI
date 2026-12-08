@@ -39,12 +39,14 @@ pub struct Content {
     pub parts: Vec<Part>,
     /// 하나씩 볼 때의 계정 점
     pub pages: Option<Pages>,
+    /// 화면 위젯에서 계정을 옆으로 놓음
+    pub across: bool,
 }
 
 impl Content {
     /// 보이는 내용이 바뀌었는지 비교할 글자
     pub fn sig(&self) -> String {
-        self.parts.iter().map(Part::sig).collect::<Vec<_>>().join("|") + &format!("{:?}", self.pages)
+        self.parts.iter().map(Part::sig).collect::<Vec<_>>().join("|") + &format!("{:?}{}", self.pages, self.across)
     }
 }
 
@@ -92,6 +94,14 @@ pub struct Bar {
     pub fill: f64,
     /// 색 단계 (texts::level): 0 여유, 1 주의, 2 위험
     pub level: u8,
+    /// 메뉴 막대에서 정한 막대 길이 (pt, 없으면 줄 수에 맞는 기본 길이)
+    pub len: Option<f64>,
+}
+
+impl Bar {
+    fn width(&self, size: &Size) -> f64 {
+        self.len.map_or(size.bar_w, |px| px.clamp(BAR_MIN, BAR_MAX))
+    }
 }
 
 /// 설정 창의 강조색
@@ -116,6 +126,15 @@ const GAP_PART: f64 = 7.0;
 const PAGES_W: f64 = 8.0;
 /// 계정이 없을 때 보이는 이름 글자 크기 (pt)
 const NAME_PT: f64 = 13.0;
+
+/// 설정에서 고를 수 있는 막대 길이 (pt)
+const BAR_MIN: f64 = 10.0;
+const BAR_MAX: f64 = 120.0;
+
+/// 막대 길이의 최소, 기본, 최대 (pt). 기본은 줄 수에 따라 다름
+pub fn bar_range(lines: usize) -> (f64, f64, f64) {
+    (BAR_MIN, if lines == 1 { ONE_ROW.bar_w } else { TWO_ROWS.bar_w }, BAR_MAX)
+}
 
 /// 줄 수마다 다른 크기 (pt): 라벨·값·뒤의 값·로그인 필요 글자, 막대
 pub struct Size {
@@ -365,7 +384,7 @@ pub fn dot_color(pages: &Pages, i: usize, ink: &Ink) -> Retained<NSColor> {
 /// - 하나씩 보기: 맨 왼쪽에 계정 점을 위에서 아래로
 ///
 /// `focus`는 테두리로 표시할 계정("계정")이나 그래프("계정:라벨")
-fn layout(Content { parts, pages }: &Content, dark: bool, ink: &Ink, focus: &str) -> Layout {
+fn layout(Content { parts, pages, .. }: &Content, dark: bool, ink: &Ink, focus: &str) -> Layout {
     let mid = HEIGHT / 2.0;
     let mut marks = Vec::new();
     let mut x = 0.0;
@@ -382,6 +401,11 @@ fn layout(Content { parts, pages }: &Content, dark: bool, ink: &Ink, focus: &str
         let lines = part.lines;
         let per = per_column(part.items.len(), lines);
         let size = &if lines == 1 { ONE_ROW } else { stacked(per) };
+        let sized_bar = |item: &Item| {
+            let b = item.bar?;
+            let w = b.width(size);
+            Some((bar(b, &Size { bar_w: w, ..*size }, dark)?, w))
+        };
         let label_font = NSFont::systemFontOfSize_weight(size.label, unsafe { NSFontWeightMedium });
         let value_font = NSFont::monospacedDigitSystemFontOfSize_weight(size.value, unsafe { NSFontWeightSemibold });
         let second_font = NSFont::monospacedDigitSystemFontOfSize_weight(size.second, unsafe { NSFontWeightMedium });
@@ -415,9 +439,9 @@ fn layout(Content { parts, pages }: &Content, dark: bool, ink: &Ink, focus: &str
                 let (label, w) = measured(&item.label, &label_font, &dim);
                 put(&mut marks, label, &label_font, x, mid);
                 x += w + GAP_CELL;
-                if let Some(img) = item.bar.and_then(|b| bar(b, size, dark)) {
-                    marks.push(Mark::Image(img, CGRect::new(CGPoint::new(x, mid - size.bar_h / 2.0), CGSize::new(size.bar_w, size.bar_h))));
-                    x += size.bar_w + GAP_CELL;
+                if let Some((img, w)) = sized_bar(item) {
+                    marks.push(Mark::Image(img, CGRect::new(CGPoint::new(x, mid - size.bar_h / 2.0), CGSize::new(w, size.bar_h))));
+                    x += w + GAP_CELL;
                 }
                 let (value, w) = measured(&item.value, &value_font, &strong);
                 put(&mut marks, value, &value_font, x, mid);
@@ -452,11 +476,12 @@ fn layout(Content { parts, pages }: &Content, dark: bool, ink: &Ink, focus: &str
             let seconds: Vec<_> = column.iter().map(|it| it.second.as_ref().map(|s| measured(s, &second_font, &text_colors(it, ink).0))).collect();
             let second_w = seconds.iter().flatten().map(|s| s.1).fold(0.0, f64::max);
             let bar_x = x + label_w + GAP_CELL;
-            let value_x = if column.iter().any(|it| it.bar.is_some()) { bar_x + size.bar_w + GAP_CELL } else { bar_x };
+            // 막대 길이가 다르면 가장 긴 막대 뒤에 값을 맞춤
+            let value_x = column.iter().filter_map(|it| it.bar).map(|b| bar_x + b.width(size) + GAP_CELL).fold(bar_x, f64::max);
             for ((item, (label, _)), ((value, w), &y)) in column.iter().zip(labels).zip(values.into_iter().zip(&rows)) {
                 put(&mut marks, label, &label_font, x, y);
-                if let Some(img) = item.bar.and_then(|b| bar(b, size, dark)) {
-                    marks.push(Mark::Image(img, CGRect::new(CGPoint::new(bar_x, ((y - size.bar_h / 2.0) * 2.0).round() / 2.0), CGSize::new(size.bar_w, size.bar_h))));
+                if let Some((img, w)) = sized_bar(item) {
+                    marks.push(Mark::Image(img, CGRect::new(CGPoint::new(bar_x, ((y - size.bar_h / 2.0) * 2.0).round() / 2.0), CGSize::new(w, size.bar_h))));
                 }
                 put(&mut marks, value, &value_font, value_x + value_w - w, y);
             }

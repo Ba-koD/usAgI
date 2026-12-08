@@ -295,7 +295,7 @@ impl App {
         if let (Target::Bar, Some(pages)) = (target, &pages) {
             sections = vec![sections.swap_remove(pages.current)];
         }
-        Content { sections, pages, rabbit: None, ink: self.ink }
+        Content { sections, pages, across: target == Target::Screen && usagi_core::screen_widget::across(self.ctl.state()), rabbit: None, ink: self.ink }
     }
 
     /// 하나씩 보는 위젯을 다음 계정으로. 넘길 계정이 없으면 false

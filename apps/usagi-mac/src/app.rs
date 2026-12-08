@@ -109,6 +109,11 @@ fn fix_path() {
 }
 
 pub fn run() {
+    // 테스트 빌드는 앱 옆 data 폴더(포터블)에서만 실행: 실제 설정·계정을 절대 읽거나 쓰지 않게
+    if cfg!(feature = "mock") && !config::is_portable() {
+        eprintln!("테스트 빌드는 앱 옆에 usagi.portable이 든 data 폴더가 있어야 실행");
+        return;
+    }
     let dir = config::config_dir();
     let lock = std::fs::create_dir_all(&dir).and_then(|()| {
         std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
@@ -151,14 +156,20 @@ pub fn run() {
     let engine = {
         let latest = latest.clone();
         let proxy = proxy.clone();
-        Engine::start(move |snap| {
+        let on_snapshot = move |snap| {
             if let Ok(mut g) = latest.lock() {
                 *g = Some(snap);
             }
             let _ = proxy.send_event(UserEvent::Snapshot);
-        })
+        };
+        #[cfg(not(feature = "mock"))]
+        let engine = Engine::start(on_snapshot);
+        #[cfg(feature = "mock")]
+        let engine = Engine::mock(on_snapshot);
+        engine
     };
-    let managed_update = crate::updater::installed_by_brew().then_some(crate::updater::BREW_HINT);
+    // 테스트 빌드는 스스로 업데이트하지 않음
+    let managed_update = if cfg!(feature = "mock") { Some("테스트 빌드") } else { crate::updater::installed_by_brew().then_some(crate::updater::BREW_HINT) };
     let mut app = App {
         proxy,
         tray: None,
@@ -191,6 +202,10 @@ pub fn run() {
                 // 파일 정리라 백그라운드: 로그인할 때 실행을 지금 위치로 맞추고, 조금 뒤 지난 업데이트 잔여물(.app.old 등)을 지움
                 let running = crate::updater::running_binary();
                 let _ = std::thread::Builder::new().name("usagi-housekeeping".into()).spawn(move || {
+                    // 테스트 빌드는 로그인할 때 실행 등록을 건드리지 않음
+                    if cfg!(feature = "mock") {
+                        return;
+                    }
                     refresh_autostart();
                     std::thread::sleep(crate::updater::LEFTOVER_DELAY);
                     crate::updater::remove_leftovers(running);
@@ -323,7 +338,9 @@ impl App {
                 Effect::OpenNotifySettings => open("x-apple.systempreferences:com.apple.Notifications-Settings.extension"),
                 Effect::Notify(title, body) => notify(&title, &body),
                 Effect::SetAutostart(on) => {
-                    if let Err(e) = set_autostart(on) {
+                    if cfg!(feature = "mock") {
+                        self.ctl.set_error(usagi_core::tr!("테스트 빌드: 자동 실행 설정 안 함", "Test build: autostart is not changed"));
+                    } else if let Err(e) = set_autostart(on) {
                         self.ctl.set_error(e);
                     }
                 }
@@ -427,7 +444,7 @@ impl App {
                         show: look.show,
                         ink: color(look),
                         label: if long { texts::widget_row_label(v.id, &m.label) } else { crate::title::short_label(&m.label) },
-                        bar: look.bars.then_some(crate::title::Bar { fill, level: texts::level(m.ratio) }),
+                        bar: look.bars.then_some(crate::title::Bar { fill, level: texts::level(m.ratio), len: look.bar_px }),
                         value,
                         second,
                     }
@@ -448,7 +465,7 @@ impl App {
         if let (Target::Bar, Some(pages)) = (target, &pages) {
             parts = vec![parts.swap_remove(pages.current)];
         }
-        crate::title::Content { parts, pages }
+        crate::title::Content { parts, pages, across: target == Target::Screen && usagi_core::screen_widget::across(self.ctl.state()) }
     }
 
     /// 하나씩 볼 때 다음 계정으로. 넘길 계정이 없으면 false
@@ -508,10 +525,10 @@ impl App {
         self.menu_sig = sig;
         let menu = Menu::new();
         let _ = menu.append(&MenuItem::with_id("settings", usagi_core::tr!("설정 열기…", "Open settings…"), true, None));
-        let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id("refresh", usagi_core::tr!("지금 새로고침", "Refresh now"), true, None));
-        let _ = menu.append(&MenuItem::with_id("mode", mode, true, None));
+        let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&CheckMenuItem::with_id("screenWidget", usagi_core::tr!("화면 위젯", "On-screen widget"), true, screen_on, None));
+        let _ = menu.append(&MenuItem::with_id("mode", mode, true, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id("quit", usagi_core::tr!("usAgI 종료", "Quit usAgI"), true, None));
         self.menu = menu;
@@ -634,7 +651,8 @@ impl App {
 
     /// macOS에서 읽는 값: 로그인할 때 실행, 위젯 미리 보기 (위젯 모니터·중요 알림은 없음)
     fn host_info(&self) -> HostInfo {
-        HostInfo { autostart: autostart_enabled(), widget_preview: self.widget_preview(), ..HostInfo::default() }
+        let bar_range = Some(crate::title::bar_range(widget_graphs::lines(self.ctl.state(), Target::Bar)));
+        HostInfo { autostart: autostart_enabled(), widget_preview: self.widget_preview(), bar_range, ..HostInfo::default() }
     }
 
     /// 설정 창에서 보고 있는 메뉴 막대나 화면 위젯의 미리 보기 그림 (바뀌지 않았으면 그대로 두라는 표시만)
@@ -713,7 +731,7 @@ pub fn notify(title: &str, msg: &str) {
     }
 }
 
-/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, fable, lines=<줄 수>, mixed(계정마다 다른 모양), graphs(그래프마다 다른 모양), screen, page=<계정 번호>, named, turn=<전환 0..1, 첫 계정에서 넘어옴>, gear=<톱니바퀴 0..1>, focus=<codex 또는 codex:5h>)
+/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, fable, lines=<줄 수>, bar=<막대 길이>, mixed(계정마다 다른 모양), graphs(그래프마다 다른 모양), screen, across(옆으로), page=<계정 번호>, named, turn=<전환 0..1, 첫 계정에서 넘어옴>, gear=<톱니바퀴 0..1>, focus=<codex 또는 codex:5h>)
 #[cfg(debug_assertions)]
 pub fn write_menubar_preview(args: &[String]) {
     use crate::title::{Bar, Item, Part};
@@ -724,13 +742,14 @@ pub fn write_menubar_preview(args: &[String]) {
     let look = Look {
         show: if has("both") { Show::Both { time_first } } else if time_first { Show::Time } else { Show::Percent },
         bars: !has("nobars"),
+        bar_px: args.iter().find_map(|a| a.strip_prefix("bar=")).and_then(|v| v.parse().ok()),
         lines: args.iter().find_map(|a| a.strip_prefix("lines=")).and_then(|v| v.parse().ok()).unwrap_or(2),
         ..Look::default()
     };
     let (one_line, plain) = if has("mixed") { (Look { show: Show::Both { time_first: true }, lines: 1, ..look }, Look { bars: false, lines: 4, show: Show::Time, ..look }) } else { (look, look) };
     let item = |look: Look, label: &str, ratio: f64, left: f64| {
         let (look, ink) = match label {
-            "5h" if has("graphs") => (look, Some((255, 176, 32))),
+            "5h" if has("graphs") => (Look { bar_px: Some(40.0), ..look }, Some((255, 176, 32))),
             "7d" if has("graphs") => (Look { show: Show::Both { time_first: false }, ..look }, None),
             _ if has("graphs") => (Look { bars: false, show: Show::Time, ..look }, None),
             _ => (look, None),
@@ -739,7 +758,7 @@ pub fn write_menubar_preview(args: &[String]) {
         let key = label.to_string();
         let label = if has("screen") { label.replace("5h", "5시간").replace("7d", "주간") } else { label.to_string() };
         let (value, second) = if look.show.time_first() { (time, percent) } else { (percent, time) };
-        Item { key, show: look.show, ink, label, bar: look.bars.then_some(Bar { fill: ratio, level: texts::level(ratio) }), value, second: matches!(look.show, Show::Both { .. }).then_some(second) }
+        Item { key, show: look.show, ink, label, bar: look.bars.then_some(Bar { fill: ratio, level: texts::level(ratio), len: look.bar_px }), value, second: matches!(look.show, Show::Both { .. }).then_some(second) }
     };
     let first = if has("spent") { 1.0 } else { 0.62 };
     let claude = if has("loggedout") {
@@ -764,7 +783,7 @@ pub fn write_menubar_preview(args: &[String]) {
         }
     }
     // 하나씩 보기: page=<지금 계정 번호>
-    let mut content = crate::title::Content { parts, pages: None };
+    let mut content = crate::title::Content { parts, pages: None, across: has("across") };
     let number = |name: &str| args.iter().find_map(|a| a.strip_prefix(name)).and_then(|v| v.parse::<f32>().ok());
     let mut turned = None;
     if let Some(current) = args.iter().find_map(|a| a.strip_prefix("page=")).and_then(|v| v.parse::<usize>().ok()).filter(|p| *p < content.parts.len()) {
@@ -775,7 +794,7 @@ pub fn write_menubar_preview(args: &[String]) {
                 turned = crate::screen_widget::preview_turn(&content, 0, !has("light"), step, number("gear=").unwrap_or(0.0));
             } else {
                 let pages = |current| content.pages.clone().map(|p| widget_graphs::Pages { current, ..p });
-                let mut one = |at: usize, pages| crate::title::Content { parts: vec![content.parts.remove(at)], pages };
+                let mut one = |at: usize, pages| crate::title::Content { parts: vec![content.parts.remove(at)], pages, across: false };
                 let (old_pages, new_pages) = (pages(0), pages(current));
                 let new = one(current, new_pages);
                 turned = crate::title::preview_turn(&one(0, old_pages), &new, !has("light"), step);

@@ -37,7 +37,9 @@ pub struct Keys {
     pub accounts: &'static str,
     /// 막대를 그릴지
     pub bars: &'static str,
-    /// 계정 보기: "all" 모두 | "one" 하나씩
+    /// 그래프를 위아래로 쌓는 줄 수
+    pub rows: &'static str,
+    /// 계정 보기: "all" 모두(화면 위젯은 위아래로) | "across" 모두 옆으로 (화면 위젯만) | "one" 하나씩
     pub view: &'static str,
     /// 하나씩 볼 때의 지금 계정
     account: &'static str,
@@ -45,8 +47,8 @@ pub struct Keys {
     graphs: &'static str,
 }
 
-const BAR: Keys = Keys { name: "bar", mode: "mode", order: "valueOrder", ink: "menubarInk", accounts: "widget_accounts", bars: "bars", view: "widgetView", account: "widgetAccount", graphs: "widget_meters" };
-const SCREEN: Keys = Keys { name: "screen", mode: "screenWidgetMode", order: "screenWidgetOrder", ink: "screenWidgetInk", accounts: "screen_accounts", bars: "screenWidgetBars", view: "screenWidgetView", account: "screenWidgetAccount", graphs: "screen_meters" };
+const BAR: Keys = Keys { name: "bar", mode: "mode", order: "valueOrder", ink: "menubarInk", accounts: "widget_accounts", bars: "bars", rows: "menubarRows", view: "widgetView", account: "widgetAccount", graphs: "widget_meters" };
+const SCREEN: Keys = Keys { name: "screen", mode: "screenWidgetMode", order: "screenWidgetOrder", ink: "screenWidgetInk", accounts: "screen_accounts", bars: "screenWidgetBars", rows: "screenWidgetRows", view: "screenWidgetView", account: "screenWidgetAccount", graphs: "screen_meters" };
 
 impl Target {
     pub const BOTH: [Target; 2] = [Target::Bar, Target::Screen];
@@ -152,11 +154,13 @@ pub(crate) fn turn(state: &mut State, target: Target, ids: &[String]) -> bool {
 /// 고를 수 있는 가장 많은 줄 수
 pub const MAX_LINES: usize = 6;
 
-/// 작업 표시줄 위젯·메뉴 막대에서 그래프를 위아래로 쌓는 줄 수 ("menubarRows": 1~6, 기본 2줄). 0.7.0까지는 "one" | "two"로 저장
-pub fn lines(state: &State) -> usize {
-    match state.pref_f64("menubarRows") {
+/// 그래프를 위아래로 쌓는 줄 수 (1~6). 기본은 작업 표시줄 위젯·메뉴 막대 2줄, 화면 위젯 6줄. 0.7.0까지는 "one" | "two"로 저장
+pub fn lines(state: &State, target: Target) -> usize {
+    let key = target.keys().rows;
+    match state.pref_f64(key) {
         Some(n) => (n as usize).clamp(1, MAX_LINES),
-        None if state.pref_str("menubarRows", "two") == "one" => 1,
+        None if target == Target::Screen => MAX_LINES,
+        None if state.pref_str(key, "two") == "one" => 1,
         None => 2,
     }
 }
@@ -269,7 +273,7 @@ pub(crate) fn reset(state: &mut State, target: Target) {
     let keys = target.keys();
     state.set_pref(keys.graphs, json!({}));
     if let Some(prefs) = state.0.get_mut("prefs").and_then(Value::as_object_mut) {
-        for key in [keys.mode, keys.order, keys.ink, keys.accounts, keys.bars, keys.view, keys.account] {
+        for key in [keys.mode, keys.order, keys.ink, keys.accounts, keys.bars, keys.rows, keys.view, keys.account] {
             prefs.remove(key);
         }
     }

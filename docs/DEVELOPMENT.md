@@ -138,6 +138,7 @@ Windows 배포용 `dist/release/usagi.exe`는 포터블 패키지 스크립트�
 테스트 빌드
 - 포터블 사본(exe 옆 `data\usagi.portable`)은 데이터 폴더마다 따로 실행되므로, 설치형을 그대로 둔 채 옆에서 띄워 확인 가능. data 폴더는 이 사용자만 쓸 수 있는 NTFS 폴더여야 함 (보안 참고)
 - `cargo build --release -p usagi-win --features mock`: 가짜 사용량만 보내는 화면 확인용 빌드 (CLI·네트워크·로그 읽기 없음, 자동 실행·알림 등록·업데이트·설치 위치로 옮기기는 건드리지 않음, 포터블 data 폴더가 있어야 실행. 옆의 `usagi-settings.exe` 사용)
+- `cargo build --release -p usagi-mac -p usagi-settings --features usagi-mac/mock`: 같은 화면 확인용 macOS 빌드. `<이름>.app` 옆 `<이름>.data` 폴더에 `usagi.portable`이 있어야 실행
 
 `USAGI_UPDATE_REPO=owner/name`을 지정하고 빌드하면 그 저장소에서 업데이트 수신 (릴리스 빌드는 자동 지정).
 

@@ -8,8 +8,8 @@ export struct Preferences {
     // 다른 창 위에 떠 있는 화면 위젯
     screen-widget: bool, screen-size: int, screen-opacity: int,
     // 작업 표시줄 위젯·메뉴 막대와 화면 위젯의 모양, 계정을 하나씩 보는지
-    bar-look: Look, screen-look: Look, bar-one: bool, screen-one: bool,
-    widget: bool, side: string, theme: string, locale: string, logo: string, most-graphs: int, basis: string, refresh: int,
+    bar-look: Look, screen-look: Look, bar-one: bool, screen-one: bool, screen-across: bool,
+    widget: bool, side: string, theme: string, locale: string, logo: string, most-graphs: int, most-screen-graphs: int, basis: string, refresh: int,
     // 사용량 알림: 그래프별 알림 전체 켜기·끄기 / 만료 알림: 로그인·리필권·쿠폰·구독 기간 전체 켜기·끄기 (종류·시점은 계정별)
     notify: bool, usage: bool, expiry: bool,
     urgent: bool, urgent-supported: bool, urgent-status: string,
@@ -91,6 +91,9 @@ export component SettingsView inherits Window {
         }
     }
     Timer { interval: 100ms; running: Reorder.placed; triggered => { Reorder.placed = false; } }
+    // 긴 내용이 짧아지면 (탭 전환, 접기, 창 키우기) 아래에 빈자리가 남지 않게 끝까지만 내린 상태로
+    private property <length> scroll-end: min(0px, scroll.visible-height - scroll.content-height);
+    changed scroll-end => { if scroll.content-y < root.scroll-end { scroll.content-y = root.scroll-end; } }
     // 끌면서 위아래 끝에 가까이 가면 스크롤 (끝에 가까울수록 빠르게)
     private property <length> scroll-top: scroll.absolute-position.y;
     private property <length> drag-edge: Reorder.id == "" || Reorder.dropping ? 0px
@@ -98,7 +101,7 @@ export component SettingsView inherits Window {
         : Reorder.pointer > root.scroll-top + scroll.visible-height - 56px ? root.scroll-top + scroll.visible-height - 56px - Reorder.pointer : 0px;
     Timer {
         interval: 16ms; running: root.drag-edge != 0px;
-        triggered => { scroll.content-y = clamp(scroll.content-y + clamp(root.drag-edge / 4, -14px, 14px), min(0px, scroll.visible-height - scroll.content-height), 0px); }
+        triggered => { scroll.content-y = clamp(scroll.content-y + clamp(root.drag-edge / 4, -14px, 14px), root.scroll-end, 0px); }
     }
     // 개발용 화면 캡처: 내용을 이만큼 내린 상태로
     in-out property <length> debug-scroll;
@@ -226,7 +229,7 @@ export component SettingsView inherits Window {
                             WidgetTab { title: @tr("화면 위젯"); key: "screenWidget"; checked: root.prefs.screen-widget; selected: root.card; picked => { root.card = true; } }
                         }
                         if !root.card: WidgetPreview { shot: Widgets.bar-shot; windows: root.windows; dim: !Widgets.live; opacity: self.dim ? 0.5 : 1; }
-                        if root.card: CardPreview { shot: Widgets.card-shot; solid: root.solid; dim: !Widgets.live; height: clamp(root.window-height * 19%, 100px, 180px); }
+                        if root.card: CardPreview { shot: Widgets.card-shot; windows: root.windows; solid: root.solid; dim: !Widgets.live; height: clamp(root.window-height * 19%, 100px, 180px); }
                     }
                     if root.error != "": Banner { text: root.error; }
                     if root.install-help != "": HorizontalLayout {
@@ -366,8 +369,8 @@ export component SettingsView inherits Window {
                             cells: 4;
                             note: root.prefs.screen-one ? @tr("클릭하면 다음 계정, 아래 아이콘을 누르면 그 계정. 끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시")
                                 : @tr("끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시");
-                            titles: [@tr("크기"), @tr("불투명도"), @tr("계정 보기"), @tr("위치")];
-                            icons: [@image-url("icons/resize.svg"), @image-url("icons/opacity.svg"), @image-url("icons/people.svg"), @image-url("icons/move.svg")];
+                            titles: [@tr("크기"), @tr("불투명도"), @tr("위치"), @tr("계정 보기")];
+                            icons: [@image-url("icons/resize.svg"), @image-url("icons/opacity.svg"), @image-url("icons/move.svg"), @image-url("icons/people.svg")];
                             SliderInput { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; height: 36px; track: parent.at[0].w - 144px;
                                 label: @tr("크기"); unit: "%"; value: root.prefs.screen-size; minimum: 50; maximum: 200; enabled: Widgets.live;
                                 preview(v, active) => { Actions.draft(active ? "screenWidgetSize" : "", v); }
@@ -376,14 +379,14 @@ export component SettingsView inherits Window {
                                 label: @tr("불투명도"); unit: "%"; value: root.prefs.screen-opacity; minimum: 10; maximum: 100; enabled: Widgets.live;
                                 preview(v, active) => { root.solid = active ? v : root.prefs.screen-opacity; Actions.draft(active ? "screenWidgetOpacity" : "", v); }
                                 commit(v) => { root.solid = v; Actions.pref("screenWidgetOpacity", "" + v); } }
-                            Segments { x: parent.at[2].x; y: parent.at[2].y; width: parent.at[2].w; enabled: Widgets.live; options: [@tr("모두"), @tr("하나씩")]; index: root.prefs.screen-one ? 1 : 0;
-                                selected(i) => { Actions.pref("screenWidgetView", i == 1 ? "one" : "all"); } }
-                            UiButton { x: parent.at[3].x; y: parent.at[3].y; width: parent.at[3].w; height: 36px; text: @tr("처음 위치로"); enabled: Widgets.live;
+                            UiButton { x: parent.at[2].x; y: parent.at[2].y; width: parent.at[2].w; height: 36px; text: @tr("처음 위치로"); enabled: Widgets.live;
                                 clicked => { Actions.pref("screenWidgetAt", ""); } }
+                            Segments { x: parent.at[3].x; y: parent.at[3].y; width: parent.at[3].w; enabled: Widgets.live; options: [@tr("세로"), @tr("가로"), @tr("card" => "하나씩")]; index: root.prefs.screen-one ? 2 : root.prefs.screen-across ? 1 : 0;
+                                selected(i) => { Actions.pref("screenWidgetView", i == 2 ? "one" : i == 1 ? "across" : "all"); } }
                         }
                         // 전체 → 계정 → 그래프. 따로 설정을 켠 것만 다르게 표시
                         if root.page == 1: LookTabs { accounts: root.accounts; small: root.small; room: root.pane-width - 2 * root.gutter;
-                            look: root.card ? root.prefs.screen-look : root.prefs.bar-look; one: root.card ? root.prefs.screen-one : root.prefs.bar-one; most-graphs: root.prefs.most-graphs; }
+                            look: root.card ? root.prefs.screen-look : root.prefs.bar-look; one: root.card ? root.prefs.screen-one : root.prefs.bar-one; most-graphs: root.card ? root.prefs.most-screen-graphs : root.prefs.most-graphs; }
                         if root.page == 3: Group {
                             title: @tr("화면");
                             SettingRow { icon: @image-url("icons/theme.svg"); title: @tr("화면 테마"); subtitle: @tr("시스템을 선택하면 OS의 라이트·다크 설정을 따름");
