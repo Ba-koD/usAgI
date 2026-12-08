@@ -186,8 +186,8 @@ export component SettingsView inherits Window {
                     HorizontalLayout { spacing: Theme.gap-m; height: 40px;
                         Heading { text: root.pages[root.page]; horizontal-stretch: 0; }
                         if root.page == 0: CenterItem { AddAccount { enabled: root.login.id == "" || root.login.done; } }
-                        // 설명은 제목 옆 같은 줄에 (머리줄 높이가 모든 페이지에서 같고 단추 위치도 같음). 좁으면 말줄임
-                        if root.description != "": VerticalLayout { horizontal-stretch: 1; min-width: 0px; padding-top: 4px;
+                        // 설명은 제목 옆 같은 줄에 글자 바닥선을 맞춤 (머리줄 높이가 모든 페이지에서 같고 단추 위치도 같음). 좁으면 말줄임
+                        if root.description != "": VerticalLayout { horizontal-stretch: 1; min-width: 0px; padding-top: 8px;
                             Hint { text: root.description; wrap: no-wrap; overflow: elide; }
                         }
                         if root.description == "": Rectangle { horizontal-stretch: 1; }
@@ -294,8 +294,10 @@ export component SettingsView inherits Window {
                             // 제목 오른쪽에 설명 (페이지 머리줄과 같은 모양)
                             if root.page == 2 && root.accounts.length > 0: HorizontalLayout { spacing: 10px;
                                 Section { text: @tr("계정별 알림"); vertical-alignment: center; wrap: no-wrap; }
-                                Hint { text: @tr("그래프별 사용량·한도 도달(100%)·리셋 전 알림과 계정별 만료 알림"); vertical-alignment: center;
-                                    horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
+                                VerticalLayout { horizontal-stretch: 1; min-width: 0px; padding-top: 2px;
+                                    Hint { text: @tr("그래프별 사용량·한도 도달(100%)·리셋 전 알림과 계정별 만료 알림"); vertical-alignment: center;
+                                        wrap: no-wrap; overflow: elide; }
+                                }
                             }
                             list := VerticalLayout {
                                 spacing: Theme.gap-l;
@@ -513,7 +515,7 @@ export component SettingsView inherits Window {
                 Rectangle {
                     height: 40px;
                     Image {
-                        x: 8px; y: (parent.height - self.height) / 2; width: 28px; height: 28px;
+                        x: 8px; y: (parent.height - self.height) / 2 - 0.5px; width: 28px; height: 28px;
                         opacity: root.sidebar-label-opacity;
                         source: @image-url("icons/rabbit.svg"); colorize: Theme.ink;
                     }
