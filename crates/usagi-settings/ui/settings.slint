@@ -7,6 +7,8 @@ export { Account, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, Rule
 export struct Preferences {
     // 다른 창 위에 떠 있는 화면 위젯
     screen-widget: bool, screen-size: string, screen-opacity: int,
+    // 계정 보기 (작업 표시줄·메뉴 막대, 화면 위젯): "all" 모두 | "one" 하나씩
+    bar-view: string, screen-view: string,
     widget: bool, side: string, monitor-index: int, mode: string, value-order: string, theme: string, locale: string, logo: string, bar-px: int, bar-min: int, bar-max: int, bar-default: int, bars: bool, menubar-rows: string, menubar-ink: string, ink-color: color, basis: string, refresh: int,
     // 사용량 알림: 그래프별 알림 전체 켜기·끄기 / 만료 알림: 로그인·리필권·쿠폰·구독 기간 전체 켜기·끄기 (종류·시점은 계정별)
     notify: bool, usage: bool, expiry: bool,
@@ -148,6 +150,8 @@ export component SettingsView inherits Window {
     // 작업 표시줄 위젯을 끄면 딸린 설정 비활성화 (메뉴 막대는 끄는 설정이 없음). 모양은 화면 위젯도 같이 씀
     private property <bool> widget-live: !root.windows || root.prefs.widget;
     private property <bool> look-live: root.widget-live || root.prefs.screen-widget;
+    // 우클릭으로 표시 값 전환 (macOS 메뉴 막대는 하나씩 볼 때 우클릭이 다음 계정)
+    private property <bool> right-click-mode: root.windows || root.prefs.bar-view != "one";
     // 작업 표시줄 자리가 모자라 실제 위젯이 미리 보기보다 줄어든 상태
     private property <bool> squeezed: root.windows && root.widget-live && root.has-preview && root.widget-squeeze > 0;
     private property <float> notify-k: root.prefs.notify ? 1 : 0;
@@ -368,11 +372,11 @@ export component SettingsView inherits Window {
                             title: @tr("공통 모양"); dim: !root.look-live;
                             // 둘 다 볼 때만 순서를 고름 (앞의 값이 크고 진함)
                             VerticalLayout {
-                                SettingRow { title: @tr("표시 값"); subtitle: root.prefs.mode == "both" ? @tr("퍼센트와 시간을 나란히 표시") : root.windows ? @tr("작업 표시줄 위젯을 우클릭해도 전환 가능") : @tr("메뉴 막대 항목을 우클릭해도 전환 가능");
+                                SettingRow { title: @tr("표시 값"); subtitle: root.prefs.mode == "both" ? @tr("퍼센트와 시간을 나란히 표시") : !root.right-click-mode ? @tr("메뉴에서도 전환 가능") : root.windows ? @tr("작업 표시줄 위젯을 우클릭해도 전환 가능") : @tr("메뉴 막대 항목을 우클릭해도 전환 가능");
                                     Segments { enabled: root.look-live; options: [@tr("퍼센트"), @tr("남은 시간"), @tr("둘 다")]; index: root.prefs.mode == "both" ? 2 : root.prefs.mode == "time" ? 1 : 0;
                                         selected(i) => { Actions.pref("mode", i == 0 ? "percent" : i == 1 ? "time" : "both"); } } }
                                 Fold { k: root.both-k; gap: 8px;
-                                    SubRow { title: @tr("순서"); subtitle: @tr("앞의 값을 크게 표시. 우클릭해도 전환 가능");
+                                    SubRow { title: @tr("순서"); subtitle: root.right-click-mode ? @tr("앞의 값을 크게 표시. 우클릭해도 전환 가능") : @tr("앞의 값을 크게 표시. 메뉴에서도 전환 가능");
                                         Segments { enabled: root.look-live; options: [@tr("퍼센트 먼저"), @tr("시간 먼저")]; index: root.prefs.value-order == "time" ? 1 : 0;
                                             selected(i) => { Actions.pref("valueOrder", i == 0 ? "percent" : "time"); } } }
                                 }
@@ -395,6 +399,10 @@ export component SettingsView inherits Window {
                         }
                         if root.page == 1 && root.windows: Group {
                             title: @tr("작업 표시줄 위젯"); dim: !root.widget-live;
+                            SettingRow { title: @tr("계정 보기"); subtitle: root.prefs.bar-view == "one" ? @tr("클릭하면 다음 계정. 점은 계정별 사용량 색") : @tr("모든 계정을 함께 표시");
+                                Segments { enabled: root.widget-live; options: [@tr("모두"), @tr("하나씩")]; index: root.prefs.bar-view == "one" ? 1 : 0;
+                                    selected(i) => { Actions.pref("widgetView", i == 1 ? "one" : "all"); } } }
+                            Rule {}
                             SettingRow { title: @tr("모니터"); subtitle: @tr("선택한 모니터가 없으면 주 모니터에 표시");
                                 Dropdown {
                                     width: root.small ? 170px : 220px; label: @tr("위젯을 표시할 모니터"); enabled: root.widget-live;
@@ -426,12 +434,20 @@ export component SettingsView inherits Window {
                         }
                         if root.page == 1 && !root.windows: Group {
                             title: @tr("메뉴 막대");
+                            SettingRow { title: @tr("계정 보기"); subtitle: root.prefs.bar-view == "one" ? @tr("우클릭하면 다음 계정. 점은 계정별 사용량 색") : @tr("모든 계정을 함께 표시");
+                                Segments { options: [@tr("모두"), @tr("하나씩")]; index: root.prefs.bar-view == "one" ? 1 : 0;
+                                    selected(i) => { Actions.pref("widgetView", i == 1 ? "one" : "all"); } } }
+                            Rule {}
                             SettingRow { title: @tr("줄 수"); subtitle: @tr("2줄은 그래프를 두 개씩 위아래로 쌓아 폭을 줄임");
                                 Segments { options: [@tr("1줄"), @tr("2줄")]; index: root.prefs.menubar-rows == "one" ? 0 : 1;
                                     selected(i) => { Actions.pref("menubarRows", i == 0 ? "one" : "two"); } } }
                         }
                         if root.page == 1: Group {
                             title: @tr("화면 위젯"); dim: !root.prefs.screen-widget;
+                            SettingRow { title: @tr("계정 보기"); subtitle: root.prefs.screen-view == "one" ? @tr("클릭하면 다음 계정. 점은 계정별 사용량 색") : @tr("모든 계정을 함께 표시");
+                                Segments { enabled: root.prefs.screen-widget; options: [@tr("모두"), @tr("하나씩")]; index: root.prefs.screen-view == "one" ? 1 : 0;
+                                    selected(i) => { Actions.pref("screenWidgetView", i == 1 ? "one" : "all"); } } }
+                            Rule {}
                             SettingRow { title: @tr("크기");
                                 Segments { enabled: root.prefs.screen-widget; options: [@tr("작게"), @tr("보통"), @tr("크게")]; index: root.prefs.screen-size == "small" ? 0 : root.prefs.screen-size == "large" ? 2 : 1;
                                     selected(i) => { Actions.pref("screenWidgetSize", i == 0 ? "small" : i == 2 ? "large" : "medium"); } } }
@@ -444,7 +460,7 @@ export component SettingsView inherits Window {
                                 }
                             }
                             Rule {}
-                            SettingRow { title: @tr("위치"); subtitle: @tr("끌어서 이동. 더블클릭하면 설정, 우클릭하면 메뉴");
+                            SettingRow { title: @tr("위치"); subtitle: root.prefs.screen-view == "one" ? @tr("끌어서 이동. 우클릭하면 메뉴") : @tr("끌어서 이동. 더블클릭하면 설정, 우클릭하면 메뉴");
                                 UiButton { text: @tr("처음 위치로"); enabled: root.prefs.screen-widget; clicked => { Actions.pref("screenWidgetAt", ""); } }
                             }
                         }

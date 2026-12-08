@@ -2,9 +2,10 @@
 //!
 //! - 내용은 메뉴 막대와 같은 계정·그래프. 자리가 넉넉해서 라벨과 시간은 전체 이름으로
 //! - 끌어서 이동, 더블클릭: 설정 창, 우클릭: 메뉴. 포커스는 가져가지 않음
+//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정. 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
 //! - 모든 데스크탑과 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위)
 
-use crate::title::{bar, logo, measured, put, text_colors, Ink, Layout, Mark, Part, Size};
+use crate::title::{bar, dot_color, logo, measured, put, text_colors, Content, Ink, Layout, Mark, Size};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
@@ -32,12 +33,15 @@ const SECOND_GAP: f64 = 7.0;
 /// 계정 사이 (가운데에 구분선)
 const SECTION_GAP: f64 = 13.0;
 const RADIUS: f64 = 10.0;
+/// 하나씩 볼 때 아래쪽 계정 점 줄
+const DOTS_H: f64 = 9.0;
 /// 메뉴 막대(24)와 Dock(20)보다 위, 메뉴(101)보다 아래 (NSStatusWindowLevel)
 const LEVEL: isize = 25;
 
 /// 카드에서 한 일
 pub enum Action {
     Moved,
+    Click,
     Menu,
     OpenSettings,
 }
@@ -47,6 +51,8 @@ type Drag = (CGPoint, CGPoint, bool);
 
 struct Ivars {
     drag: Cell<Option<Drag>>,
+    /// 하나씩 보는 중 (더블클릭도 넘기기)
+    paged: Cell<bool>,
     act: Box<dyn Fn(Action)>,
 }
 
@@ -66,7 +72,7 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            if event.clickCount() == 2 {
+            if event.clickCount() == 2 && !self.ivars().paged.get() {
                 self.ivars().drag.set(None);
                 (self.ivars().act)(Action::OpenSettings);
             } else if let Some(window) = self.window() {
@@ -88,8 +94,8 @@ define_class!(
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _event: &NSEvent) {
-            if let Some((_, _, true)) = self.ivars().drag.take() {
-                (self.ivars().act)(Action::Moved);
+            if let Some((_, _, moved)) = self.ivars().drag.take() {
+                (self.ivars().act)(if moved { Action::Moved } else { Action::Click });
             }
         }
 
@@ -127,26 +133,27 @@ impl ScreenWidget {
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(true);
-        let view = CardView::alloc(mtm).set_ivars(Ivars { drag: Cell::new(None), act: Box::new(act) });
+        let view = CardView::alloc(mtm).set_ivars(Ivars { drag: Cell::new(None), paged: Cell::new(false), act: Box::new(act) });
         let view: Retained<CardView> = unsafe { msg_send![super(view), initWithFrame: frame] };
         panel.setContentView(Some(&view));
         Some(Self { panel, view, drawn: String::new() })
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 끄는 동안에는 건드리지 않음 (놓을 때 다시 불림)
-    pub fn update(&mut self, parts: &[Part], state: &State, opacity: f64, dark: bool) {
+    pub fn update(&mut self, content: &Content, state: &State, opacity: f64, dark: bool) {
         if self.view.ivars().drag.get().is_some() {
             return;
         }
-        if parts.is_empty() {
+        self.view.ivars().paged.set(content.pages.is_some());
+        if content.parts.is_empty() {
             self.panel.orderOut(None);
             self.drawn.clear();
             return;
         }
         let zoom = screen_widget::zoom(state);
-        let drawn = format!("{:?}{zoom}{dark}{}", parts.iter().map(Part::sig).collect::<Vec<_>>(), usagi_core::i18n::lang().code());
+        let drawn = format!("{}{zoom}{dark}{}", content.sig(), usagi_core::i18n::lang().code());
         if drawn != self.drawn {
-            let (layout, size) = layout(parts, zoom, dark);
+            let (layout, size) = layout(content, zoom, dark);
             let draw = RcBlock::new(move |_: CGRect| {
                 draw(&layout, size, zoom, dark);
                 Bool::YES
@@ -209,7 +216,7 @@ fn screens(mtm: MainThreadMarker) -> (Vec<Screen>, f64) {
 }
 
 /// 계정마다 로고와 그래프 한 줄씩. 값 칸은 가장 긴 글자 기준이라 값이 바뀌어도 카드 너비가 그대로
-fn layout(parts: &[Part], zoom: f64, dark: bool) -> (Layout, CGSize) {
+fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout, CGSize) {
     let z = |v: f64| v * zoom;
     let size = Size { label: z(12.0), value: z(13.0), second: z(11.0), note: z(12.0), bar_w: z(84.0).round(), bar_h: z(5.0).round() };
     let ink = Ink::fixed(dark);
@@ -234,13 +241,29 @@ fn layout(parts: &[Part], zoom: f64, dark: bool) -> (Layout, CGSize) {
     let graphs = if label_w > 0.0 { label_w + z(LABEL_GAP) + bar_span + first_w + second_span } else { 0.0 };
 
     let left = z(PAD_X + LOGO + LOGO_GAP);
-    let rows: usize = parts.iter().map(|p| p.items.len().max(1)).sum();
-    let card = CGSize::new((left + graphs.max(note_w) + z(PAD_X)).ceil(), (z(2.0 * PAD_Y + rows as f64 * ROW_H + (parts.len() - 1) as f64 * SECTION_GAP)).ceil());
+    let lines = parts.iter().map(|p| p.items.len().max(1));
+    // 하나씩 볼 때는 가장 긴 계정에 맞춘 높이
+    let (rows, rest) = match pages {
+        Some(_) => (lines.max().unwrap_or(1), DOTS_H),
+        None => (lines.sum(), (parts.len() - 1) as f64 * SECTION_GAP),
+    };
+    let card = CGSize::new((left + graphs.max(note_w) + z(PAD_X)).ceil(), z(2.0 * PAD_Y + rows as f64 * ROW_H + rest).ceil());
     let right = card.width - z(PAD_X);
     let mut marks = Vec::new();
     // 위에서 아래로 (좌표는 왼쪽 아래가 원점)
     let mut y = card.height - z(PAD_Y);
-    for (i, part) in parts.iter().enumerate() {
+    let mut shown = &parts[..];
+    if let Some(pages) = pages {
+        shown = &shown[pages.current..=pages.current];
+        // 짧은 계정은 가운데에
+        y -= z((rows - shown[0].items.len().max(1)) as f64 * ROW_H / 2.0).round();
+        let dots = pages.dots(z(5.0), z(14.0), z(5.0), right - z(PAD_X));
+        let start = (card.width - dots.last().map_or(0.0, |d| d.0 + d.1)) / 2.0;
+        for (i, (at, len)) in dots.into_iter().enumerate() {
+            marks.push(Mark::Dot(dot_color(pages, i, &ink), CGRect::new(CGPoint::new(start + at, z(PAD_Y)), CGSize::new(len, z(5.0)))));
+        }
+    }
+    for (i, part) in shown.iter().enumerate() {
         if i > 0 {
             let line = CGPoint::new(z(PAD_X), (y - z(SECTION_GAP) / 2.0).round());
             marks.push(Mark::Rule(NSColor::colorWithWhite_alpha(if dark { 1.0 } else { 0.0 }, 0.14), CGRect::new(line, CGSize::new(right - z(PAD_X), 1.0))));
@@ -289,7 +312,7 @@ fn draw(layout: &Layout, size: CGSize, zoom: f64, dark: bool) {
 
 /// 디자인 확인용: 창 없이 카드 그림
 #[cfg(debug_assertions)]
-pub fn preview(parts: &[Part], zoom: f64, dark: bool) -> Option<crate::title::Preview> {
-    let (layout, size) = layout(parts, zoom, dark);
+pub fn preview(content: &Content, zoom: f64, dark: bool) -> Option<crate::title::Preview> {
+    let (layout, size) = layout(content, zoom, dark);
     crate::title::rasterize(size, [90, 120, 160], || draw(&layout, size, zoom, dark))
 }

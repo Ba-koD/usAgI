@@ -21,7 +21,7 @@ use usagi_core::config;
 use usagi_core::controller::{Controller, Effect, HostInfo, Platform};
 use usagi_core::engine::{alert_key, Engine, Meter, ProviderView, Snapshot};
 use usagi_core::update::Release;
-use usagi_core::widget_graphs::{account_shown, graph_shown, Shown, Target};
+use usagi_core::widget_graphs::{self, account_shown, graph_shown, Shown, Target};
 use usagi_core::{b64, texts, time, ui};
 
 pub enum UserEvent {
@@ -210,6 +210,9 @@ pub fn run() {
                     }
                     app.refresh_screen_widget();
                 }
+                Action::Click => {
+                    app.next_account(Target::Screen);
+                }
                 Action::Menu => crate::popup::show_at_mouse(&app.menu),
                 Action::OpenSettings => app.open_settings(),
             },
@@ -375,18 +378,17 @@ impl App {
             };
             // 로그아웃: 예전 값 대신 "로그인 필요"
             if snap.logged_out(&acc.id) {
-                parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(texts::login_needed().into()), ink });
+                parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(texts::login_needed().into()), ink, id: acc.id.clone(), level: Some(2) });
                 continue;
             }
             // 마지막 확인 실패: 예전 값 대신 "연결 오류" 등
             if let Some(trouble) = v.trouble {
-                parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(trouble.text().into()), ink });
+                parts.push(crate::title::Part { provider: v.id, items: Vec::new(), note: Some(trouble.text().into()), ink, id: acc.id.clone(), level: Some(2) });
                 continue;
             }
-            let items: Vec<crate::title::Item> = v
-                .meters
-                .iter()
-                .filter(|m| graph_shown(state, target, &alert_key(&acc.id, &m.label)))
+            let graphs = || v.meters.iter().filter(|m| graph_shown(state, target, &alert_key(&acc.id, &m.label)));
+            let level = graphs().filter(|m| m.exact).map(|m| texts::level(m.ratio)).max();
+            let items: Vec<crate::title::Item> = graphs()
                 .map(|m| {
                     let left = ui::meter_left(state, &alert_key(&acc.id, &m.label));
                     // 남은 양 기준이면 줄어드는 막대 (색은 사용량 기준 그대로, Windows 위젯과 같음)
@@ -402,10 +404,30 @@ impl App {
                 })
                 .collect();
             if !items.is_empty() {
-                parts.push(crate::title::Part { provider: v.id, items, note: None, ink });
+                parts.push(crate::title::Part { provider: v.id, items, note: None, ink, id: acc.id.clone(), level });
             }
         }
         parts
+    }
+
+    /// 메뉴 막대나 화면 위젯에 보일 내용 (하나씩 볼 때의 지금 계정과 계정 점 포함)
+    fn content(&self, target: Target) -> crate::title::Content {
+        let mut parts = self.title_parts(target, time::now());
+        let accounts: Vec<_> = parts.iter().map(|p| (p.id.as_str(), p.level)).collect();
+        let pages = widget_graphs::pages(self.ctl.state(), target, &accounts);
+        if let (Target::Bar, Some(pages)) = (target, &pages) {
+            parts = vec![parts.swap_remove(pages.current)];
+        }
+        crate::title::Content { parts, pages }
+    }
+
+    /// 하나씩 볼 때 다음 계정으로. 넘길 계정이 없으면 false
+    fn next_account(&mut self, target: Target) -> bool {
+        let ids: Vec<String> = self.title_parts(target, time::now()).into_iter().map(|p| p.id).collect();
+        let fx = self.ctl.next_account(target, &ids);
+        let turned = !fx.is_empty();
+        self.run(fx);
+        turned
     }
 
     fn refresh_ui(&mut self) {
@@ -413,18 +435,19 @@ impl App {
             return;
         }
         self.refresh_screen_widget();
-        let parts = self.title_parts(Target::Bar, time::now());
+        let content = self.content(Target::Bar);
         let rows = self.rows();
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
-        let sig = parts.iter().map(crate::title::Part::sig).collect::<Vec<_>>().join("|")
+        let sig = content.sig()
             + &format!("{rows:?}")
             + if dark { "D" } else { "L" };
         if sig != self.title_sig {
             if let Some(t) = &self.tray {
-                crate::title::apply(t, &parts, rows, dark);
+                crate::title::apply(t, &content, rows, dark);
             }
             // 진단: 메뉴 막대에 보인 글자 (바뀔 때만)
-            let text = parts
+            let text = content
+                .parts
                 .iter()
                 .map(|p| {
                     let items = p.items.iter().map(|i| format!("{}{} {}{}", i.label, if i.bar.is_some() { " ▬" } else { "" }, i.value, i.second.as_ref().map(|s| format!(" {s}")).unwrap_or_default()));
@@ -468,10 +491,10 @@ impl App {
                 let _ = proxy.send_event(UserEvent::ScreenWidget(action));
             });
         }
-        let parts = self.title_parts(Target::Screen, time::now());
+        let content = self.content(Target::Screen);
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         if let Some(w) = &mut self.screen {
-            w.update(&parts, self.ctl.state(), self.ctl.screen_widget_opacity(), dark);
+            w.update(&content, self.ctl.state(), self.ctl.screen_widget_opacity(), dark);
         }
     }
 
@@ -494,10 +517,13 @@ impl App {
         }
     }
 
-    /// 우클릭: 퍼센트 ↔ 남은 시간, 둘 다 보는 중이면 순서 바꾸기 (메뉴의 "보기 바꾸기"와 같음)
+    /// 우클릭: 퍼센트 ↔ 남은 시간, 둘 다 보는 중이면 순서 바꾸기 (메뉴의 "보기 바꾸기"와 같음). 하나씩 볼 때는 다음 계정
     fn on_right_click(&mut self) {
         if let Some(t) = &self.tray {
             crate::title::unhighlight(t);
+        }
+        if self.next_account(Target::Bar) {
+            return;
         }
         let fx = self.ctl.toggle_mode();
         self.run(fx);
@@ -538,16 +564,16 @@ impl App {
             self.preview_sent.set(0);
             return None;
         }
-        let parts = self.title_parts(Target::Bar, time::now());
+        let content = self.content(Target::Bar);
         let rows = self.rows();
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         let mut h = DefaultHasher::new();
-        (parts.iter().map(crate::title::Part::sig).collect::<Vec<_>>(), rows, dark, usagi_core::i18n::lang().code()).hash(&mut h);
+        (content.sig(), rows, dark, usagi_core::i18n::lang().code()).hash(&mut h);
         let key = h.finish() | 1;
         if self.preview_sent.get() == key {
             return Some(serde_json::json!({ "keep": true }));
         }
-        let p = crate::title::preview(&parts, rows, dark)?;
+        let p = crate::title::preview(&content, rows, dark)?;
         self.preview_sent.set(key);
         Some(serde_json::json!({ "w": p.w, "h": p.h, "scale": p.scale, "light": !dark, "rgba": b64::encode(&p.rgba) }))
     }
@@ -599,7 +625,7 @@ pub fn notify(title: &str, msg: &str) {
     }
 }
 
-/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, one, screen)
+/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, one, screen, page=<계정 번호>)
 #[cfg(debug_assertions)]
 pub fn write_menubar_preview(args: &[String]) {
     use crate::title::{Bar, Item, Part};
@@ -616,15 +642,15 @@ pub fn write_menubar_preview(args: &[String]) {
     };
     let first = if has("spent") { 1.0 } else { 0.62 };
     let claude = if has("loggedout") {
-        Part { provider: ProviderId::Claude, items: vec![], note: Some(texts::login_needed().into()), ink: None }
+        Part { provider: ProviderId::Claude, items: vec![], note: Some(texts::login_needed().into()), ink: None, id: String::new(), level: Some(2) }
     } else {
-        Part { provider: ProviderId::Claude, items: vec![item("5h", first, 2.0 * 3600.0 + 14.0 * 60.0), item("7d", 0.38, 4.0 * 86400.0 + 17.0 * 3600.0)], note: None, ink: None }
+        Part { provider: ProviderId::Claude, items: vec![item("5h", first, 2.0 * 3600.0 + 14.0 * 60.0), item("7d", 0.38, 4.0 * 86400.0 + 17.0 * 3600.0)], note: None, ink: None, id: String::new(), level: Some(1) }
     };
-    let mut parts = vec![claude, Part { provider: ProviderId::Codex, items: vec![item("5h", 0.47, 3.0 * 3600.0), item("7d", 0.12, 5.0 * 86400.0)], note: None, ink: None }];
+    let mut parts = vec![claude, Part { provider: ProviderId::Codex, items: vec![item("5h", 0.47, 3.0 * 3600.0), item("7d", 0.12, 5.0 * 86400.0)], note: None, ink: None, id: String::new(), level: Some(0) }];
     if has("antigravity") {
         // Antigravity 계정 하나는 값, 하나는 마지막 확인 실패
-        parts.push(Part { provider: ProviderId::Antigravity, items: vec![item("5h", 0.21, 3.0 * 3600.0), item("7d", 0.09, 6.0 * 86400.0), item("C/G 5h", 0.68, 3.0 * 3600.0), item("C/G 7d", 0.36, 6.0 * 86400.0)], note: None, ink: None });
-        parts.push(Part { provider: ProviderId::Antigravity, items: vec![], note: Some(usagi_core::engine::Trouble::Connection.text().into()), ink: None });
+        parts.push(Part { provider: ProviderId::Antigravity, items: vec![item("5h", 0.21, 3.0 * 3600.0), item("7d", 0.09, 6.0 * 86400.0), item("C/G 5h", 0.68, 3.0 * 3600.0), item("C/G 7d", 0.36, 6.0 * 86400.0)], note: None, ink: None, id: String::new(), level: Some(1) });
+        parts.push(Part { provider: ProviderId::Antigravity, items: vec![], note: Some(usagi_core::engine::Trouble::Connection.text().into()), ink: None, id: String::new(), level: Some(2) });
     }
     if has("brand") {
         for p in &mut parts {
@@ -632,7 +658,15 @@ pub fn write_menubar_preview(args: &[String]) {
         }
     }
     let rows = if has("one") { crate::title::Rows::One } else { crate::title::Rows::Two };
-    let image = if has("screen") { crate::screen_widget::preview(&parts, 1.0, !has("light")) } else { crate::title::preview(&parts, rows, !has("light")) };
+    // 하나씩 보기: page=<지금 계정 번호>
+    let mut content = crate::title::Content { parts, pages: None };
+    if let Some(current) = args.iter().find_map(|a| a.strip_prefix("page=")).and_then(|v| v.parse::<usize>().ok()).filter(|p| *p < content.parts.len()) {
+        content.pages = Some(widget_graphs::Pages { current, levels: content.parts.iter().map(|p| p.level).collect() });
+        if !has("screen") {
+            content.parts = vec![content.parts.swap_remove(current)];
+        }
+    }
+    let image = if has("screen") { crate::screen_widget::preview(&content, 1.0, !has("light")) } else { crate::title::preview(&content, rows, !has("light")) };
     let Some(p) = image else {
         eprintln!("미리 보기 실패");
         return;

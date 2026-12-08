@@ -9,6 +9,7 @@
 //!
 //! - 내용은 작업 표시줄 위젯과 같음 (계정·그래프·표시 값·글자 색·막대 표시)
 //! - 끌어서 이동, 더블클릭: 설정 창, 우클릭: 메뉴. 포커스는 가져가지 않음
+//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정. 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
 //! - 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위)
 
 use crate::widget::{self, Content, Show, BAR_COLORS, SECOND_ALPHA, SECOND_GAP, SECOND_PX, VALUE_PX};
@@ -35,6 +36,8 @@ const VALUE_GAP: f32 = 12.0;
 /// 계정 사이 (가운데에 구분선)
 const SECTION_GAP: f32 = 13.0;
 const RADIUS: f32 = 10.0;
+/// 하나씩 볼 때 아래쪽 계정 점 줄
+const DOTS_H: f32 = 9.0;
 const LABEL: FontSpec = FontSpec { px: 12, weight: 700, face: "Malgun Gothic" };
 
 /// 끌기 시작할 때의 마우스와 창 위치
@@ -44,8 +47,16 @@ struct Drag {
     moved: bool,
 }
 
+/// 마우스를 놓았을 때 한 일
+pub enum Release {
+    Moved(Spot),
+    Click,
+}
+
 pub struct ScreenWidget {
     pub hwnd: HWND,
+    /// 하나씩 보는 중 (더블클릭도 넘기기)
+    pub paged: bool,
     text: TextRenderer,
     /// 그려 둔 내용과 설정 (같으면 1초마다 불려도 아무것도 하지 않음). 자리를 다시 잡아야 하면 None
     drawn: Option<u64>,
@@ -57,7 +68,7 @@ pub struct ScreenWidget {
 
 impl ScreenWidget {
     pub fn new(hwnd: HWND) -> Self {
-        Self { hwnd, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), shown: false, drag: None }
+        Self { hwnd, paged: false, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), shown: false, drag: None }
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 바뀐 것이 없으면 아무것도 하지 않음.
@@ -66,6 +77,7 @@ impl ScreenWidget {
         if self.drag.is_some() {
             return;
         }
+        self.paged = content.pages.is_some();
         if content.sections.is_empty() {
             return self.hide();
         }
@@ -131,18 +143,18 @@ impl ScreenWidget {
         }
     }
 
-    /// 놓음: 옮겼으면 기억할 자리
-    pub fn drag_end(&mut self) -> Option<Spot> {
+    /// 놓음: 옮겼으면 기억할 자리, 제자리에서 놓았으면 클릭. 다른 창이 마우스를 가져가 끊긴 것(`released`가 거짓)은 클릭이 아님
+    pub fn drag_end(&mut self, released: bool) -> Option<Release> {
         let drag = self.drag.take()?;
         unsafe { ReleaseCapture() };
         if !drag.moved {
-            return None;
+            return released.then_some(Release::Click);
         }
         self.drawn = None; // 화면 밖으로 나갔거나 배율이 다른 모니터면 다시 놓음
         let device = win::monitor_device_of(self.hwnd)?.0;
         let (screen, dpi) = win::screens().into_iter().find(|(s, _)| s.id == device)?;
         let px = |v: i32| v as f64 / dpi as f64;
-        Some(Spot::of(Rect { x: px(self.at.0), y: px(self.at.1), w: px(self.size.0), h: px(self.size.1) }, &screen))
+        Some(Release::Moved(Spot::of(Rect { x: px(self.at.0), y: px(self.at.1), w: px(self.size.0), h: px(self.size.1) }, &screen)))
     }
 }
 
@@ -153,6 +165,8 @@ struct Layout {
     label: i32,
     /// 뒤의 값 칸 (둘 다 볼 때만)
     second: i32,
+    /// 한 번에 보이는 줄 수 (하나씩 볼 때는 가장 긴 계정)
+    rows: usize,
     w: i32,
     h: i32,
 }
@@ -180,21 +194,25 @@ impl Layout {
         } else {
             label + px(LABEL_GAP) + if bars { px(BAR_W) + px(VALUE_GAP) } else { 0 } + first + if second > 0 { px(SECOND_GAP) + second } else { 0 }
         };
-        let rows: usize = content.sections.iter().map(|s| s.rows.len().max(1)).sum();
-        let gaps = content.sections.len().saturating_sub(1) as i32;
+        let lines = content.sections.iter().map(|s| s.rows.len().max(1));
+        let (rows, gaps, dots) = match content.pages {
+            Some(_) => (lines.max().unwrap_or(1), 0, px(DOTS_H)),
+            None => (lines.sum(), content.sections.len().saturating_sub(1) as i32, 0),
+        };
         Layout {
             scale,
             bars,
             label,
             second,
+            rows,
             w: 2 * px(PAD_X) + px(LOGO) + px(LOGO_GAP) + graphs.max(note),
-            h: 2 * px(PAD_Y) + rows as i32 * px(ROW_H) + gaps * px(SECTION_GAP),
+            h: 2 * px(PAD_Y) + rows as i32 * px(ROW_H) + gaps * px(SECTION_GAP) + dots,
         }
     }
 }
 
 /// 둥근 사각형 마스크. `inset`만큼 안쪽으로
-fn rounded(w: u32, h: u32, radius: f32, inset: f32) -> Vec<u8> {
+pub(crate) fn rounded(w: u32, h: u32, radius: f32, inset: f32) -> Vec<u8> {
     let Some(mut pm) = Pixmap::new(w, h) else { return vec![0; (w * h) as usize] };
     let (l, t, r, b, c) = (inset, inset, w as f32 - inset, h as f32 - inset, radius - inset);
     // 원에 가까운 3차 곡선 모서리
@@ -232,7 +250,18 @@ fn draw(text: &mut TextRenderer, content: &Content, l: &Layout, light: bool) -> 
     let label_font = FontSpec { px: px(LABEL.px as f32), ..LABEL };
     let (left, right) = (px(PAD_X) + px(LOGO) + px(LOGO_GAP), l.w - px(PAD_X));
     let mut y = px(PAD_Y);
-    for (i, sec) in content.sections.iter().enumerate() {
+    let mut shown = &content.sections[..];
+    if let Some(pages) = &content.pages {
+        shown = &shown[pages.current..=pages.current];
+        // 짧은 계정은 가운데에
+        y += (l.rows - shown[0].rows.len().max(1)) as i32 * px(ROW_H) / 2;
+        let dots = pages.dots(5.0, 14.0, 5.0, (l.w as f32 / l.scale - 2.0 * PAD_X) as f64);
+        let total = dots.last().map_or(0.0, |d| d.0 + d.1) as f32;
+        for (i, (at, len)) in dots.into_iter().enumerate() {
+            widget::draw_dot(&mut img, (l.w / 2 + px(at as f32 - total / 2.0), l.h - px(PAD_Y) - px(5.0)), (px(len as f32), px(5.0)), pages, i, content.ink);
+        }
+    }
+    for (i, sec) in shown.iter().enumerate() {
         if i > 0 {
             let line = px(1.0).max(1);
             let len = right - px(PAD_X);
@@ -291,7 +320,7 @@ mod tests {
         let section = |rows, note: Option<&str>| Section { id: ProviderId::Claude, key: "c".into(), rows, note: note.map(Into::into), ink: None };
         let mut sections = vec![section(vec![row; rows], None)];
         sections.extend(note.map(|n| section(Vec::new(), Some(n))));
-        Content { sections, rabbit: None, ink: win::INK_ON_DARK, show: Show::Time }
+        Content { sections, pages: None, rabbit: None, ink: win::INK_ON_DARK, show: Show::Time }
     }
 
     #[test]
@@ -302,6 +331,18 @@ mod tests {
         assert_eq!((two.0, two.1 - one.1), (one.0, ROW_H as u32), "그래프마다 한 줄");
         assert!(size(&content("5분", 1, Some("로그인 필요"))).1 > one.1);
         assert!(preview(&content("5분", 1, None), false, 1.0, false).w < one.0, "막대를 끄면 좁아짐");
+    }
+
+    #[test]
+    fn card_size_stays_put_while_turning_accounts() {
+        let paged = |current| {
+            let mut c = content("5분", 3, Some("로그인 필요"));
+            c.pages = Some(usagi_core::widget_graphs::Pages { current, levels: vec![Some(0), Some(2)] });
+            let img = preview(&c, true, 1.0, false);
+            (img.w, img.h)
+        };
+        assert_eq!(paged(0), paged(1));
+        assert!(paged(0).1 < preview(&content("5분", 3, Some("로그인 필요")), true, 1.0, false).h);
     }
 
     #[test]

@@ -26,6 +26,22 @@ use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use tray_icon::TrayIcon;
 use usagi_core::engine::ProviderId;
 use usagi_core::logos;
+use usagi_core::widget_graphs::Pages;
+
+/// 메뉴 막대나 화면 위젯에 보일 내용
+pub struct Content {
+    /// 메뉴 막대는 하나씩 볼 때 지금 계정만, 화면 위젯은 (카드 크기를 고정하려고) 모든 계정
+    pub parts: Vec<Part>,
+    /// 하나씩 볼 때의 계정 점
+    pub pages: Option<Pages>,
+}
+
+impl Content {
+    /// 보이는 내용이 바뀌었는지 비교할 글자
+    pub fn sig(&self) -> String {
+        self.parts.iter().map(Part::sig).collect::<Vec<_>>().join("|") + &format!("{:?}", self.pages)
+    }
+}
 
 /// 계정 하나의 칸
 pub struct Part {
@@ -35,11 +51,13 @@ pub struct Part {
     pub note: Option<String>,
     /// 글자 색 (없으면 메뉴 막대 밝기에 맞춤). 막대·로고·알림 글자에는 쓰지 않음
     pub ink: Option<(u8, u8, u8)>,
+    /// 계정 id와, 가장 많이 쓴 그래프의 색 단계 (로그인 필요·연결 오류는 위험, 사용량을 모르면 None). 하나씩 볼 때 씀
+    pub id: String,
+    pub level: Option<u8>,
 }
 
 impl Part {
-    /// 보이는 내용이 바뀌었는지 비교할 글자
-    pub fn sig(&self) -> String {
+    fn sig(&self) -> String {
         format!("{:?}{:?}{:?}{:?}", self.provider, self.items, self.note, self.ink)
     }
 }
@@ -94,6 +112,8 @@ const GAP_ITEM: f64 = 6.0;
 const GAP_ITEM_BOTH: f64 = 11.0;
 const GAP_COLUMN: f64 = 8.0;
 const GAP_PART: f64 = 7.0;
+/// 하나씩 볼 때 왼쪽 계정 점 칸 (점 너비 3 + 간격)
+const PAGES_W: f64 = 8.0;
 /// 계정이 없을 때 보이는 이름 글자 크기 (pt)
 const NAME_PT: f64 = 13.0;
 
@@ -232,6 +252,8 @@ pub enum Mark {
     /// 글자: 기준선의 왼쪽 끝
     Text(Retained<NSAttributedString>, CGPoint),
     Image(Retained<NSImage>, CGRect),
+    /// 하나씩 볼 때의 계정 점 (끝이 둥근 막대)
+    Dot(Retained<NSColor>, CGRect),
     /// 계정 사이 세로선
     Rule(Retained<NSColor>, CGRect),
 }
@@ -251,6 +273,11 @@ impl Layout {
                 // 줄 원점 옵션 없이 그리면 사각형의 원점이 기준선
                 Mark::Text(s, p) => s.drawWithRect_options_context(at(&CGRect::new(*p, s.size())), NSStringDrawingOptions::empty(), None),
                 Mark::Image(img, r) => img.drawInRect(at(r)),
+                Mark::Dot(color, r) => {
+                    color.setFill();
+                    let radius = r.size.width.min(r.size.height) / 2.0;
+                    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(at(r), radius, radius).fill();
+                }
                 Mark::Rule(color, r) => {
                     color.setFill();
                     NSBezierPath::fillRect(at(r));
@@ -271,10 +298,22 @@ pub fn measured(text: &str, font: &NSFont, color: &NSColor) -> (Retained<NSAttri
     (s, w)
 }
 
+/// 하나씩 볼 때 계정 점 하나의 색: 가장 많이 쓴 그래프의 막대 색. 사용량을 모르면 글자색을 옅게
+pub fn dot_color(pages: &Pages, i: usize, ink: &Ink) -> Retained<NSColor> {
+    match pages.levels[i] {
+        Some(level) => {
+            let (r, g, b) = BAR_COLORS[level as usize];
+            NSColor::colorWithSRGBRed_green_blue_alpha(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0, 1.0)
+        }
+        None => ink.value.colorWithAlphaComponent(if i == pages.current { 0.8 } else { 0.35 }),
+    }
+}
+
 /// 계정마다: 로고, 그래프(라벨 · 막대 · 값). 계정 사이는 세로선
 /// - 1줄: 그래프를 옆으로 이어 붙임
 /// - 2줄: 그래프 두 개씩 위아래로 (값과 뒤의 값은 각각 오른쪽 맞춤)
-fn layout(parts: &[Part], rows: Rows, dark: bool, ink: &Ink) -> Layout {
+/// - 하나씩 보기: 맨 왼쪽에 계정 점을 위에서 아래로
+fn layout(Content { parts, pages }: &Content, rows: Rows, dark: bool, ink: &Ink) -> Layout {
     let size = match rows {
         Rows::One => &ONE_ROW,
         Rows::Two => &TWO_ROWS,
@@ -286,6 +325,14 @@ fn layout(parts: &[Part], rows: Rows, dark: bool, ink: &Ink) -> Layout {
     let mid = HEIGHT / 2.0;
     let mut marks = Vec::new();
     let mut x = 0.0;
+    if let Some(pages) = pages {
+        let dots = pages.dots(3.0, 7.0, 2.0, HEIGHT - 4.0);
+        let top = mid + dots.last().map_or(0.0, |d| d.0 + d.1) / 2.0;
+        for (i, (at, len)) in dots.into_iter().enumerate() {
+            marks.push(Mark::Dot(dot_color(pages, i, ink), CGRect::new(CGPoint::new(x, top - at - len), CGSize::new(3.0, len))));
+        }
+        x += PAGES_W;
+    }
     for (i, part) in parts.iter().enumerate() {
         if i > 0 {
             x += GAP_PART;
@@ -370,11 +417,11 @@ fn layout(parts: &[Part], rows: Rows, dark: bool, ink: &Ink) -> Layout {
 }
 
 /// 메뉴 막대 버튼에 그림을 넣음 (글자는 비움).
-pub fn apply(tray: &TrayIcon, parts: &[Part], rows: Rows, dark: bool) {
+pub fn apply(tray: &TrayIcon, content: &Content, rows: Rows, dark: bool) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(item) = tray.ns_status_item() else { return };
     let Some(button) = item.button(mtm) else { return };
-    let layout = layout(parts, rows, dark, &Ink::system());
+    let layout = layout(content, rows, dark, &Ink::system());
     let size = CGSize::new(layout.width, HEIGHT);
     // AppKit이 메뉴 막대의 모양(밝기)으로 그릴 때마다 부름 → 시스템 색이 그때 정해짐
     let draw = RcBlock::new(move |_: CGRect| {
@@ -435,9 +482,9 @@ fn rgba_bitmap(w: isize, h: isize, stride: isize) -> Option<Retained<NSBitmapIma
     }
 }
 
-pub fn preview(parts: &[Part], rows: Rows, dark: bool) -> Option<Preview> {
+pub fn preview(content: &Content, rows: Rows, dark: bool) -> Option<Preview> {
     MainThreadMarker::new()?;
-    let layout = layout(parts, rows, dark, &Ink::fixed(dark));
+    let layout = layout(content, rows, dark, &Ink::fixed(dark));
     let size = CGSize::new((layout.width + 2.0 * STRIP_PAD).ceil(), STRIP_H);
     rasterize(size, if dark { [32, 32, 32] } else { [238, 238, 238] }, || layout.draw(STRIP_PAD, (STRIP_H - HEIGHT) / 2.0))
 }

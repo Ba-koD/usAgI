@@ -4,7 +4,7 @@
 //! 메뉴처럼 메시지 루프를 도는 호출 중에는 APP이 빌려져 있으므로
 //! 그 사이 들어온 메시지는 기본 처리로 넘어갑니다 (타이머/스냅숏은 곧 다시 옴).
 
-use crate::screen_widget::ScreenWidget;
+use crate::screen_widget::{Release as CardRelease, ScreenWidget};
 use crate::settings::{self, SettingsWindow, WM_IPC};
 use crate::tray::{Tray, WM_TRAY};
 use crate::widget::{Content, Row, Section, Show, Side, Squeeze, Widget};
@@ -23,7 +23,7 @@ use usagi_core::engine::{Engine, Snapshot};
 use usagi_core::texts::{self, ValueMode};
 use usagi_core::ui::TextInk;
 use usagi_core::update::Release;
-use usagi_core::widget_graphs::{account_shown, graph_shown, Shown, Target};
+use usagi_core::widget_graphs::{self, account_shown, graph_shown, Shown, Target};
 use usagi_core::{rabbit, time};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -304,6 +304,26 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// 위젯 하나에 보일 내용 (하나씩 볼 때의 지금 계정과 계정 점 포함)
+    fn widget_content(&self, target: Target, now: f64) -> Content {
+        let mut sections = self.widget_sections(target, now);
+        let accounts: Vec<_> = sections.iter().map(|s| (s.key.as_str(), s.level())).collect();
+        let pages = widget_graphs::pages(self.ctl.state(), target, &accounts);
+        if let (Target::Bar, Some(pages)) = (target, &pages) {
+            sections = vec![sections.swap_remove(pages.current)];
+        }
+        Content { sections, pages, rabbit: None, ink: self.ink, show: self.show() }
+    }
+
+    /// 하나씩 보는 위젯을 다음 계정으로. 넘길 계정이 없으면 false
+    fn next_account(&mut self, target: Target) -> bool {
+        let ids: Vec<String> = self.widget_sections(target, time::now()).into_iter().map(|s| s.key).collect();
+        let fx = self.ctl.next_account(target, &ids);
+        let turned = !fx.is_empty();
+        self.run(fx);
+        turned
+    }
+
     /// 설정 창에 보낼 위젯 미리 보기 그림과 실제 위젯의 자리 부족 상태
     fn widget_preview(&self) -> Option<serde_json::Value> {
         let mut preview = self.preview_image()?;
@@ -321,8 +341,8 @@ impl App {
             self.preview_sent.set(0);
             return None;
         }
-        let sections = self.widget_sections(Target::Bar, time::now());
-        if sections.is_empty() {
+        let content = self.widget_content(Target::Bar, time::now());
+        if content.sections.is_empty() {
             self.preview_sent.set(0);
             return None;
         }
@@ -330,7 +350,6 @@ impl App {
         let bar_px = self.ctl.widget_bar_px().map(|v| v as f32);
         let scale = win::taskbar_dpi() as f32 / 96.0;
         let light = win::taskbar_is_light();
-        let content = Content { sections, rabbit: None, ink: self.ink, show: self.show() };
         let key = hash_of(&(format!("{content:?}"), bars, bar_px.map(|v| v as i32), light, (scale * 100.0) as i32)) | 1;
         if self.preview_sent.get() == key {
             return Some(json!({ "keep": true }));
@@ -342,8 +361,8 @@ impl App {
     fn frame(&mut self) {
         let now = time::now();
         let pose = self.anim.frame(now);
-        // 알림 영역 토끼: 로고 색 설정을 따름 (자동이면 작업 표시줄 색). 위젯 글자는 아래 ink(작업 표시줄 색) 그대로
-        let (ink, size, tray_ink) = (self.ink, self.icon_size, self.logo_ink());
+        // 알림 영역 토끼: 로고 색 설정을 따름 (자동이면 작업 표시줄 색). 위젯 글자는 작업 표시줄 색(self.ink) 그대로
+        let (size, tray_ink) = (self.icon_size, self.logo_ink());
         let key = hash_of(&(pose, tray_ink, size));
         self.tray.set_icon(key, || (rabbit::render(&pose, size), size, tray_ink));
         if !self.tray.is_added() {
@@ -356,9 +375,8 @@ impl App {
         if enabled && (self.widget_dirty || animating || now - self.last_widget >= 1.0) {
             self.widget_dirty = false;
             self.last_widget = now;
-            let content = |target| Content { sections: self.widget_sections(target, now), rabbit: None, ink, show: self.show() };
-            let bar = bar_on.then(|| content(Target::Bar));
-            let card = self.screen.is_some().then(|| content(Target::Screen));
+            let bar = bar_on.then(|| self.widget_content(Target::Bar, now));
+            let card = self.screen.is_some().then(|| self.widget_content(Target::Screen, now));
             if let Some(content) = bar {
                 for w in self.widgets.iter_mut().filter(|w| w.enabled) {
                     w.update(content.clone());
@@ -657,11 +675,19 @@ impl App {
             WM_MOUSEMOVE => w.drag_move(),
             // 놓았거나, 다른 창이 마우스를 가져가서 끌기가 끊김
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
-                if let Some(spot) = w.drag_end() {
-                    self.ctl.move_screen_widget(&spot);
-                    self.redraw();
+                match w.drag_end(msg == WM_LBUTTONUP) {
+                    Some(CardRelease::Moved(spot)) => {
+                        self.ctl.move_screen_widget(&spot);
+                        self.redraw();
+                    }
+                    Some(CardRelease::Click) => {
+                        self.next_account(Target::Screen);
+                    }
+                    None => {}
                 }
             }
+            // 하나씩 볼 때 빠르게 두 번 누른 것은 두 번 넘기기
+            WM_LBUTTONDBLCLK if w.paged => w.drag_start(),
             WM_LBUTTONDBLCLK => self.open_settings(),
             WM_RBUTTONUP => self.tray_menu(),
             WM_RBUTTONDOWN | WM_CONTEXTMENU => {}
@@ -676,8 +702,12 @@ impl App {
         if self.widgets.iter().any(|w| w.hwnd == hwnd) {
             return match msg {
                 WM_MOUSEACTIVATE => Some(MA_NOACTIVATE as LRESULT),
+                // 하나씩 볼 때만 다음 계정
+                WM_LBUTTONDOWN => self.next_account(Target::Bar).then_some(0),
                 WM_LBUTTONDBLCLK => {
-                    self.open_settings();
+                    if !self.next_account(Target::Bar) {
+                        self.open_settings();
+                    }
                     Some(0)
                 }
                 WM_RBUTTONUP => {

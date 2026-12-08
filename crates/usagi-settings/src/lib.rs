@@ -59,7 +59,7 @@ fn wire_actions(view: &SettingsView) {
                 .upgrade()
                 .and_then(|v| v.get_monitor_ids().row_data(value.parse().ok()?))
                 .map(|id| json!(id.as_str())),
-            "side" | "mode" | "valueOrder" | "basis" | "theme" | "logo" | "locale" | "menubarRows" | "menubarInk" | "screenWidgetSize" => Some(json!(value.as_str())),
+            "side" | "mode" | "valueOrder" | "basis" | "theme" | "logo" | "locale" | "menubarRows" | "menubarInk" | "screenWidgetSize" | "widgetView" | "screenWidgetView" => Some(json!(value.as_str())),
             // 화면 위젯을 처음 위치로
             "screenWidgetAt" => Some(Value::Null),
             // 막대 길이(px). "default"면 기본으로

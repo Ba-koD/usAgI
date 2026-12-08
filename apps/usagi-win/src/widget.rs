@@ -9,6 +9,7 @@
 //! - 기준점: TrayNotifyWnd(알림 영역, ^ 포함)의 왼쪽 끝. 모니터·DPI·작업 표시줄 재생성 모두 따라감.
 //! - 자동 숨김으로 내려가 있거나 전체 화면 앱 중이면 숨김. 자리가 모자라면 좁은 모양 → 그래도 없으면 숨김.
 //! - 더블클릭: 설정 창, 우클릭: 퍼센트 ↔ 남은 시간 (둘 다 보는 중이면 순서 바꾸기). 포커스는 가져가지 않음.
+//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정. 왼쪽 점은 계정마다 가장 많이 쓴 그래프의 색.
 
 use crate::win::{self, Align, FontSpec, Image, Rgb, TextRenderer};
 use std::collections::HashMap;
@@ -16,6 +17,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use tiny_skia::{LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use usagi_core::animator::Pose;
 use usagi_core::engine::ProviderId;
+use usagi_core::widget_graphs::Pages;
 use usagi_core::{logos, rabbit, texts};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -98,6 +100,8 @@ fn label_span(label: f32) -> f32 {
     (BAR_X - LOGO_COL).max(label + LABEL_GAP)
 }
 const DIVIDER_W: f32 = 19.0;
+/// 하나씩 볼 때 왼쪽 계정 점 칸
+const PAGES_W: f32 = 11.0;
 const MARGIN: f32 = 6.0;
 
 pub(crate) const BAR_COLORS: [Rgb; 3] = [(52, 199, 89), (255, 176, 32), (255, 69, 58)]; // 여유/주의/위험
@@ -167,9 +171,22 @@ pub struct Section {
     pub ink: Option<Rgb>,
 }
 
+impl Section {
+    /// 가장 많이 쓴 그래프의 색 단계. 로그인 필요·연결 오류는 위험과 같은 색, 사용량을 모르면 None
+    pub fn level(&self) -> Option<u8> {
+        if self.note.is_some() {
+            return Some(2);
+        }
+        self.rows.iter().filter(|r| r.known).map(|r| texts::level(r.ratio)).max()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Content {
+    /// 작업 표시줄 위젯은 하나씩 볼 때 지금 계정만, 화면 위젯은 (카드 크기를 고정하려고) 모든 계정
     pub sections: Vec<Section>,
+    /// 하나씩 볼 때의 계정 점
+    pub pages: Option<Pages>,
     pub rabbit: Option<Pose>,
     pub ink: Rgb,
     pub show: Show,
@@ -369,7 +386,8 @@ impl Widget {
         let secs: f32 = content.sections.iter().enumerate().map(|(i, s)| self.sec_w(i, s, fit, val)).sum();
         let rabbit = if content.rabbit.is_some() { RABBIT_W } else { 0.0 };
         let divider = if fit == Fit::Full { DIVIDER_W } else { COMPACT_DIVIDER };
-        PAD * 2.0 + rabbit + secs + (n - 1.0).max(0.0) * divider
+        let pages = if content.pages.is_some() { PAGES_W } else { 0.0 };
+        PAD * 2.0 + pages + rabbit + secs + (n - 1.0).max(0.0) * divider
     }
 
     /// 칸·열마다 라벨 글자 너비 (보통, 짧은) — 논리 px
@@ -436,11 +454,13 @@ impl Widget {
         let k = 1.0 - (-dt / EASE_TAU).exp();
         let mut easing = false;
         let mut shown_keys = std::collections::HashSet::new();
+        // 계정을 넘길 때마다 0%부터 차오르지 않게 바로 지금 값으로
+        let turned = content.pages.is_some() && self.content.is_some();
         for sec in content.sections.iter_mut() {
             for row in &mut sec.rows {
                 let key = format!("{}:{}", sec.key, row.key);
-                let cur = self.eased.get(&key).copied().unwrap_or(0.0);
                 let target = row.ratio;
+                let cur = self.eased.get(&key).copied().unwrap_or(if turned { target } else { 0.0 });
                 let next = if (target - cur).abs() < 0.004 { target } else { cur + (target - cur) * k };
                 easing |= next != target;
                 shown_keys.insert(key.clone());
@@ -752,6 +772,14 @@ impl Widget {
         img.fill(content.ink, 1);
         let h = place.h;
         let mut x = PAD + if content.rabbit.is_some() { RABBIT_W } else { 0.0 };
+        if let Some(pages) = &content.pages {
+            let dots = pages.dots(4.0, 10.0, 3.0, h as f64 / s as f64 - 10.0);
+            let total = dots.last().map_or(0.0, |d| d.0 + d.1) as f32;
+            for (i, (at, len)) in dots.into_iter().enumerate() {
+                draw_dot(&mut img, (px(x), h / 2 + px(at as f32 - total / 2.0)), (px(4.0), px(len as f32)), pages, i, content.ink);
+            }
+            x += PAGES_W;
+        }
         let label = FontSpec { px: px(12.0), weight: 700, face: "Malgun Gothic" };
         for (i, sec) in content.sections.iter().enumerate() {
             if i > 0 {
@@ -886,6 +914,16 @@ pub(crate) fn value_font(text: &str, px: i32) -> FontSpec {
     }
 }
 
+/// 하나씩 볼 때의 계정 점 하나. 지금 계정은 길게
+pub(crate) fn draw_dot(img: &mut Image, (x, y): (i32, i32), (w, h): (i32, i32), pages: &Pages, i: usize, ink: Rgb) {
+    let (w, h) = (w.max(2) as u32, h.max(2) as u32);
+    let (color, alpha) = match pages.levels[i] {
+        Some(level) => (BAR_COLORS[level as usize], 255),
+        None => (ink, if i == pages.current { 200 } else { 90 }),
+    };
+    img.blend_mask(x, y, &crate::screen_widget::rounded(w, h, w.min(h) as f32 / 2.0, 0.0), w, h, color, alpha);
+}
+
 /// 둥근 끝 막대 마스크 (w x h 캔버스에 왼쪽부터 fill_w 만큼)
 pub(crate) fn bar_mask(w: u32, h: u32, fill_w: u32) -> Vec<u8> {
     let Some(mut pm) = Pixmap::new(w.max(1), h.max(1)) else { return vec![0; (w * h) as usize] };
@@ -937,7 +975,7 @@ mod tests {
 
     fn content(sections: Vec<Vec<Row>>) -> Content {
         let section = |(i, rows): (usize, Vec<Row>)| Section { id: ProviderId::Claude, key: format!("claude-{i}"), rows, note: None, ink: None };
-        Content { sections: sections.into_iter().enumerate().map(section).collect(), rabbit: None, ink: (255, 255, 255), show: Show::Time }
+        Content { sections: sections.into_iter().enumerate().map(section).collect(), pages: None, rabbit: None, ink: (255, 255, 255), show: Show::Time }
     }
 
     #[test]
@@ -952,6 +990,13 @@ mod tests {
             let plain = two + (two - one);
             assert!((three - plain - grown).abs() <= 2, "다른 열은 그대로: {three} = {plain} + {grown}");
         }
+    }
+
+    #[test]
+    fn dots_take_the_same_room_whichever_account_is_shown() {
+        let one = |pages| preview(&Content { pages, ..content(vec![vec![row("5시간", "2시간 13분", 0.5)]]) }, 1.0, 48, 0).w as f32;
+        let paged = |current| one(Some(Pages { current, levels: vec![Some(0), None, Some(2)] }));
+        assert_eq!((paged(0) - one(None), paged(2)), (PAGES_W, paged(0)));
     }
 
     #[test]

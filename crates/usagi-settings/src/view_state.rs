@@ -461,6 +461,8 @@ pub fn apply(view: &SettingsView, state: &Value) {
         widget: flag(prefs, "widget"),
         screen_widget: flag(prefs, "screenWidget"),
         screen_size: text(prefs, "screenWidgetSize").into(),
+        bar_view: text(prefs, "widgetView").into(),
+        screen_view: text(prefs, "screenWidgetView").into(),
         screen_opacity: prefs["screenWidgetOpacity"].as_f64().unwrap_or(100.0).round() as i32,
         monitor_index,
         side: text(prefs, "side").into(),

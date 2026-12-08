@@ -1529,9 +1529,37 @@ msgid "메뉴 막대, 화면 위젯, 표시할 그래프, 모양, 글자 색을 
 msgstr "Resets the menu bar, on-screen widget, graphs to show, appearance and text colors to defaults"
 
 msgctxt "SettingsView"
-msgid "작업 표시줄 위젯, 화면 위젯, 모양, 글자 색을 기본값으로 되돌림"
-msgstr "Resets the taskbar widget, on-screen widget, appearance and text colors to defaults"
+msgid "계정 보기"
+msgstr "Accounts"
 
 msgctxt "SettingsView"
-msgid "메뉴 막대, 화면 위젯, 모양, 글자 색을 기본값으로 되돌림"
-msgstr "Resets the menu bar, on-screen widget, appearance and text colors to defaults"
+msgid "모두"
+msgstr "All"
+
+msgctxt "SettingsView"
+msgid "하나씩"
+msgstr "One at a time"
+
+msgctxt "SettingsView"
+msgid "모든 계정을 함께 표시"
+msgstr "Shows every account together"
+
+msgctxt "SettingsView"
+msgid "클릭하면 다음 계정. 점은 계정별 사용량 색"
+msgstr "Click for the next account. Dots show each account's usage color"
+
+msgctxt "SettingsView"
+msgid "우클릭하면 다음 계정. 점은 계정별 사용량 색"
+msgstr "Right-click for the next account. Dots show each account's usage color"
+
+msgctxt "SettingsView"
+msgid "메뉴에서도 전환 가능"
+msgstr "The menu also switches"
+
+msgctxt "SettingsView"
+msgid "앞의 값을 크게 표시. 메뉴에서도 전환 가능"
+msgstr "The first value is larger. The menu also switches"
+
+msgctxt "SettingsView"
+msgid "끌어서 이동. 우클릭하면 메뉴"
+msgstr "Drag to move. Right-click for the menu"

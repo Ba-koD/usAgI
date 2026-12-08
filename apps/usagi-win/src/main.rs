@@ -164,7 +164,7 @@ fn install_panic_log() {
     std::panic::set_hook(Box::new(usagi_core::event_log::record_panic));
 }
 
-/// 디자인 확인용: 예시 값으로 그린 위젯 미리 보기 자료(JSON) 출력. 인자: nobars · time · both · timefirst · brand · light · spent · loggedout · antigravity · bar=<px> · screen(화면 위젯) · scale=<배율>
+/// 디자인 확인용: 예시 값으로 그린 위젯 미리 보기 자료(JSON) 출력. 인자: nobars · time · both · timefirst · brand · light · spent · loggedout · antigravity · bar=<px> · screen(화면 위젯) · page=<계정 번호>(하나씩 보기) · scale=<배율>
 fn widget_preview_json(flags: &[String]) {
     use usagi_core::engine::ProviderId;
     use widget::{Content, Row, Section, Show};
@@ -195,13 +195,20 @@ fn widget_preview_json(flags: &[String]) {
             },
             Section { id: ProviderId::Codex, key: "codex-1".into(), rows: vec![row("5시간", "5시간", 0.47, 8000.0), row("주간", "주간", 0.12, 500000.0)], note: None, ink: ink(ProviderId::Codex) },
         ],
-        rabbit: None,
+        pages: None, rabbit: None,
         ink: if light { win::INK_ON_LIGHT } else { win::INK_ON_DARK },
     };
     if has("antigravity") {
         // 긴 라벨이 있는 계정
         let rows = vec![row("5시간", "5시간", 0.41, 5000.0), row("주간", "주간", 0.26, 520000.0), row("Claude·GPT 5시간", "C/G 5시간", 0.68, 13000.0), row("Claude·GPT 주간", "C/G 주간", 0.36, 520000.0)];
         content.sections.push(Section { id: ProviderId::Antigravity, key: "antigravity-1".into(), rows, note: None, ink: ink(ProviderId::Antigravity) });
+    }
+    // 하나씩 보기: page=<지금 계정 번호>
+    if let Some(current) = flags.iter().find_map(|a| a.strip_prefix("page=")).and_then(|v| v.parse::<usize>().ok()).filter(|p| *p < content.sections.len()) {
+        content.pages = Some(usagi_core::widget_graphs::Pages { current, levels: content.sections.iter().map(Section::level).collect() });
+        if !has("screen") {
+            content.sections = vec![content.sections.swap_remove(current)];
+        }
     }
     if has("screen") {
         let scale = flags.iter().find_map(|a| a.strip_prefix("scale=")).and_then(|v| v.parse().ok()).unwrap_or(1.0);
@@ -229,7 +236,7 @@ fn widget_preview(path: &str) {
                     Section { id: ProviderId::Antigravity, key: "antigravity-2".into(), rows: vec![], note: Some(usagi_core::engine::Trouble::Connection.text().into()), ink: None },
                 ],
                 // 실제 위젯과 같게 (위젯에는 토끼를 그리지 않음. 토끼는 알림 영역 아이콘)
-                rabbit: None,
+                pages: None, rabbit: None,
                 ink,
             };
             for level in [0u8, 1, 2] {
@@ -247,7 +254,7 @@ fn widget_preview(path: &str) {
         let content = Content {
             show: Show::Time,
             sections: vec![Section { id: ProviderId::Claude, key: "claude-1".into(), rows: rows(["2시간 13분", "6일 23시간"]), note: None, ink: None }],
-            rabbit: None,
+            pages: None, rabbit: None,
             ink: win::INK_ON_DARK,
         };
         let from: widget::OldValues =
@@ -274,7 +281,7 @@ fn widget_preview(path: &str) {
                 let content = Content {
                     show: if time_mode { Show::Time } else { Show::Percent },
                     sections: vec![Section { id: ProviderId::Claude, key: "claude-1".into(), rows, note: None, ink: None }],
-                    rabbit: None,
+                    pages: None, rabbit: None,
                     ink: win::INK_ON_DARK,
                 };
                 tiles.push((widget::preview_bar(&content, 1.0, 48, 0, None, bar), (32, 32, 32)));
@@ -296,7 +303,7 @@ fn widget_preview(path: &str) {
                         Section { id: ProviderId::Claude, key: "claude-1".into(), rows: vec![both("5시간", 0.15, "2시간 13분", "2h13m"), both("주간", 1.0, "6일 23시간", "6d23h")], note: None, ink: usagi_core::logos::brand_color(ProviderId::Claude) },
                         Section { id: ProviderId::Codex, key: "codex-1".into(), rows: vec![both("5시간", 0.47, "23시간 59분", "23h59m"), both("주간", 0.07, "4일 0시간", "4d0h")], note: None, ink: None },
                     ],
-                    rabbit: None,
+                    pages: None, rabbit: None,
                     ink,
                 };
                 for level in [0u8, 1, 2] {

@@ -507,6 +507,9 @@ impl Controller {
                 // 다른 창 위에 떠 있는 화면 위젯
                 "screenWidget": crate::screen_widget::enabled(st),
                 "screenWidgetSize": st.pref_str("screenWidgetSize", "medium"),
+                // 계정 보기: "all" 모두 | "one" 하나씩
+                "widgetView": st.pref_str("widgetView", "all"),
+                "screenWidgetView": st.pref_str("screenWidgetView", "all"),
                 "screenWidgetOpacity": crate::screen_widget::opacity_percent(st.pref_f64("screenWidgetOpacity").unwrap_or(100.0)),
                 // macOS 메뉴 막대 줄 수 ("one" | "two")
                 "menubarRows": st.pref_str("menubarRows", "two"),
@@ -791,6 +794,16 @@ impl Controller {
         self.save_settings(previous);
     }
 
+    /// 하나씩 보는 위젯을 다음 계정으로. `ids`는 이 위젯에 표시하는 계정. 넘길 계정이 없으면 빈 목록
+    pub fn next_account(&mut self, target: crate::widget_graphs::Target, ids: &[String]) -> Vec<Effect> {
+        let previous = self.notices.state.clone();
+        if !crate::widget_graphs::turn(&mut self.notices.state, target, ids) {
+            return Vec::new();
+        }
+        self.save_settings(previous);
+        vec![Effect::Redraw, Effect::Push]
+    }
+
     /// 설정 하나 바꾸기 (값 확인 후 저장)
     pub fn set_pref(&mut self, key: &str, value: Value) -> Vec<Effect> {
         let had_bar_draft = key == "barPx" && self.widget_bar_draft.take().is_some();
@@ -911,6 +924,11 @@ impl Controller {
                     prefs.remove(key);
                 }
                 return vec![Effect::PlatformPref("screenWidget".into()), Effect::Redraw, Effect::Push];
+            }
+            "widgetView" | "screenWidgetView" => {
+                if let Some(v) = one_of(&value, &["all", "one"]) {
+                    st.set_pref(key, v);
+                }
             }
             "screenWidgetSize" => {
                 if let Some(v) = one_of(&value, &["small", "medium", "large"]) {
@@ -1426,7 +1444,7 @@ impl Controller {
     pub fn reset_scope(&mut self, scope: &str) -> Vec<Effect> {
         let previous = self.notices.state.clone();
         let keys: &[&str] = match scope {
-            "widget" => &["widget", "side", "monitor", "mode", "valueOrder", "barPx", "bars", "menubarRows", "menubarInk", "ink_accounts", "widget_meters", "screen_meters", "screenWidget", "screenWidgetSize", "screenWidgetOpacity", "screenWidgetAt"],
+            "widget" => &["widget", "side", "monitor", "mode", "valueOrder", "barPx", "bars", "menubarRows", "menubarInk", "ink_accounts", "widget_meters", "screen_meters", "screenWidget", "screenWidgetSize", "screenWidgetOpacity", "screenWidgetAt", "widgetView", "widgetAccount", "screenWidgetView", "screenWidgetAccount"],
             // 예전 한도·로그인·리필권 알림 설정도 함께 (만료 알림 기본값이 그 값을 따르지 않게)
             "alerts" => &["notify", "usageNotify", "expiryNotify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
             "general" => &["theme", "locale", "logo", "refresh_minutes", "poll"],
