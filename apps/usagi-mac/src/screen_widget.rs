@@ -134,7 +134,7 @@ impl ScreenWidget {
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 끄는 동안에는 건드리지 않음 (놓을 때 다시 불림)
-    pub fn update(&mut self, parts: &[Part], state: &State, dark: bool) {
+    pub fn update(&mut self, parts: &[Part], state: &State, opacity: f64, dark: bool) {
         if self.view.ivars().drag.get().is_some() {
             return;
         }
@@ -156,7 +156,7 @@ impl ScreenWidget {
             self.panel.invalidateShadow();
             self.drawn = drawn;
         }
-        self.panel.setAlphaValue(screen_widget::opacity(state));
+        self.panel.setAlphaValue(opacity / 100.0);
         let size = self.panel.frame().size;
         let (screens, top) = screens(self.panel.mtm());
         if let Some((_, r)) = screen_widget::place(state, &screens, |_| (size.width, size.height)) {

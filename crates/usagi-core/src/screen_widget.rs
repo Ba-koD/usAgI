@@ -93,13 +93,9 @@ pub fn zoom(state: &State) -> f64 {
     }
 }
 
-/// 불투명도 0.3..=1.0 (기본 1.0)
-pub fn opacity(state: &State) -> f64 {
-    opacity_percent(state.pref_f64("screenWidgetOpacity").unwrap_or(100.0)) / 100.0
-}
-
+/// 불투명도 % (10..=100, 기본 100)
 pub(crate) fn opacity_percent(value: f64) -> f64 {
-    value.round().clamp(30.0, 100.0)
+    value.round().clamp(10.0, 100.0)
 }
 
 /// 카드 바탕색: 작업 표시줄·메뉴 막대 미리 보기와 같은 색 (글자 색 안내가 그대로 맞게)

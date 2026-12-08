@@ -367,7 +367,7 @@ impl App {
                 w.update(content.clone());
             }
             if let Some(w) = &mut self.screen {
-                w.update(&content, self.ctl.state(), win::taskbar_is_light());
+                w.update(&content, self.ctl.state(), self.ctl.screen_widget_opacity(), win::taskbar_is_light());
             }
             self.push_squeeze();
         }
@@ -603,10 +603,11 @@ impl App {
     fn tray_menu(&mut self) {
         let items = [
             (1u32, usagi_core::tr!("설정 열기", "Open settings")),
-            (4, usagi_core::tr!("작업 표시줄 위젯 표시", "Show taskbar widget")),
-            (5, usagi_core::tr!("화면 위젯 표시", "Show on-screen widget")),
-            (6, self.ctl.toggle_mode_label()),
             (2, usagi_core::tr!("지금 새로고침", "Refresh now")),
+            (0, ""),
+            (4, usagi_core::tr!("작업 표시줄 위젯", "Taskbar widget")),
+            (5, usagi_core::tr!("화면 위젯", "On-screen widget")),
+            (6, self.ctl.toggle_mode_label()),
             (0, ""),
             (3, usagi_core::tr!("usAgI 종료", "Quit usAgI")),
         ];

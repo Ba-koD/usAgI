@@ -148,6 +148,8 @@ pub struct Controller {
     settings_open: bool,
     widget_preview_open: bool,
     widget_bar_draft: Option<f64>,
+    /// 화면 위젯 불투명도 슬라이더를 끄는 동안의 값 (%, 저장 전)
+    screen_opacity_draft: Option<f64>,
 }
 
 impl Controller {
@@ -180,6 +182,7 @@ impl Controller {
             settings_open: false,
             widget_preview_open: false,
             widget_bar_draft: None,
+            screen_opacity_draft: None,
         }
     }
 
@@ -417,11 +420,23 @@ impl Controller {
         if previous == self.widget_bar_px() { Vec::new() } else { vec![Effect::WidgetBarLength] }
     }
 
+    /// 화면 위젯 불투명도 (%). 슬라이더를 끄는 중이면 그 값
+    pub fn screen_widget_opacity(&self) -> f64 {
+        crate::screen_widget::opacity_percent(self.screen_opacity_draft.or_else(|| self.state().pref_f64("screenWidgetOpacity")).unwrap_or(100.0))
+    }
+
+    fn preview_screen_opacity(&mut self, value: Option<f64>) -> Vec<Effect> {
+        let previous = self.screen_widget_opacity();
+        self.screen_opacity_draft = value;
+        if previous == self.screen_widget_opacity() { Vec::new() } else { vec![Effect::Redraw] }
+    }
+
     /// 설정 창을 닫음 → 받아 둔 업데이트가 있으면 이제 적용
     pub fn settings_closed(&mut self) -> Vec<Effect> {
         self.settings_open = false;
         self.widget_preview_open = false;
         let mut effects = self.preview_widget_bar_length(None);
+        effects.extend(self.preview_screen_opacity(None));
         effects.extend(self.apply_staged_when_ready(false));
         effects
     }
@@ -492,7 +507,7 @@ impl Controller {
                 // 다른 창 위에 떠 있는 화면 위젯
                 "screenWidget": crate::screen_widget::enabled(st),
                 "screenWidgetSize": st.pref_str("screenWidgetSize", "medium"),
-                "screenWidgetOpacity": (crate::screen_widget::opacity(st) * 100.0).round(),
+                "screenWidgetOpacity": crate::screen_widget::opacity_percent(st.pref_f64("screenWidgetOpacity").unwrap_or(100.0)),
                 // macOS 메뉴 막대 줄 수 ("one" | "two")
                 "menubarRows": st.pref_str("menubarRows", "two"),
                 "menubarInk": st.pref_str("menubarInk", "plain"),
@@ -562,9 +577,17 @@ impl Controller {
         let cmd = msg.get("cmd").and_then(|c| c.as_str()).unwrap_or("").to_string();
         if cmd == "widgetPreview" {
             self.widget_preview_open = msg["visible"].as_bool().unwrap_or(false);
-            let mut effects = if self.widget_preview_open { Vec::new() } else { self.preview_widget_bar_length(None) };
+            let mut effects = Vec::new();
+            if !self.widget_preview_open {
+                effects.extend(self.preview_widget_bar_length(None));
+                effects.extend(self.preview_screen_opacity(None));
+            }
             effects.push(Effect::Push);
             return effects;
+        }
+        if cmd == "screenWidgetOpacity" {
+            let value = msg["value"].as_f64().filter(|_| self.widget_preview_open);
+            return self.preview_screen_opacity(value);
         }
         if cmd == "widgetBarLength" {
             if self.platform.name == "windows" && self.widget_preview_open {
@@ -771,11 +794,14 @@ impl Controller {
     /// 설정 하나 바꾸기 (값 확인 후 저장)
     pub fn set_pref(&mut self, key: &str, value: Value) -> Vec<Effect> {
         let had_bar_draft = key == "barPx" && self.widget_bar_draft.take().is_some();
+        if key == "screenWidgetOpacity" {
+            self.screen_opacity_draft = None;
+        }
         let previous = self.notices.state.clone();
         let effects = self.set_pref_inner(key, value);
         if self.notices.state.0 != previous.0 {
             if !self.save_settings(previous) {
-                return if had_bar_draft { vec![Effect::WidgetBarLength, Effect::Push] } else { vec![Effect::Push] };
+                return if had_bar_draft { vec![Effect::WidgetBarLength, Effect::Push] } else { vec![Effect::Redraw, Effect::Push] };
             }
             if matches!(key, "refresh" | "poll") {
                 self.engine.refresh();
@@ -878,6 +904,13 @@ impl Controller {
                     st.set_pref(key, json!(v));
                     return vec![Effect::PlatformPref(key.into()), Effect::Redraw, Effect::Push];
                 }
+            }
+            // 화면 위젯을 처음 위치로 (옮긴 자리는 move_screen_widget이 저장)
+            "screenWidgetAt" => {
+                if let Some(prefs) = st.0.get_mut("prefs").and_then(|p| p.as_object_mut()) {
+                    prefs.remove(key);
+                }
+                return vec![Effect::PlatformPref("screenWidget".into()), Effect::Redraw, Effect::Push];
             }
             "screenWidgetSize" => {
                 if let Some(v) = one_of(&value, &["small", "medium", "large"]) {
@@ -1373,6 +1406,7 @@ impl Controller {
         st.0.remove("expiry");
         if !self.save_settings(previous) { return vec![Effect::Push]; }
         self.widget_bar_draft = None;
+        self.screen_opacity_draft = None;
         crate::i18n::set(crate::i18n::resolve("system"));
         self.engine.refresh();
         // 위젯(표시·위치·모니터·막대), 로고 색, 언어를 플랫폼이 다시 맞춤
@@ -1413,6 +1447,7 @@ impl Controller {
         let mut fx = match scope {
             "widget" => {
                 self.widget_bar_draft = None;
+                self.screen_opacity_draft = None;
                 vec![Effect::PlatformPref("widget".into())]
             }
             "alerts" => vec![Effect::PlatformPref("urgent".into())],
@@ -2170,12 +2205,35 @@ mod tests {
         c.set_pref("screenWidgetSize", json!("huge"));
         c.set_pref("screenWidgetOpacity", json!(5));
         let prefs = c.settings_state(&host)["prefs"].clone();
-        assert_eq!((&prefs["screenWidget"], &prefs["screenWidgetSize"], &prefs["screenWidgetOpacity"]), (&json!(true), &json!("large"), &json!(30.0)));
+        assert_eq!((&prefs["screenWidget"], &prefs["screenWidgetSize"], &prefs["screenWidgetOpacity"]), (&json!(true), &json!("large"), &json!(10.0)));
         c.move_screen_widget(&crate::screen_widget::Spot { screen: "A".into(), right: true, bottom: false, dx: 1.0, dy: 2.0 });
         assert_eq!(c.state().0["prefs"]["screenWidgetAt"]["screen"], "A");
+        let fx = c.set_pref("screenWidgetAt", Value::Null);
+        assert!(fx.contains(&Effect::PlatformPref("screenWidget".into())), "창이 처음 위치로 옮기게 알림");
+        assert!(c.state().0["prefs"].get("screenWidgetAt").is_none());
+        c.move_screen_widget(&crate::screen_widget::Spot { screen: "A".into(), right: true, bottom: false, dx: 1.0, dy: 2.0 });
         c.reset_scope("widget");
         assert!(!crate::screen_widget::enabled(c.state()));
         assert!(c.state().0["prefs"].get("screenWidgetAt").is_none());
+    }
+
+    #[test]
+    fn screen_widget_opacity_follows_the_slider_before_saving() {
+        let mut c = ctl("mac", None);
+        let drag = |v: Value| json!({"cmd": "screenWidgetOpacity", "value": v});
+        assert!(ipc(&mut c, drag(json!(40))).is_empty(), "위젯 페이지가 열려 있을 때만");
+        ipc(&mut c, json!({"cmd": "widgetPreview", "visible": true}));
+        assert_eq!(ipc(&mut c, drag(json!(40))), vec![Effect::Redraw]);
+        assert!(ipc(&mut c, drag(json!(40))).is_empty(), "같은 값은 다시 그리지 않음");
+        assert_eq!((c.screen_widget_opacity(), c.state().pref_f64("screenWidgetOpacity")), (40.0, None));
+        assert_eq!(ipc(&mut c, drag(Value::Null)), vec![Effect::Redraw]);
+        assert_eq!(c.screen_widget_opacity(), 100.0, "놓지 않고 끝나면 저장된 값");
+        ipc(&mut c, drag(json!(55)));
+        c.set_pref("screenWidgetOpacity", json!(60));
+        assert_eq!(c.screen_widget_opacity(), 60.0);
+        ipc(&mut c, drag(json!(20)));
+        c.settings_closed();
+        assert_eq!(c.screen_widget_opacity(), 60.0);
     }
 
     #[test]

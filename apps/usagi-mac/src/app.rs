@@ -446,7 +446,7 @@ impl App {
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id("refresh", usagi_core::tr!("지금 새로고침", "Refresh now"), true, None));
         let _ = menu.append(&MenuItem::with_id("mode", mode, true, None));
-        let _ = menu.append(&CheckMenuItem::with_id("screenWidget", usagi_core::tr!("화면 위젯 표시", "Show on-screen widget"), true, screen_on, None));
+        let _ = menu.append(&CheckMenuItem::with_id("screenWidget", usagi_core::tr!("화면 위젯", "On-screen widget"), true, screen_on, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id("quit", usagi_core::tr!("usAgI 종료", "Quit usAgI"), true, None));
         self.menu = menu;
@@ -467,7 +467,7 @@ impl App {
         let parts = self.title_parts(true, time::now());
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         if let Some(w) = &mut self.screen {
-            w.update(&parts, self.ctl.state(), dark);
+            w.update(&parts, self.ctl.state(), self.ctl.screen_widget_opacity(), dark);
         }
     }
 

@@ -62,14 +62,14 @@ impl ScreenWidget {
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 바뀐 것이 없으면 아무것도 하지 않음.
     /// 끄는 동안에는 건드리지 않음 (놓을 때 다시 불림)
-    pub fn update(&mut self, content: &Content, state: &State, light: bool) {
+    pub fn update(&mut self, content: &Content, state: &State, opacity: f64, light: bool) {
         if self.drag.is_some() {
             return;
         }
         if content.sections.is_empty() {
             return self.hide();
         }
-        let (bars, zoom, opacity) = (state.pref_bool("bars", true), screen_widget::zoom(state) as f32, (screen_widget::opacity(state) * 255.0).round() as u8);
+        let (bars, zoom, opacity) = (state.pref_bool("bars", true), screen_widget::zoom(state) as f32, (opacity / 100.0 * 255.0).round() as u8);
         let mut h = DefaultHasher::new();
         (format!("{content:?}"), bars, (zoom * 100.0) as u32, opacity, light, usagi_core::i18n::is_en()).hash(&mut h);
         let key = h.finish();

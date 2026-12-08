@@ -1,7 +1,7 @@
 import { FocusOut, Theme, CenterItem, NavItem, UiButton, Segments, Toggle } from "style.slint";
 import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import { RuleEditor } from "rule-editor.slint";
-import { Account, AccountCard, AccountInk, ColorInput, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, WidgetPreview, Dropdown, Motion, Reorder, ReorderSlot, IntervalInput, BarLength, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
+import { Account, AccountCard, AccountInk, ColorInput, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, WidgetPreview, WidgetTile, Dropdown, Motion, Reorder, ReorderSlot, IntervalInput, SliderInput, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
 export { Account, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Motion } from "components.slint";
 
 export struct Preferences {
@@ -104,7 +104,7 @@ export component SettingsView inherits Window {
     private property <string> dbg: Debug.open;
     changed dbg => { if root.dbg == "notes" { root.show-notes = true; } }
     private property <[string]> pages: [@tr("사용량"), root.windows ? @tr("위젯") : @tr("메뉴 막대"), @tr("알림"), @tr("일반"), @tr("정보")];
-    private property <string> description: root.page == 1 ? (root.windows ? @tr("작업 표시줄에 사용량을 항상 표시") : @tr("메뉴 막대에 사용량을 항상 표시"))
+    private property <string> description: root.page == 1 ? (root.windows ? @tr("작업 표시줄과 다른 창 위에 사용량 표시") : @tr("메뉴 막대와 다른 창 위에 사용량 표시"))
         : root.page == 2 ? @tr("사용량·한도·만료에 대한 {} 알림 설정", root.windows ? "Windows" : "macOS")
         : root.page == 4 ? "usAgI v" + root.version : "";
     // 820px 이하: 사이드바를 아이콘 줄로. 680px 이하: 여백과 버튼 글자를 줄임
@@ -145,15 +145,13 @@ export component SettingsView inherits Window {
     }
     changed narrow => { root.sidebar-flipped = false; }
     // 조건부 줄이 생기고 없어질 때 (높이·투명도)
-    private property <float> bars-k: root.prefs.bars ? 1 : 0;
     // 작업 표시줄 위젯을 끄면 딸린 설정 비활성화 (메뉴 막대는 끄는 설정이 없음). 모양은 화면 위젯도 같이 씀
     private property <bool> widget-live: !root.windows || root.prefs.widget;
     private property <bool> look-live: root.widget-live || root.prefs.screen-widget;
-    private property <float> screen-k: root.prefs.screen-widget ? 1 : 0;
-    animate screen-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    // 작업 표시줄 자리가 모자라 실제 위젯이 미리 보기보다 줄어든 상태
+    private property <bool> squeezed: root.windows && root.widget-live && root.has-preview && root.widget-squeeze > 0;
     private property <float> notify-k: root.prefs.notify ? 1 : 0;
     animate notify-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-    animate bars-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     private property <float> both-k: root.prefs.mode == "both" ? 1 : 0;
     animate both-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     // 위젯·메뉴 막대 글자 색: 0 기본, 1 자동(플랫폼 대표 색), 2 직접 입력. 직접 입력은 지금 배경에서 잘 보이는 색부터
@@ -221,7 +219,7 @@ export component SettingsView inherits Window {
                             text: root.small ? "" : @tr("초기화"); icon: @image-url("icons/reset.svg"); danger: true; label: @tr("{} 설정 초기화", root.pages[root.page]);
                             clicked => {
                                 Actions.ask("resetPage", root.page == 1 ? "widget" : root.page == 2 ? "alerts" : "general", @tr("{} 설정 초기화", root.pages[root.page]),
-                                    root.page == 1 ? (root.windows ? @tr("위젯 표시, 위치, 표시 값, 글자 색, 막대 길이를 기본값으로 되돌림") : @tr("표시 값, 줄 수, 글자 색을 기본값으로 되돌림")) : root.page == 2 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지")));
+                                    root.page == 1 ? (root.windows ? @tr("작업 표시줄 위젯, 화면 위젯, 모양, 글자 색을 기본값으로 되돌림") : @tr("메뉴 막대, 화면 위젯, 모양, 글자 색을 기본값으로 되돌림")) : root.page == 2 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지")));
                             }
                         } }
                     }
@@ -334,48 +332,30 @@ export component SettingsView inherits Window {
                                 }
                             }
                         }
-                        if root.page == 1 && root.windows: Group {
-                            PrefToggle { title: @tr("작업 표시줄 위젯 표시"); key: "widget"; checked: root.prefs.widget; }
-                        }
-                        if root.page == 1 && root.windows: Group {
-                            title: @tr("위치"); dim: !root.widget-live;
-                            SettingRow { title: @tr("모니터"); subtitle: @tr("선택한 모니터가 없으면 주 모니터에 표시");
-                                Dropdown {
-                                    width: root.small ? 170px : 220px; label: @tr("위젯을 표시할 모니터"); enabled: root.widget-live;
-                                    popup-width: min(420px, root.pane-width - 2 * root.gutter - 2 * Theme.pad);
-                                    model: root.monitors; current: root.prefs.monitor-index;
-                                    selected(i) => { Actions.pref("monitor", i); }
-                                }
-                            }
-                            Rule {}
-                            SettingRow { title: @tr("작업 표시줄 내 위치"); subtitle: @tr("왼쪽은 작업 표시줄 왼쪽 끝, 오른쪽은 알림 영역(^) 바로 왼쪽");
-                                Segments { enabled: root.widget-live; options: [@tr("왼쪽"), @tr("오른쪽")]; index: root.prefs.side == "left" ? 0 : 1;
-                                    selected(i) => { Actions.pref("side", i == 0 ? "left" : "right"); } } }
-                        }
+                        // 켜고 끄기와 지금 모습을 맨 위에 (macOS 메뉴 막대는 끄는 설정이 없어 화면 위젯만)
                         if root.page == 1: Group {
-                            title: @tr("화면 위젯");
-                            VerticalLayout {
-                                PrefToggle { title: @tr("화면 위젯 표시"); subtitle: @tr("다른 창 위에 항상 표시. 끌어서 이동, 더블클릭하면 설정, 우클릭하면 메뉴"); key: "screenWidget"; checked: root.prefs.screen-widget; }
-                                Fold { k: root.screen-k; gap: 12px;
-                                    Rule {}
-                                    Rectangle { height: 12px; }
-                                    SettingRow { title: @tr("크기");
-                                        Segments { enabled: root.prefs.screen-widget; options: [@tr("작게"), @tr("보통"), @tr("크게")]; index: root.prefs.screen-size == "small" ? 0 : root.prefs.screen-size == "large" ? 2 : 1;
-                                            selected(i) => { Actions.pref("screenWidgetSize", i == 0 ? "small" : i == 2 ? "large" : "medium"); } } }
-                                    Rectangle { height: 12px; }
-                                    Rule {}
-                                    Rectangle { height: 12px; }
-                                    SettingRow { title: @tr("불투명도"); subtitle: @tr("낮을수록 뒤의 창이 비쳐 보임");
-                                        Segments { enabled: root.prefs.screen-widget; options: ["100%", "85%", "70%", "50%"]; index: root.prefs.screen-opacity > 92 ? 0 : root.prefs.screen-opacity > 77 ? 1 : root.prefs.screen-opacity > 60 ? 2 : 3;
-                                            selected(i) => { Actions.pref("screenWidgetOpacity", i == 0 ? "100" : i == 1 ? "85" : i == 2 ? "70" : "50"); } } }
+                            if root.windows: HorizontalLayout { spacing: Theme.gap-m;
+                                WidgetTile { title: @tr("작업 표시줄 위젯"); key: "widget"; checked: root.prefs.widget;
+                                    warn: root.squeezed && root.widget-squeeze == 3;
+                                    subtitle: self.warn ? @tr("자리가 모자라 숨겨짐") : @tr("작업 표시줄 안에 표시"); }
+                                WidgetTile { title: @tr("화면 위젯"); subtitle: @tr("다른 창 위에 항상 표시"); key: "screenWidget"; checked: root.prefs.screen-widget; floating: true; }
+                            }
+                            if !root.windows: PrefToggle { title: @tr("화면 위젯"); subtitle: @tr("다른 창 위에 항상 표시"); key: "screenWidget"; checked: root.prefs.screen-widget; }
+                            if !root.windows: Rule {}
+                            VerticalLayout { spacing: Theme.gap-s;
+                                Hint { text: root.windows ? @tr("작업 표시줄 위젯 미리 보기") : @tr("메뉴 막대 미리 보기"); }
+                                WidgetPreview {
+                                    source: root.widget-preview; natural-width: root.preview-width; natural-height: root.preview-height;
+                                    light: root.preview-light; has: root.has-preview; windows: root.windows; dim: !root.widget-live;
+                                    opacity: self.dim ? 0.5 : 1;
                                 }
                             }
                         }
                         if root.page == 1: Group {
-                            title: @tr("모양"); dim: !root.look-live;
+                            title: @tr("공통 모양"); dim: !root.look-live;
                             // 둘 다 볼 때만 순서를 고름 (앞의 값이 크고 진함)
                             VerticalLayout {
-                                SettingRow { title: @tr("표시 값"); subtitle: root.prefs.mode == "both" ? @tr("퍼센트와 시간을 나란히 표시") : root.windows ? @tr("위젯을 우클릭해도 전환 가능") : @tr("메뉴 막대 항목을 우클릭해도 전환 가능");
+                                SettingRow { title: @tr("표시 값"); subtitle: root.prefs.mode == "both" ? @tr("퍼센트와 시간을 나란히 표시") : root.windows ? @tr("작업 표시줄 위젯을 우클릭해도 전환 가능") : @tr("메뉴 막대 항목을 우클릭해도 전환 가능");
                                     Segments { enabled: root.look-live; options: [@tr("퍼센트"), @tr("남은 시간"), @tr("둘 다")]; index: root.prefs.mode == "both" ? 2 : root.prefs.mode == "time" ? 1 : 0;
                                         selected(i) => { Actions.pref("mode", i == 0 ? "percent" : i == 1 ? "time" : "both"); } } }
                                 Fold { k: root.both-k; gap: 8px;
@@ -385,11 +365,6 @@ export component SettingsView inherits Window {
                                 }
                             }
                             Rule {}
-                            // macOS 메뉴 막대만 (Windows 위젯은 작업 표시줄 높이에 맞춰 따로 배치)
-                            if !root.windows: SettingRow { title: @tr("줄 수"); subtitle: @tr("2줄은 그래프를 두 개씩 위아래로 쌓아 폭을 줄임");
-                                Segments { options: [@tr("1줄"), @tr("2줄")]; index: root.prefs.menubar-rows == "one" ? 0 : 1;
-                                    selected(i) => { Actions.pref("menubarRows", i == 0 ? "one" : "two"); } } }
-                            if !root.windows: Rule {}
                             VerticalLayout {
                                 SettingRow { title: @tr("글자 색");
                                     subtitle: root.ink-mode == 0 ? (root.windows ? @tr("작업 표시줄 밝기에 맞춘 흰색·검은색") : @tr("메뉴 막대 밝기에 맞춘 흰색·검은색")) : root.ink-mode == 1 ? @tr("AI 플랫폼 대표 색. Codex는 흰색·검은색") : @tr("밝기가 바뀌어도 고른 색 유지");
@@ -403,33 +378,61 @@ export component SettingsView inherits Window {
                                 }
                             }
                             Rule {}
-                            VerticalLayout {
-                                PrefToggle { title: @tr("막대 표시"); subtitle: @tr("끄면 라벨과 값만 표시"); key: "bars"; checked: root.prefs.bars; enabled: root.look-live; }
-                                // 막대를 켰을 때만 길이 설정 (Windows 위젯만, 메뉴 막대는 자리가 좁아 고정 길이)
-                                if root.windows: Fold { k: root.bars-k; gap: 12px;
-                                    Rule {}
-                                    Rectangle { height: 12px; }
-                                    SettingRow { title: @tr("막대 길이"); subtitle: @tr("작업 표시줄 위젯에서 남은 시간이 보일 때 적용. 기본 {}px", root.prefs.bar-default);
-                                        BarLength {
-                                            value: root.prefs.bar-px; minimum: root.prefs.bar-min; maximum: root.prefs.bar-max; small: root.small; enabled: root.widget-live;
-                                            preview(v, active) => { Actions.widget-bar-preview(v, active); }
-                                            commit(v) => { Actions.pref("barPx", "" + v); }
-                                        }
-                                    }
+                            PrefToggle { title: @tr("막대 표시"); subtitle: @tr("끄면 라벨과 값만 표시"); key: "bars"; checked: root.prefs.bars; enabled: root.look-live; }
+                        }
+                        if root.page == 1 && root.windows: Group {
+                            title: @tr("작업 표시줄 위젯"); dim: !root.widget-live;
+                            SettingRow { title: @tr("모니터"); subtitle: @tr("선택한 모니터가 없으면 주 모니터에 표시");
+                                Dropdown {
+                                    width: root.small ? 170px : 220px; label: @tr("위젯을 표시할 모니터"); enabled: root.widget-live;
+                                    popup-width: min(420px, root.pane-width - 2 * root.gutter - 2 * Theme.pad);
+                                    model: root.monitors; current: root.prefs.monitor-index;
+                                    selected(i) => { Actions.pref("monitor", i); }
                                 }
                             }
                             Rule {}
+                            SettingRow { title: @tr("작업 표시줄 내 위치"); subtitle: @tr("왼쪽은 작업 표시줄 왼쪽 끝, 오른쪽은 알림 영역(^) 바로 왼쪽");
+                                Segments { enabled: root.widget-live; options: [@tr("왼쪽"), @tr("오른쪽")]; index: root.prefs.side == "left" ? 0 : 1;
+                                    selected(i) => { Actions.pref("side", i == 0 ? "left" : "right"); } } }
+                            Rule {}
                             VerticalLayout { spacing: Theme.gap-s;
-                                Caption { text: @tr("미리 보기"); font-size: Theme.size-row; }
-                                WidgetPreview {
-                                    source: root.widget-preview; natural-width: root.preview-width; natural-height: root.preview-height;
-                                    light: root.preview-light; has: root.has-preview; windows: root.windows; dim: !root.widget-live;
+                                SettingRow { title: @tr("막대 길이"); subtitle: @tr("남은 시간이 보일 때 적용 · 기본 {}px", root.prefs.bar-default); dim: root.widget-live && !root.prefs.bars;
+                                    SliderInput {
+                                        label: @tr("막대 길이"); unit: "px"; value: root.prefs.bar-px; minimum: root.prefs.bar-min; maximum: root.prefs.bar-max; small: root.small;
+                                        enabled: root.widget-live && root.prefs.bars;
+                                        preview(v, active) => { Actions.widget-bar-preview(v, active); }
+                                        commit(v) => { Actions.pref("barPx", "" + v); }
+                                    }
                                 }
-                                // 미리 보기에는 막대가 있는데 실제 위젯에는 없을 때 이유 안내 (막대 길이를 끄는 동안 위쪽이 밀리지 않게 맨 아래)
-                                if root.windows && root.widget-live && root.has-preview && root.widget-squeeze > 0: Hint {
+                                // 미리 보기와 실제 위젯이 다른 이유 (막대 길이를 끄는 동안 슬라이더가 밀리지 않게 그 아래)
+                                if root.squeezed: Hint {
                                     color: Theme.warn;
                                     text: root.widget-squeeze-some ? @tr("일부 모니터: {}", root.squeeze-text) : root.squeeze-text;
                                 }
+                            }
+                        }
+                        if root.page == 1 && !root.windows: Group {
+                            title: @tr("메뉴 막대");
+                            SettingRow { title: @tr("줄 수"); subtitle: @tr("2줄은 그래프를 두 개씩 위아래로 쌓아 폭을 줄임");
+                                Segments { options: [@tr("1줄"), @tr("2줄")]; index: root.prefs.menubar-rows == "one" ? 0 : 1;
+                                    selected(i) => { Actions.pref("menubarRows", i == 0 ? "one" : "two"); } } }
+                        }
+                        if root.page == 1: Group {
+                            title: @tr("화면 위젯"); dim: !root.prefs.screen-widget;
+                            SettingRow { title: @tr("크기");
+                                Segments { enabled: root.prefs.screen-widget; options: [@tr("작게"), @tr("보통"), @tr("크게")]; index: root.prefs.screen-size == "small" ? 0 : root.prefs.screen-size == "large" ? 2 : 1;
+                                    selected(i) => { Actions.pref("screenWidgetSize", i == 0 ? "small" : i == 2 ? "large" : "medium"); } } }
+                            Rule {}
+                            SettingRow { title: @tr("불투명도"); subtitle: @tr("낮을수록 뒤의 창이 비쳐 보임");
+                                SliderInput {
+                                    label: @tr("불투명도"); unit: "%"; value: root.prefs.screen-opacity; minimum: 10; maximum: 100; small: root.small; enabled: root.prefs.screen-widget;
+                                    preview(v, active) => { Actions.screen-opacity-preview(v, active); }
+                                    commit(v) => { Actions.pref("screenWidgetOpacity", "" + v); }
+                                }
+                            }
+                            Rule {}
+                            SettingRow { title: @tr("위치"); subtitle: @tr("끌어서 이동. 더블클릭하면 설정, 우클릭하면 메뉴");
+                                UiButton { text: @tr("처음 위치로"); enabled: root.prefs.screen-widget; clicked => { Actions.pref("screenWidgetAt", ""); } }
                             }
                         }
                         // 전체 글자 색과 다르게 할 계정만 고름

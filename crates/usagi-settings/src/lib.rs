@@ -47,6 +47,7 @@ fn wire_actions(view: &SettingsView) {
     });
     actions.on_command(|cmd| send(json!({"cmd":cmd.as_str()})));
     actions.on_reset_page(|scope| send(json!({"cmd":"resetPrefs","scope":scope.as_str()})));
+    actions.on_screen_opacity_preview(|percent, active| send(json!({"cmd":"screenWidgetOpacity","value":active.then_some(percent)})));
     actions.on_widget_bar_preview(|px, active| send(json!({"cmd":"widgetBarLength","value":active.then_some(px)})));
     let weak = view.as_weak();
     actions.on_pref(move |key, value| {
@@ -59,6 +60,8 @@ fn wire_actions(view: &SettingsView) {
                 .and_then(|v| v.get_monitor_ids().row_data(value.parse().ok()?))
                 .map(|id| json!(id.as_str())),
             "side" | "mode" | "valueOrder" | "basis" | "theme" | "logo" | "locale" | "menubarRows" | "menubarInk" | "screenWidgetSize" => Some(json!(value.as_str())),
+            // 화면 위젯을 처음 위치로
+            "screenWidgetAt" => Some(Value::Null),
             // 막대 길이(px). "default"면 기본으로
             "barPx" => Some(value.parse::<f64>().ok().filter(|v| v.is_finite()).map_or(Value::Null, |v| json!(v))),
             _ => value.parse::<bool>().ok().map(Value::Bool),

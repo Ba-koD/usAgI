@@ -38,16 +38,6 @@ msgctxt "SettingsView"
 msgid "정보"
 msgstr "About"
 
-#: ui/settings.slint:70
-msgctxt "SettingsView"
-msgid "작업 표시줄에 사용량을 항상 표시"
-msgstr "Usage always visible on the taskbar"
-
-#: ui/settings.slint:70
-msgctxt "SettingsView"
-msgid "메뉴 막대에 사용량을 항상 표시"
-msgstr "Usage always visible in the menu bar"
-
 #: ui/settings.slint:139
 msgctxt "SettingsView"
 msgid "남은 양"
@@ -72,16 +62,6 @@ msgstr "Reset"
 msgctxt "SettingsView"
 msgid "{} 설정 초기화"
 msgstr "Reset {} settings"
-
-#: ui/settings.slint:147
-msgctxt "SettingsView"
-msgid "위젯 표시, 위치, 표시 값, 글자 색, 막대 길이를 기본값으로 되돌림"
-msgstr "Widget visibility, position, shown value, text color and bar length go back to defaults"
-
-#: ui/settings.slint:147
-msgctxt "SettingsView"
-msgid "표시 값, 줄 수, 글자 색을 기본값으로 되돌림"
-msgstr "The shown value, rows and text color go back to defaults"
 
 #: ui/settings.slint:147
 msgctxt "SettingsView"
@@ -227,16 +207,6 @@ msgctxt "SettingsView"
 msgid "계정별 알림"
 msgstr "Alerts by account"
 
-#: ui/settings.slint:243
-msgctxt "SettingsView"
-msgid "작업 표시줄 위젯 표시"
-msgstr "Show taskbar widget"
-
-#: ui/settings.slint:246
-msgctxt "SettingsView"
-msgid "미리 보기"
-msgstr "Preview"
-
 #: ui/settings.slint:253
 msgctxt "SettingsView"
 msgid "위치"
@@ -272,20 +242,10 @@ msgctxt "SettingsView"
 msgid "오른쪽"
 msgstr "Right"
 
-#: ui/settings.slint:267
-msgctxt "SettingsView"
-msgid "모양"
-msgstr "Appearance"
-
 #: ui/settings.slint:268
 msgctxt "SettingsView"
 msgid "표시 값"
 msgstr "Shown value"
-
-#: ui/settings.slint:268
-msgctxt "SettingsView"
-msgid "위젯을 우클릭해도 전환 가능"
-msgstr "Can also be switched by right-clicking the widget"
 
 #: ui/settings.slint:268
 msgctxt "SettingsView"
@@ -441,11 +401,6 @@ msgstr "When off, only labels and values are shown"
 msgctxt "SettingsView"
 msgid "막대 길이"
 msgstr "Bar length"
-
-#: ui/settings.slint:278
-msgctxt "SettingsView"
-msgid "작업 표시줄 위젯에서 남은 시간이 보일 때 적용. 기본 {}px"
-msgstr "Taskbar widget length when showing time left. Default {}px"
 
 #: ui/settings.slint:288
 msgctxt "SettingsView"
@@ -767,11 +722,6 @@ msgctxt "Stepper"
 msgid "늘리기"
 msgstr "Increase"
 
-#: ui/components.slint:121 ui/components.slint:126
-msgctxt "BarLength"
-msgid "위젯 막대 길이"
-msgstr "Widget bar length"
-
 #: ui/components.slint:138 ui/components.slint:139
 msgctxt "LeadInput"
 msgid "시간"
@@ -1074,28 +1024,13 @@ msgstr "Collapse"
 
 #: ui/components.slint:890
 msgctxt "AccountCard"
-msgid "로그인 만료 · 다시 로그인하면 사용량 표시"
-msgstr "Signed out · Usage appears after you sign in again"
-
-#: ui/components.slint:890
-msgctxt "AccountCard"
 msgid "사용량 정보 없음"
 msgstr "No usage data"
-
-#: ui/components.slint:926
-msgctxt "AccountCard"
-msgid "폴더"
-msgstr "Folder"
 
 #: ui/components.slint:928
 msgctxt "AccountCard"
 msgid "지금 확인"
 msgstr "Check now"
-
-#: ui/components.slint:929
-msgctxt "AccountCard"
-msgid "다시 로그인"
-msgstr "Log in again"
 
 #: ui/components.slint:929
 msgctxt "AccountCard"
@@ -1462,14 +1397,6 @@ msgid "화면 위젯"
 msgstr "On-screen widget"
 
 msgctxt "SettingsView"
-msgid "화면 위젯 표시"
-msgstr "Show on-screen widget"
-
-msgctxt "SettingsView"
-msgid "다른 창 위에 항상 표시. 끌어서 이동, 더블클릭하면 설정, 우클릭하면 메뉴"
-msgstr "Always on top of other windows. Drag to move, double-click for settings, right-click for the menu"
-
-msgctxt "SettingsView"
 msgid "크기"
 msgstr "Size"
 
@@ -1492,3 +1419,63 @@ msgstr "Opacity"
 msgctxt "SettingsView"
 msgid "낮을수록 뒤의 창이 비쳐 보임"
 msgstr "Lower values let the windows behind show through"
+
+msgctxt "SettingsView"
+msgid "작업 표시줄 위젯"
+msgstr "Taskbar widget"
+
+msgctxt "SettingsView"
+msgid "자리가 모자라 숨겨짐"
+msgstr "Hidden, not enough room"
+
+msgctxt "SettingsView"
+msgid "작업 표시줄 안에 표시"
+msgstr "Inside the taskbar"
+
+msgctxt "SettingsView"
+msgid "다른 창 위에 항상 표시"
+msgstr "Always on top"
+
+msgctxt "SettingsView"
+msgid "작업 표시줄 위젯 미리 보기"
+msgstr "Taskbar widget preview"
+
+msgctxt "SettingsView"
+msgid "메뉴 막대 미리 보기"
+msgstr "Menu bar preview"
+
+msgctxt "SettingsView"
+msgid "공통 모양"
+msgstr "Shared appearance"
+
+msgctxt "SettingsView"
+msgid "남은 시간이 보일 때 적용 · 기본 {}px"
+msgstr "Length when showing time left · default {}px"
+
+msgctxt "SettingsView"
+msgid "처음 위치로"
+msgstr "Reset position"
+
+msgctxt "SettingsView"
+msgid "끌어서 이동. 더블클릭하면 설정, 우클릭하면 메뉴"
+msgstr "Drag to move. Double-click for settings, right-click for the menu"
+
+msgctxt "SettingsView"
+msgid "작업 표시줄과 다른 창 위에 사용량 표시"
+msgstr "Usage on the taskbar and on top of other windows"
+
+msgctxt "SettingsView"
+msgid "메뉴 막대와 다른 창 위에 사용량 표시"
+msgstr "Usage in the menu bar and on top of other windows"
+
+msgctxt "SettingsView"
+msgid "작업 표시줄 위젯, 화면 위젯, 모양, 글자 색을 기본값으로 되돌림"
+msgstr "Resets the taskbar widget, on-screen widget, appearance and text colors to defaults"
+
+msgctxt "SettingsView"
+msgid "메뉴 막대, 화면 위젯, 모양, 글자 색을 기본값으로 되돌림"
+msgstr "Resets the menu bar, on-screen widget, appearance and text colors to defaults"
+
+msgctxt "SettingsView"
+msgid "작업 표시줄 위젯을 우클릭해도 전환 가능"
+msgstr "Right-clicking the taskbar widget also switches"
