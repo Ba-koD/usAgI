@@ -1785,7 +1785,7 @@ fn mock_snapshot(now: f64) -> Snapshot {
         let p = i as f64;
         let meter = |label: &str, ratio: f64, resets_in: f64| Meter { label: label.into(), ratio, resets_at: Some(now + resets_in), exact: true };
         let (id, name, meters) = if acc.is_claude() {
-            (ProviderId::Claude, "Claude", vec![meter("5시간", wave(0.62, p), 2.2 * HOUR), meter("주간", wave(0.38, p + 1.0), 4.0 * DAY)])
+            (ProviderId::Claude, "Claude", vec![meter("5시간", wave(0.62, p), 2.2 * HOUR), meter("주간", wave(0.38, p + 1.0), 4.0 * DAY), meter("Fable 주간", wave(0.15, p + 2.0), 4.0 * DAY)])
         } else if acc.is_antigravity() {
             // 모델 그룹 두 개 (Gemini는 5시간·주간, Claude·GPT 그룹은 이름을 붙임)
             (ProviderId::Antigravity, "Antigravity", vec![
