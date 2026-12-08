@@ -142,11 +142,11 @@ pub(crate) fn go(state: &mut State, target: Target, ids: &[String], to: usize) -
     true
 }
 
-/// 다음 계정으로 (마지막이면 처음으로). `back`은 이전 계정으로. 넘길 계정이 없으면 false
-pub(crate) fn turn(state: &mut State, target: Target, ids: &[String], back: bool) -> bool {
+/// 다음 계정으로 (마지막이면 처음으로). 넘길 계정이 없으면 false
+pub(crate) fn turn(state: &mut State, target: Target, ids: &[String]) -> bool {
     let accounts: Vec<_> = ids.iter().map(|id| (id.as_str(), None)).collect();
     let Some(pages) = pages(state, target, &accounts, "") else { return false };
-    go(state, target, ids, (pages.current + if back { ids.len() - 1 } else { 1 }) % ids.len())
+    go(state, target, ids, (pages.current + 1) % ids.len())
 }
 
 /// 고를 수 있는 가장 많은 줄 수
@@ -351,21 +351,17 @@ mod tests {
         let ids = ["a", "b", "c"].map(String::from);
         let at = |s: &State, target, ids: &[&str]| pages(s, target, &ids.iter().map(|id| (*id, None)).collect::<Vec<_>>(), "").map(|p| p.current);
         let mut s = state(json!({}));
-        assert!(!turn(&mut s, Target::Screen, &ids, false), "기본은 모두 보기");
+        assert!(!turn(&mut s, Target::Screen, &ids), "기본은 모두 보기");
         s.set_pref("screenWidgetView", json!("one"));
         assert_eq!(at(&s, Target::Screen, &["a", "b", "c"]), Some(0));
         for next in [1, 2, 0, 1] {
-            assert!(turn(&mut s, Target::Screen, &ids, false));
+            assert!(turn(&mut s, Target::Screen, &ids));
             assert_eq!(at(&s, Target::Screen, &["a", "b", "c"]), Some(next));
-        }
-        for previous in [0, 2, 1] {
-            assert!(turn(&mut s, Target::Screen, &ids, true));
-            assert_eq!(at(&s, Target::Screen, &["a", "b", "c"]), Some(previous));
         }
         assert_eq!(at(&s, Target::Bar, &["a", "b", "c"]), None, "다른 위젯은 그대로 모두 보기");
         assert_eq!(at(&s, Target::Screen, &["b", "a"]), Some(0), "순서를 바꿔도 보던 계정");
         assert_eq!(at(&s, Target::Screen, &["a", "c"]), Some(0), "보던 계정이 빠지면 첫 계정");
-        assert!(!turn(&mut s, Target::Screen, &ids[..1], false), "계정이 하나면 넘길 것이 없음");
+        assert!(!turn(&mut s, Target::Screen, &ids[..1]), "계정이 하나면 넘길 것이 없음");
         // 아이콘을 눌러 바로 그 계정으로
         assert!(go(&mut s, Target::Screen, &ids, 0) && go(&mut s, Target::Screen, &ids, 2));
         assert_eq!(at(&s, Target::Screen, &["a", "b", "c"]), Some(2));
@@ -406,7 +402,7 @@ mod tests {
         let accounts: Vec<_> = ids.iter().map(|id| (id.as_str(), None)).collect();
         for name in ["Claude 1", "업무", "Claude 3", ""] {
             assert_eq!(pages(&s, Target::Screen, &accounts, "").unwrap().name, name);
-            turn(&mut s, Target::Screen, &ids, false);
+            turn(&mut s, Target::Screen, &ids);
         }
     }
 

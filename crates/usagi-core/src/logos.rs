@@ -25,6 +25,10 @@ pub fn brand_color(id: ProviderId) -> Option<(u8, u8, u8)> {
 
 /// 로고 → 알파 마스크 (size x size). 24x24 viewBox 기준.
 pub fn render(id: ProviderId, size: u32) -> Vec<u8> {
+    logo(id, size, Transform::identity())
+}
+
+fn logo(id: ProviderId, size: u32, turned: Transform) -> Vec<u8> {
     let d = match id {
         ProviderId::Claude => CLAUDE,
         ProviderId::Codex => OPENAI,
@@ -33,13 +37,24 @@ pub fn render(id: ProviderId, size: u32) -> Vec<u8> {
     let mut c = Canvas::new(size, 24.0);
     if let Some(path) = parse_svg_path(d) {
         let s = size as f32 / 24.0;
-        c.fill_path(&path, true, Transform::from_scale(s, s));
+        // Antigravity 그림은 24칸을 다 채우지 않아서, 다른 로고와 같은 크기로 보이게 가운데를 두고 키움
+        let k = if id == ProviderId::Antigravity { 1.15 } else { 1.0 };
+        let full = Transform::from_translate(-12.0, -12.0).post_scale(k, k).post_translate(12.0, 12.0);
+        c.fill_path(&path, true, full.post_concat(turned).post_scale(s, s));
     }
     c.alpha()
 }
 
-/// 화면 위젯의 설정 단추: 톱니바퀴 → 알파 마스크 (size x size). 24x24 기준
-pub fn gear(size: u32) -> Vec<u8> {
+/// 로고가 톱니바퀴(설정)로 바뀌는 한 장면 (`t` 0..1) → 로고와 톱니바퀴의 알파 마스크. 로고가 돌며 작아지고 톱니바퀴가 돌며 커짐
+pub fn gear_turn(id: ProviderId, size: u32, t: f32) -> [Vec<u8>; 2] {
+    let e = t * t * (3.0 - 2.0 * t);
+    let turned = |degrees: f32, k: f32| Transform::from_translate(-12.0, -12.0).post_rotate(degrees).post_scale(k, k).post_translate(12.0, 12.0);
+    let faded = |mask: Vec<u8>, alpha: f32| mask.into_iter().map(|a| (a as f32 * alpha.clamp(0.0, 1.0)).round() as u8).collect();
+    [faded(logo(id, size, turned(70.0 * e, 1.0 - 0.45 * e)), 1.0 - 1.5 * e), faded(gear(size, turned(70.0 * (e - 1.0), 0.55 + 0.45 * e)), 1.3 * e)]
+}
+
+/// 톱니바퀴 → 알파 마스크 (size x size). 24x24 기준
+fn gear(size: u32, turned: Transform) -> Vec<u8> {
     let mut c = Canvas::new(size, 24.0);
     let mut teeth = PathBuilder::new();
     for tooth in 0..8 {
@@ -50,7 +65,7 @@ pub fn gear(size: u32) -> Vec<u8> {
         }
     }
     teeth.close();
-    let s = Transform::from_scale(size as f32 / 24.0, size as f32 / 24.0);
+    let s = turned.post_scale(size as f32 / 24.0, size as f32 / 24.0);
     if let (Some(teeth), Some(hole)) = (teeth.finish(), PathBuilder::from_circle(12.0, 12.0, 3.8)) {
         c.fill_path(&teeth, true, s);
         c.fill_path(&hole, false, s);
@@ -279,6 +294,10 @@ mod tests {
             let filled = a.iter().filter(|&&v| v > 128).count();
             assert!(filled > 150 && filled < 32 * 32 - 100, "{id:?}: {filled}");
         }
+        let [logo, gear] = gear_turn(ProviderId::Codex, 32, 0.0);
+        assert!(logo == render(ProviderId::Codex, 32) && gear.iter().all(|&a| a == 0));
+        let [logo, gear] = gear_turn(ProviderId::Codex, 32, 1.0);
+        assert!(logo.iter().all(|&a| a == 0) && gear.iter().filter(|&&a| a > 128).count() > 150);
         let p = parse_svg_path(OPENAI).unwrap();
         let b = p.bounds();
         assert!(b.left() > -1.0 && b.right() < 25.0 && b.top() > -1.0 && b.bottom() < 25.0, "{b:?}");

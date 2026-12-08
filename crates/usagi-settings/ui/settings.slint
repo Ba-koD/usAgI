@@ -341,7 +341,7 @@ export component SettingsView inherits Window {
                         if root.page == 1 && !root.card && root.windows: PlaceCard {
                             dim: !Widgets.live;
                             cells: 3; stacked: root.small;
-                            note: root.prefs.bar-one ? @tr("클릭하면 다음 계정, 더블클릭하면 설정") : "";
+                            note: root.prefs.bar-one ? @tr("클릭하면 다음 계정, 로고를 누르면 설정") : @tr("로고를 누르면 설정");
                             titles: [@tr("모니터"), @tr("작업 표시줄 내 위치"), @tr("계정 보기")];
                             icons: [@image-url("icons/monitor.svg"), @image-url("icons/side.svg"), @image-url("icons/people.svg")];
                             Dropdown { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; label: @tr("위젯을 표시할 모니터"); enabled: Widgets.live;
@@ -364,8 +364,8 @@ export component SettingsView inherits Window {
                         if root.page == 1 && root.card: PlaceCard {
                             dim: !Widgets.live;
                             cells: 4;
-                            note: root.prefs.screen-one ? @tr("클릭하면 다음 계정, 아래 아이콘을 누르면 그 계정. 끌어서 이동, 톱니바퀴를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시")
-                                : @tr("끌어서 이동, 톱니바퀴를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시");
+                            note: root.prefs.screen-one ? @tr("클릭하면 다음 계정, 아래 아이콘을 누르면 그 계정. 끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시")
+                                : @tr("끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시");
                             titles: [@tr("크기"), @tr("불투명도"), @tr("계정 보기"), @tr("위치")];
                             icons: [@image-url("icons/resize.svg"), @image-url("icons/opacity.svg"), @image-url("icons/people.svg"), @image-url("icons/move.svg")];
                             SliderInput { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; height: 36px; track: parent.at[0].w - 144px;

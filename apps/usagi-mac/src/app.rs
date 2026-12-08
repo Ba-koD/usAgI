@@ -42,6 +42,9 @@ pub enum UserEvent {
     FrontApp,
 }
 
+/// 위젯이 움직이는 동안의 장면 간격
+const FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+
 pub enum UpdateEvent {
     Checked(Result<Option<Release>, String>, bool),
     Downloaded(Release, Result<std::path::PathBuf, String>, bool),
@@ -57,6 +60,10 @@ struct App {
     /// 다른 창 위에 떠 있는 카드 (켰을 때만)
     screen: Option<ScreenWidget>,
     title_sig: String,
+    /// 메뉴 막대에 넣은 그림의 배치와, 하나씩 볼 때의 계정
+    title: Option<(std::rc::Rc<crate::title::Layout>, Option<String>)>,
+    /// 메뉴 막대에서 계정을 넘기는 중이면 나가는 계정의 그림과 시작한 때
+    title_turn: Option<(std::rc::Rc<crate::title::Layout>, Instant)>,
     menu_sig: String,
     settings: Option<SettingsWindow>,
     /// 설정 창에 마지막으로 보낸 메뉴 막대 미리 보기 (같으면 다시 그리지 않음)
@@ -160,6 +167,8 @@ pub fn run() {
         menu: base_menu(),
         screen: None,
         title_sig: String::new(),
+        title: None,
+        title_turn: None,
         menu_sig: String::new(),
         settings: None,
         preview_sent: std::cell::Cell::new(0),
@@ -167,6 +176,8 @@ pub fn run() {
     };
 
     let mut scheduled_tick: Option<Instant> = None;
+    // 위젯이 움직이는 동안 다음 장면을 그릴 때
+    let mut next_frame: Option<Instant> = None;
     event_loop.run(move |event, _, control_flow| {
         let _instance = &instance;
         match event {
@@ -215,15 +226,15 @@ pub fn run() {
                     app.refresh_screen_widget();
                 }
                 Action::Click => {
-                    app.turn_account(Target::Screen, false);
+                    app.turn_account(Target::Screen);
                 }
                 Action::RightClick => app.toggle_values(Target::Screen),
-                // 하나씩 볼 때는 첫 클릭이 이미 다음 계정을 보였으므로 되돌리고 열기
-                Action::DoubleClick => {
-                    app.turn_account(Target::Screen, true);
-                    app.open_settings();
+                Action::Settings => app.open_settings(),
+                Action::Hover(over) => {
+                    if let Some(card) = &mut app.screen {
+                        card.hover(over);
+                    }
                 }
-                Action::Gear => app.open_settings(),
                 Action::Account(i) => app.go_to_account(i),
             },
             Event::UserEvent(UserEvent::FrontApp) => app.sync_card_stack(),
@@ -243,6 +254,11 @@ pub fn run() {
                 };
                 app.run(fx);
             }
+            Event::MainEventsCleared => {
+                if next_frame.is_none_or(|at| Instant::now() >= at) {
+                    next_frame = app.animate().then(|| Instant::now() + FRAME);
+                }
+            }
             _ => {}
         }
         if app.exit {
@@ -256,7 +272,7 @@ pub fn run() {
             scheduled_tick = app.ctl.next_tick_delay(time::now()).and_then(|delay| Instant::now().checked_add(delay)).map(|next| {
                 scheduled_tick.map_or(next, |previous| previous.min(next))
             });
-            *control_flow = scheduled_tick.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+            *control_flow = scheduled_tick.into_iter().chain(next_frame).min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         }
     });
 }
@@ -435,10 +451,10 @@ impl App {
         crate::title::Content { parts, pages }
     }
 
-    /// 하나씩 볼 때 다음(`back`은 이전) 계정으로. 넘길 계정이 없으면 false
-    fn turn_account(&mut self, target: Target, back: bool) -> bool {
+    /// 하나씩 볼 때 다음 계정으로. 넘길 계정이 없으면 false
+    fn turn_account(&mut self, target: Target) -> bool {
         let ids: Vec<String> = self.title_parts(target, time::now()).into_iter().map(|p| p.id).collect();
-        let fx = self.ctl.turn_account(target, &ids, back);
+        let fx = self.ctl.turn_account(target, &ids);
         let turned = !fx.is_empty();
         self.run(fx);
         turned
@@ -460,9 +476,13 @@ impl App {
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         let sig = content.sig() + if dark { "D" } else { "L" };
         if sig != self.title_sig {
-            if let Some(t) = &self.tray {
-                crate::title::apply(t, &content, dark);
+            let layout = crate::title::menubar(&content, dark);
+            let account = content.pages.as_ref().and(content.parts.first()).map(|p| p.id.clone());
+            if let Some((old, _)) = self.title.take().filter(|(_, old)| old.is_some() && account.is_some() && *old != account) {
+                self.title_turn = Some((old, Instant::now()));
             }
+            self.title = Some((layout, account));
+            self.draw_title();
             // 진단: 메뉴 막대에 보인 글자 (바뀔 때만)
             let text = content
                 .parts
@@ -495,6 +515,27 @@ impl App {
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id("quit", usagi_core::tr!("usAgI 종료", "Quit usAgI"), true, None));
         self.menu = menu;
+    }
+
+    fn draw_title(&mut self) {
+        let turn = self.title_turn.take().and_then(|(old, start)| Some((old, usagi_core::motion::turn(start)?, start)));
+        if let (Some(tray), Some((layout, _))) = (&self.tray, &self.title) {
+            crate::title::apply(tray, layout, turn.as_ref().map(|(old, step, _)| (old.clone(), *step)));
+        }
+        self.title_turn = turn.map(|(old, _, start)| (old, start));
+    }
+
+    /// 움직이는 위젯의 다음 장면을 그림. 더 움직일 것이 없으면 false
+    fn animate(&mut self) -> bool {
+        let moving = |app: &Self| (app.title_turn.is_some(), app.screen.as_ref().is_some_and(ScreenWidget::animating));
+        let (title, card) = moving(self);
+        if title {
+            self.draw_title();
+        }
+        if card {
+            self.refresh_screen_widget();
+        }
+        moving(self) != (false, false)
     }
 
     /// 앞에 있는 앱이 바뀔 때마다 알림을 받음 (앱이 끝날 때까지)
@@ -562,7 +603,7 @@ impl App {
         if let Some(t) = &self.tray {
             crate::title::unhighlight(t);
         }
-        if self.turn_account(Target::Bar, false) {
+        if self.turn_account(Target::Bar) {
             return;
         }
         self.toggle_values(Target::Bar);
@@ -672,7 +713,7 @@ pub fn notify(title: &str, msg: &str) {
     }
 }
 
-/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, fable, lines=<줄 수>, mixed(계정마다 다른 모양), graphs(그래프마다 다른 모양), screen, page=<계정 번호>, named, focus=<codex 또는 codex:5h>)
+/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, fable, lines=<줄 수>, mixed(계정마다 다른 모양), graphs(그래프마다 다른 모양), screen, page=<계정 번호>, named, turn=<전환 0..1, 첫 계정에서 넘어옴>, gear=<톱니바퀴 0..1>, focus=<codex 또는 codex:5h>)
 #[cfg(debug_assertions)]
 pub fn write_menubar_preview(args: &[String]) {
     use crate::title::{Bar, Item, Part};
@@ -724,14 +765,27 @@ pub fn write_menubar_preview(args: &[String]) {
     }
     // 하나씩 보기: page=<지금 계정 번호>
     let mut content = crate::title::Content { parts, pages: None };
+    let number = |name: &str| args.iter().find_map(|a| a.strip_prefix(name)).and_then(|v| v.parse::<f32>().ok());
+    let mut turned = None;
     if let Some(current) = args.iter().find_map(|a| a.strip_prefix("page=")).and_then(|v| v.parse::<usize>().ok()).filter(|p| *p < content.parts.len()) {
         content.pages = Some(widget_graphs::Pages { current, name: if has("named") { "업무용 계정".into() } else { String::new() }, levels: content.parts.iter().map(|p| p.level).collect() });
-        if !has("screen") {
+        if let Some(t) = number("turn=").or_else(|| has("screen").then(|| number("gear=").map(|_| 1.0)).flatten()) {
+            let step = usagi_core::motion::step(t);
+            if has("screen") {
+                turned = crate::screen_widget::preview_turn(&content, 0, !has("light"), step, number("gear=").unwrap_or(0.0));
+            } else {
+                let pages = |current| content.pages.clone().map(|p| widget_graphs::Pages { current, ..p });
+                let mut one = |at: usize, pages| crate::title::Content { parts: vec![content.parts.remove(at)], pages };
+                let (old_pages, new_pages) = (pages(0), pages(current));
+                let new = one(current, new_pages);
+                turned = crate::title::preview_turn(&one(0, old_pages), &new, !has("light"), step);
+            }
+        } else if !has("screen") {
             content.parts = vec![content.parts.swap_remove(current)];
         }
     }
     let focus = args.iter().find_map(|a| a.strip_prefix("focus=")).unwrap_or("-").to_string();
-    let image = if has("screen") { crate::screen_widget::preview(&content, 1.0, !has("light"), &focus) } else { crate::title::preview(&content, !has("light"), &focus) };
+    let image = if turned.is_some() { turned } else if has("screen") { crate::screen_widget::preview(&content, 1.0, !has("light"), &focus) } else { crate::title::preview(&content, !has("light"), &focus) };
     let Some(p) = image else {
         eprintln!("미리 보기 실패");
         return;

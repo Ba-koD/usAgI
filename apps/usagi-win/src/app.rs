@@ -31,7 +31,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Ole::OleInitialize;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -108,9 +109,6 @@ struct App {
     /// 위젯 내용을 다시 계산해야 함 (사용량·설정이 바뀜). 아니면 1초에 한 번만.
     widget_dirty: bool,
     last_widget: f64,
-    /// 위젯을 마지막으로 누른 시각 (GetMessageTime)과, 그 클릭으로 다음 계정을 보였는지
-    pressed: u32,
-    turned: bool,
     /// 설정 창에 마지막으로 보낸 위젯 미리 보기 (같으면 다시 보내지 않음). 0 = 보낸 적 없음
     preview_sent: std::cell::Cell<u64>,
     /// 설정 창에 마지막으로 보낸 위젯 자리 부족 상태
@@ -300,10 +298,10 @@ impl App {
         Content { sections, pages, rabbit: None, ink: self.ink }
     }
 
-    /// 하나씩 보는 위젯을 다음(`back`은 이전) 계정으로. 넘길 계정이 없으면 false
-    fn turn_account(&mut self, target: Target, back: bool) -> bool {
+    /// 하나씩 보는 위젯을 다음 계정으로. 넘길 계정이 없으면 false
+    fn turn_account(&mut self, target: Target) -> bool {
         let ids: Vec<String> = self.widget_sections(target, time::now()).into_iter().map(|s| s.key).collect();
-        let fx = self.ctl.turn_account(target, &ids, back);
+        let fx = self.ctl.turn_account(target, &ids);
         let turned = !fx.is_empty();
         self.run(fx);
         turned
@@ -320,26 +318,6 @@ impl App {
     fn toggle_values(&mut self, target: Target) {
         let fx = self.ctl.toggle_mode(target);
         self.run(fx);
-    }
-
-    fn press(&mut self) {
-        self.pressed = unsafe { GetMessageTime() } as u32;
-        self.turned = false;
-    }
-
-    /// 더블클릭하면 설정 창. 하나씩 볼 때는 첫 클릭이 이미 다음 계정을 보였으므로 되돌리고 열기.
-    /// 계정을 이어서 넘기는 클릭은 더블클릭보다 느려서, 느리게 두 번 누른 것이면 false
-    fn double_click(&mut self, target: Target) -> bool {
-        if self.turned {
-            let (now, limit) = unsafe { (GetMessageTime() as u32, GetDoubleClickTime() * 3 / 5) };
-            if now.wrapping_sub(self.pressed) > limit {
-                return false;
-            }
-            self.turn_account(target, true);
-            self.turned = false;
-        }
-        self.open_settings();
-        true
     }
 
     /// 설정 창에 보낼 위젯 미리 보기 그림과 실제 위젯의 자리 부족 상태
@@ -394,7 +372,7 @@ impl App {
         // 위젯: 값이 차오르는 중이거나 내용이 바뀌었을 때만 매 틱 다시 계산, 평소엔 1초에 한 번 (남은 시간 글자)
         let bar_on = self.widgets.iter().any(|w| w.enabled);
         let enabled = self.screen.is_some() || bar_on;
-        let animating = self.widgets.iter().any(|w| w.enabled && w.animating());
+        let animating = self.animating();
         if enabled && (self.widget_dirty || animating || now - self.last_widget >= 1.0) {
             self.widget_dirty = false;
             self.last_widget = now;
@@ -410,7 +388,7 @@ impl App {
             }
             self.push_squeeze();
         }
-        let frame_ms = if self.widgets.iter().any(|w| w.enabled && w.animating()) {
+        let frame_ms = if self.animating() {
             FAST_FRAME_MS
         } else {
             let control = if self.ctl.busy() { 0.2 } else { 1.0 };
@@ -421,6 +399,10 @@ impl App {
             self.frame_ms = frame_ms;
             unsafe { SetTimer(self.host, TIMER_ANIM, frame_ms, None) };
         }
+    }
+
+    fn animating(&self) -> bool {
+        self.widgets.iter().any(|w| w.enabled && w.animating()) || self.screen.as_ref().is_some_and(ScreenWidget::animating)
     }
 
     /// 알림: Windows 알림(토스트)으로, 설정에 따라 방해 금지 중에도 보이는 중요 알림. 안 되면 트레이 풍선.
@@ -688,20 +670,22 @@ impl App {
 
     fn handle_screen_widget(&mut self, msg: u32, lp: LPARAM) -> Option<LRESULT> {
         let at = (lp as i16 as i32, (lp >> 16) as i16 as i32);
-        let w = self.screen.as_ref()?;
-        // 단추나 아이콘을 빨리 두 번 누른 것은 더블클릭이 아님
-        let on_card = w.zone(at) == Zone::Card && w.pressed == Zone::Card;
-        if msg == WM_LBUTTONDBLCLK && on_card && self.double_click(Target::Screen) {
-            return Some(0);
-        }
-        if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
-            self.press();
-        }
         let w = self.screen.as_mut()?;
         match msg {
             WM_MOUSEACTIVATE => return Some(MA_NOACTIVATE as LRESULT),
+            // 하나씩 볼 때는 이어서 누른 것도 다음 계정
+            WM_LBUTTONDBLCLK if !w.paged() && w.zone(at) == Zone::Card => self.open_settings(),
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => w.drag_start(at),
-            WM_MOUSEMOVE => w.drag_move(),
+            WM_MOUSEMOVE | WM_MOUSELEAVE => {
+                w.drag_move();
+                let changed = w.hover((msg == WM_MOUSEMOVE).then_some(at));
+                if w.on_gear() {
+                    track_leave(w.hwnd);
+                }
+                if changed {
+                    self.redraw();
+                }
+            }
             // 놓았거나, 다른 창이 마우스를 가져가서 끌기가 끊김
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
                 match w.drag_end(msg == WM_LBUTTONUP) {
@@ -709,9 +693,11 @@ impl App {
                         self.ctl.move_screen_widget(&spot);
                         self.redraw();
                     }
-                    Some(CardRelease::Click(Zone::Card)) => self.turned = self.turn_account(Target::Screen, false),
+                    Some(CardRelease::Click(Zone::Card)) => {
+                        self.turn_account(Target::Screen);
+                    }
                     Some(CardRelease::Click(Zone::Account(i))) => self.go_to_account(i),
-                    Some(CardRelease::Click(Zone::Gear)) => self.open_settings(),
+                    Some(CardRelease::Click(Zone::Logo(_))) => self.open_settings(),
                     None => {}
                 }
             }
@@ -725,15 +711,27 @@ impl App {
     // -------------------------------------------------------------- 메시지
 
     fn handle(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
-        if self.widgets.iter().any(|w| w.hwnd == hwnd) {
+        if let Some(w) = self.widgets.iter_mut().find(|w| w.hwnd == hwnd) {
+            let at = (lp as i16 as i32, (lp >> 16) as i16 as i32);
             return match msg {
                 WM_MOUSEACTIVATE => Some(MA_NOACTIVATE as LRESULT),
-                WM_LBUTTONDBLCLK if self.double_click(Target::Bar) => Some(0),
-                // 하나씩 볼 때만 다음 계정
+                WM_MOUSEMOVE | WM_MOUSELEAVE => {
+                    let changed = w.hover((msg == WM_MOUSEMOVE).then_some(at));
+                    if w.on_gear() {
+                        track_leave(hwnd);
+                    }
+                    if changed {
+                        self.redraw();
+                    }
+                    Some(0)
+                }
+                // 로고(톱니바퀴)면 설정, 하나씩 볼 때는 다음 계정, 모두 볼 때는 더블클릭이 설정
                 WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-                    self.press();
-                    self.turned = self.turn_account(Target::Bar, false);
-                    self.turned.then_some(0)
+                    w.press(at);
+                    if w.on_gear() || (!self.turn_account(Target::Bar) && msg == WM_LBUTTONDBLCLK) {
+                        self.open_settings();
+                    }
+                    Some(0)
                 }
                 WM_RBUTTONUP => {
                     self.toggle_values(Target::Bar);
@@ -969,6 +967,12 @@ fn create_popup(title: &str) -> HWND {
     create_layered(title, WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP, null_mut())
 }
 
+/// 마우스가 창을 벗어나면 WM_MOUSELEAVE를 한 번 받음
+fn track_leave(hwnd: HWND) {
+    let mut track = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+    unsafe { TrackMouseEvent(&mut track) };
+}
+
 fn create_layered(title: &str, ex: u32, style: u32, parent: HWND) -> HWND {
     unsafe {
         CreateWindowExW(WS_EX_LAYERED | ex, wide(WIDGET_CLASS).as_ptr(), wide(title).as_ptr(), style, 0, 0, 1, 1, parent, null_mut(), GetModuleHandleW(null()), null())
@@ -1089,8 +1093,6 @@ pub fn run(start: Start) {
         last_control_tick: 0.0,
         widget_dirty: true,
         last_widget: 0.0,
-        pressed: 0,
-        turned: false,
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     APP.with(|cell| {

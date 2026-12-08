@@ -8,8 +8,9 @@
 //!   한쪽이 멈추면 같이 멈출 수 있음. 대신 1초마다 + 전경 창 변경 때 위치/맨 위를 다시 맞춤.
 //! - 기준점: TrayNotifyWnd(알림 영역, ^ 포함)의 왼쪽 끝. 모니터·DPI·작업 표시줄 재생성 모두 따라감.
 //! - 자동 숨김으로 내려가 있거나 전체 화면 앱 중이면 숨김. 자리가 모자라면 좁은 모양 → 그래도 없으면 숨김.
-//! - 더블클릭: 설정 창, 우클릭: 퍼센트 ↔ 남은 시간 (둘 다 보는 중이면 순서 바꾸기). 포커스는 가져가지 않음.
-//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정. 왼쪽 점은 계정마다 가장 많이 쓴 그래프의 색.
+//! - 로고에 마우스를 올리면 톱니바퀴로 바뀌고, 누르면 설정 창. 우클릭: 퍼센트 ↔ 남은 시간 (둘 다 보는 중이면 순서 바꾸기). 포커스는 가져가지 않음.
+//! - 모두 볼 때는 어디든 더블클릭해도 설정 창.
+//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정 (위로 밀리며 바뀜). 왼쪽 점은 계정마다 가장 많이 쓴 그래프의 색.
 
 use crate::win::{self, Align, FontSpec, Image, Rgb, TextRenderer};
 use std::collections::HashMap;
@@ -17,6 +18,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use tiny_skia::{LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use usagi_core::animator::Pose;
 use usagi_core::engine::ProviderId;
+use usagi_core::motion::{self, Gear, Step};
 use usagi_core::widget_graphs::{per_column, Pages};
 use usagi_core::widget_look::{Look, Show};
 use usagi_core::{logos, rabbit, texts};
@@ -27,6 +29,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 // 논리 크기 (96 DPI 기준 px)
 const PAD: f32 = 6.0;
+/// 누른 자리에서 이만큼 안이면 손이 흔들린 것
+const REST: f32 = 8.0;
 const RABBIT_W: f32 = 30.0;
 /// 칸 안에서 막대가 시작하는 위치 (로고·라벨 뒤)
 const BAR_X: f32 = 72.0;
@@ -262,8 +266,12 @@ struct Cols {
 
 impl Cols {
     /// 남은 시간 표시에서 설정 길이, 퍼센트 표시에서는 그보다 김. `column`은 같은 열의 그래프들:
-    /// 열 너비를 채우되, 막대 길이를 짧게 정한 그래프는 그 차이만큼 짧게
+    /// 열 너비를 채우되, 막대 길이를 짧게 정한 그래프는 그 차이만큼 짧게. 정한 길이가 같으면 표시 값이 달라도 같은 길이
     fn bar(&self, column: &[Cols]) -> f32 {
+        column.iter().filter(|c| c.set == self.set).map(|c| c.longest_bar(column)).fold(f32::MAX, f32::min)
+    }
+
+    fn longest_bar(&self, column: &[Cols]) -> f32 {
         let widest = |of: fn(&Cols) -> f32| column.iter().map(of).fold(0.0, f32::max);
         let room = |full: f32| full - VALUE_GAP - self.value - 2.0;
         (room(widest(|c| c.full)) - (widest(|c| c.set) - self.set)).max(room(self.full)).max(BAR_MIN)
@@ -273,6 +281,13 @@ impl Cols {
 /// 값 표시 방식 전환 애니메이션
 struct Switch {
     from: OldValues,
+    start: std::time::Instant,
+}
+
+/// 계정을 넘기는 중: 나가는 계정의 그림과 그때의 자리
+struct Turn {
+    img: Image,
+    place: Place,
     start: std::time::Instant,
 }
 
@@ -322,12 +337,6 @@ struct Place {
     dx: i32,
 }
 
-/// 계정을 넘겨 좁아질 때 창 너비: 마우스가 올라가 있는 동안은 그대로 두어, 이어서 누른 클릭(더블클릭)이 위젯 밖에 떨어지지 않게
-fn held_width(old: &Place, (x, y): (i32, i32), need: i32, avail: i32) -> i32 {
-    let over = (old.x..old.x + old.w).contains(&x) && (old.y..old.y + old.h).contains(&y);
-    if over { need.max(old.w.min(avail)) } else { need }
-}
-
 pub struct Widget {
     pub hwnd: HWND,
     /// 이 위젯이 붙는 작업 표시줄 (주: Shell_TrayWnd, 보조: Shell_SecondaryTrayWnd)
@@ -353,6 +362,12 @@ pub struct Widget {
     easing: bool,
     last_tick: Option<std::time::Instant>,
     switch: Option<Switch>,
+    turn: Option<Turn>,
+    gear: Gear,
+    /// 로고마다 누를 수 있는 가로 범위 (창 안 좌표)
+    logo_at: Vec<(i32, i32)>,
+    /// 마지막으로 누른 자리 (화면 좌표). 계정을 넘기면 로고가 마우스 밑으로 올 수 있어서, 여기서 벗어나야 톱니바퀴로 바뀜
+    rest: Option<(i32, i32)>,
     /// 칸·그래프마다의 너비 (`content.sections`와 그 `rows`와 같은 순서). 값 칸은 표시 값을 바꾸면 부드럽게 따라가고, 막대는 그만큼 줄고 늚
     cols: Vec<Vec<Cols>>,
     /// 작업 표시줄 높이 (논리 px). 줄이 많으면 글자를 이 높이에 맞춤
@@ -397,6 +412,10 @@ impl Widget {
             easing: false,
             last_tick: None,
             switch: None,
+            turn: None,
+            gear: Gear::default(),
+            logo_at: Vec::new(),
+            rest: None,
             cols: Vec::new(),
             height: 48.0,
             labels: Vec::new(),
@@ -488,7 +507,28 @@ impl Widget {
 
     /// 움직이는 중이면 true (그동안 앱이 틱을 촘촘하게)
     pub fn animating(&self) -> bool {
-        self.easing || self.switch.is_some()
+        self.easing || self.switch.is_some() || self.turn.is_some() || self.gear.moving()
+    }
+
+    /// 마우스가 움직인 자리 (창 안 좌표), 위젯을 벗어났으면 None. 다시 그려야 하면 true
+    pub fn hover(&mut self, at: Option<(i32, i32)>) -> bool {
+        let Some(place) = self.place else { return false };
+        let near = |(x, y): (i32, i32)| self.rest.is_some_and(|r| (place.x + x - r.0).abs().max((place.y + y - r.1).abs()) as f32 <= REST * place.scale);
+        if !at.is_some_and(near) {
+            self.rest = None;
+        }
+        let at = at.filter(|_| self.rest.is_none());
+        self.gear.hover(at.and_then(|(x, _)| self.logo_at.iter().position(|(from, to)| (*from..*to).contains(&x))))
+    }
+
+    /// 마우스를 올린 로고가 톱니바퀴로 바뀌어 있음
+    pub fn on_gear(&self) -> bool {
+        self.gear.is_over()
+    }
+
+    /// 톱니바퀴가 아닌 자리를 누름
+    pub fn press(&mut self, (x, y): (i32, i32)) {
+        self.rest = self.place.map(|p| (p.x + x, p.y + y));
     }
 
     /// 전환 진행도 0..1 (전환 중이 아니면 None)
@@ -559,6 +599,17 @@ impl Widget {
             return;
         }
         (self.height, self.measured) = (height, measured);
+        self.gear.tick();
+        if let Some((old, place)) = self.content.take().zip(self.place) {
+            let account = |c: &Content| c.pages.as_ref().and(c.sections.first()).map(|s| s.key.clone());
+            if account(&old).zip(account(&content)).is_some_and(|(a, b)| a != b) {
+                self.turn = Some(Turn { img: self.draw_layout(&old, &place, None), place, start: std::time::Instant::now() });
+            }
+            self.content = Some(old);
+        }
+        if self.turn.as_ref().is_some_and(|t| motion::turn(t.start).is_none()) {
+            self.turn = None;
+        }
         // 막대·퍼센트가 새 값으로 부드럽게 차오르게 (처음 켤 때는 0에서). 틱 간격과 무관하게 시간 기준.
         let now = std::time::Instant::now();
         let dt = self.last_tick.map(|t| now.duration_since(t).as_secs_f64().min(0.25)).unwrap_or(0.066);
@@ -604,7 +655,7 @@ impl Widget {
         self.labels = self.measure_labels(&content, scale);
         self.note_w = self.measure_notes(&content, scale);
         // 좁은 모양은 글자 너비에, 넓은 모양은 막대 길이 설정에 맞추므로 너비가 바뀌면 창 크기도 다시
-        let resize = self.place.is_some_and(|p| (self.width_for(&content, p.fit) * p.scale).round() as i32 != p.need);
+        let resize = self.place.is_some_and(|p| (self.width_for(&content, p.fit) * p.scale).round() as i32 != p.need || (self.turn.is_none() && p.w != p.need));
         self.easing = easing;
         // 표시 값이 바뀐 그래프는 직전 값을 기억해 두고 겹쳐 그림
         let short_now = self.place.is_some_and(|p| p.fit == Fit::Short);
@@ -744,14 +795,8 @@ impl Widget {
             } else {
                 return Spot::NoRoom;
             };
-            let w = match &self.place {
-                Some(old) if content.pages.is_some() => {
-                    let mut cursor = POINT { x: 0, y: 0 };
-                    unsafe { GetCursorPos(&mut cursor) };
-                    held_width(old, (cursor.x, cursor.y), need, avail)
-                }
-                _ => need,
-            };
+            // 계정을 넘기는 동안만 사라지는 쪽이 잘리지 않게 넓은 쪽에 맞추고, 다 넘기면 내용만큼 (보이는 곳만 눌리게)
+            let w = self.turn.as_ref().map_or(need, |t| need.max(t.place.w.min(avail)));
             let (x, dx) = if from_right { (hi - w, w - need) } else { (lo, 0) };
             Spot::At(Place { x, y: r.top, w, h: tb_h, scale, fit, need, dx })
         };
@@ -782,6 +827,8 @@ impl Widget {
         let (Some(place), Some(content)) = (self.place, self.content.as_ref()) else { return };
         let progress = self.switch_progress();
         let step = progress.map(|t| (t * 1000.0) as u32);
+        let turn = self.turn.as_ref().and_then(|t| motion::turn(t.start));
+        let step = (step, turn.map(|s| (s.into.1 * 1000.0) as u32), self.gear.shown().map(|(i, t)| (i, (t * 1000.0) as u32)));
         let col: Vec<i32> = self.cols.iter().flatten().map(|c| (c.value * 10.0) as i32).collect();
         let key = hash_of(&(format!("{:?}", content), place.w, place.h, place.fit, step, &col));
         if Some(key) == self.last_key {
@@ -795,7 +842,10 @@ impl Widget {
             _ => {
                 let from = self.switch.as_ref().map(|s| s.from.clone());
                 let tr = from.as_ref().zip(progress);
-                let img = self.draw_layout(&content, &place, tr);
+                let mut img = self.draw_layout(&content, &place, tr);
+                if let Some((turn, step)) = self.turn.as_ref().zip(turn) {
+                    img = turned(turn, &img, &place, step, content.ink);
+                }
                 self.layout = layout_key.map(|key| (key, img.clone()));
                 img
             }
@@ -873,6 +923,7 @@ impl Widget {
         let mut img = Image::new(place.w as u32, place.h as u32);
         // 알파 1: 눈에는 안 보이지만 마우스는 받도록
         img.fill(content.ink, 1);
+        self.logo_at.clear();
         let h = place.h;
         let mut x = place.dx as f32 / s + PAD + if content.rabbit.is_some() { RABBIT_W } else { 0.0 };
         if let Some(pages) = &content.pages {
@@ -897,9 +948,16 @@ impl Widget {
                 outline(&mut img, (x0 - px(5.0), px(3.0)), (px(self.sec_w(i, sec, place.fit) + 10.0), h - px(6.0)), s);
             }
             let logo_size = if place.fit == Fit::Full { px(18.0) } else { px(16.0) } as u32;
-            let logo = self.logos.entry((sec.id, logo_size)).or_insert_with(|| logos::render(sec.id, logo_size)).clone();
-            let color = logos::brand_color(sec.id).unwrap_or(content.ink);
-            img.blend_mask(x0, (h - logo_size as i32) / 2, &logo, logo_size, logo_size, color, 255);
+            let (top, color) = ((h - logo_size as i32) / 2, logos::brand_color(sec.id).unwrap_or(content.ink));
+            self.logo_at.push((x0 - px(5.0), x0 + logo_size as i32 + px(5.0)));
+            if let Some((_, t)) = self.gear.shown().filter(|g| g.0 == i) {
+                let [logo, gear] = logos::gear_turn(sec.id, logo_size, t);
+                img.blend_mask(x0, top, &logo, logo_size, logo_size, color, 255);
+                img.blend_mask(x0, top, &gear, logo_size, logo_size, content.ink, 235);
+            } else {
+                let logo = self.logos.entry((sec.id, logo_size)).or_insert_with(|| logos::render(sec.id, logo_size));
+                img.blend_mask(x0, top, logo, logo_size, logo_size, color, 255);
+            }
             // 로그아웃된 계정: 그래프 대신 "로그인 필요" (설정 창의 빨간 안내와 같은 색)
             if let Some(note) = &sec.note {
                 let tx = x + if place.fit == Fit::Full { LOGO_COL } else { COMPACT_LOGO };
@@ -954,6 +1012,18 @@ impl Widget {
         }
         img
     }
+}
+
+/// 계정을 넘기는 한 장면: 점은 제자리에서, 로고와 그래프는 위로 밀리며 바뀜
+fn turned(old: &Turn, new: &Image, place: &Place, step: Step, ink: Rgb) -> Image {
+    let mut img = Image::new(new.w, new.h);
+    img.fill(ink, 1);
+    for (src, from, (slide, alpha), dots) in [(&old.img, &old.place, step.out, 1.0 - step.into.1), (new, place, step.into, step.into.1)] {
+        let (x, split) = (from.x - place.x, from.dx + ((PAD + PAGES_W) * from.scale).round() as i32);
+        img.add(src, (x, 0), 0..split, dots);
+        img.add(src, (x, (slide * motion::SLIDE * from.scale).round() as i32), split..src.w as i32, alpha);
+    }
+    img
 }
 
 /// 디자인 확인용: 창 없이 위젯 이미지를 그림
@@ -1138,6 +1208,8 @@ mod tests {
         let mut bars = |own: Look| { let cols = w.measure_cols(&content(vec![graphs(Some(own))]), 1.0).remove(0); (cols[0].bar(&cols), cols[1].bar(&cols)) };
         let same = bars(look);
         assert_eq!(same.0, same.1);
+        let mixed = bars(Look { show: Show::Both { time_first: true }, ..look });
+        assert_eq!(mixed.0, mixed.1, "표시 값이 달라도 같은 길이");
         let default = bar_range().1;
         let longer = bars(Look { bar_px: Some(default as f64 + 40.0), ..look });
         assert!((longer.1 - longer.0 - 40.0).abs() < 2.0, "정한 길이의 차이만큼: {longer:?}");
@@ -1146,6 +1218,19 @@ mod tests {
         assert_eq!(width(vec![graphs(Some(none))]), plain, "같은 열에 막대가 있으면 너비는 그대로");
         let all_off = graphs(None).into_iter().map(|r| Row { own: Some((none, None)), ..r }).collect();
         assert!(width(vec![all_off]) < plain, "열의 막대를 모두 끄면 좁아짐");
+    }
+
+    #[test]
+    fn a_logo_that_lands_under_a_resting_mouse_stays_a_logo() {
+        let mut w = Widget::new(std::ptr::null_mut(), std::ptr::null_mut(), false, true);
+        w.place = Some(Place { x: 100, y: 0, w: 300, h: 48, scale: 1.0, fit: Fit::Full, need: 300, dx: 0 });
+        w.logo_at = vec![(12, 40)];
+        assert!(w.hover(Some((20, 20))) && w.on_gear());
+        assert!(w.hover(None) && !w.on_gear());
+        // 계정을 넘기려고 누른 뒤 손이 흔들린 것
+        w.press((20, 20));
+        assert!(!w.hover(Some((23, 18))) && !w.on_gear());
+        assert!(w.hover(Some((35, 20))) && w.on_gear(), "벗어났으면 톱니바퀴");
     }
 
     #[test]
@@ -1184,24 +1269,40 @@ mod tests {
         assert_eq!((paged(0) - one(None), paged(2)), (PAGES_W, paged(0)));
     }
 
+    /// 화면 밖에 둔 작업 표시줄 모양 창
+    fn far_taskbar(width: i32) -> HWND {
+        let bar = unsafe {
+            let (class, style) = (win::wide("STATIC"), WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+            CreateWindowExW(style, class.as_ptr(), std::ptr::null(), WS_POPUP, -30000, -30000, width, 48, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+        };
+        assert!(!bar.is_null());
+        unsafe { ShowWindow(bar, SW_SHOWNOACTIVATE) };
+        bar
+    }
+
     #[test]
-    fn the_widget_does_not_shrink_under_the_mouse() {
-        let old = Place { x: 100, y: 0, w: 300, h: 48, scale: 1.0, fit: Fit::Full, need: 300, dx: 0 };
-        assert_eq!(held_width(&old, (110, 20), 180, 900), 300);
-        assert_eq!(held_width(&old, (90, 20), 180, 900), 180, "마우스가 나가면 내용만큼");
-        assert_eq!(held_width(&old, (110, 20), 340, 900), 340, "넓어지는 것은 그대로");
-        assert_eq!(held_width(&old, (110, 20), 180, 250), 250, "남는 자리까지만");
+    fn a_shorter_account_takes_only_its_own_width() {
+        let bar = far_taskbar(3000);
+        let mut w = Widget::new(std::ptr::null_mut(), bar, true, false);
+        let mut show = |current: usize, graphs: usize| {
+            let mut c = content(vec![(0..graphs).map(|i| row(&format!("그래프{i}"), "2시간 13분", 0.5)).collect()]);
+            c.sections[0].key = format!("account-{current}");
+            c.pages = Some(Pages { current, name: String::new(), levels: vec![Some(0); 2] });
+            w.update(c);
+            w.place.map(|p| (p.w, p.need, p.x + p.w)).unwrap()
+        };
+        let (long, _, right) = show(0, 4);
+        let (held, short, _) = show(1, 1);
+        assert!(short < long && held == long, "넘기는 동안은 사라지는 쪽이 잘리지 않게: {held} {short} {long}");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(show(1, 1), (short, short, right), "다 넘기면 보이는 만큼만, 오른쪽 끝은 그대로");
+        unsafe { DestroyWindow(bar) };
     }
 
     #[test]
     fn a_narrow_taskbar_reports_how_much_the_widget_shrank() {
         // 화면 밖에 둔 작업 표시줄 모양 창에서 폭만 바꿔 봄 (보조 작업 표시줄: 오른쪽 끝 시계 자리를 뺀 만큼이 위젯 자리)
-        let bar = unsafe {
-            let (class, style) = (win::wide("STATIC"), WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
-            CreateWindowExW(style, class.as_ptr(), std::ptr::null(), WS_POPUP, -30000, -30000, 900, 48, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
-        };
-        assert!(!bar.is_null());
-        unsafe { ShowWindow(bar, SW_SHOWNOACTIVATE) };
+        let bar = far_taskbar(900);
         let mut w = Widget::new(std::ptr::null_mut(), bar, true, false);
         let shown = content(vec![vec![row("5시간", "2시간 13분", 0.5), row("주간", "6일 23시간", 0.5)]]);
         let mut at = |width: f32, bars: bool| {

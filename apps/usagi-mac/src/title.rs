@@ -19,13 +19,17 @@ use objc2_app_kit::{
     NSAppearanceCustomization, NSAttributedStringNSExtendedStringDrawing, NSAttributedStringNSStringDrawing, NSBezierPath,
     NSBitmapImageRep, NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSFont, NSFontAttributeName, NSFontWeightMedium,
     NSFontWeightSemibold, NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSStringDrawingOptions,
+    NSCompositingOperation,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSAttributedString, NSDictionary, NSString, NSUserDefaults};
 use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use tray_icon::TrayIcon;
 use usagi_core::engine::ProviderId;
+use std::ops::Range;
+use std::rc::Rc;
 use usagi_core::logos;
+use usagi_core::motion::Step;
 use usagi_core::widget_graphs::{per_column, Pages};
 use usagi_core::widget_look::Show;
 
@@ -223,9 +227,10 @@ pub fn logo(provider: ProviderId, dark: bool, pt: f64, alpha: f64) -> Option<Ret
     masked(|px| logos::render(provider, px), logos::brand_color(provider), dark, pt, alpha)
 }
 
-/// 화면 위젯의 설정 단추
-pub fn gear(dark: bool, pt: f64) -> Option<Retained<NSImage>> {
-    masked(logos::gear, None, dark, pt, 0.47)
+/// 로고가 톱니바퀴로 바뀌는 한 장면 (`t` 0..1): 로고와 톱니바퀴
+pub fn gear_turn(provider: ProviderId, dark: bool, pt: f64, t: f32) -> [Option<Retained<NSImage>>; 2] {
+    let part = |i: usize, color| masked(|px| logos::gear_turn(provider, px, t)[i].clone(), color, dark, pt, 1.0);
+    [part(0, logos::brand_color(provider)), part(1, None)]
 }
 
 fn masked(mask: impl Fn(u32) -> Vec<u8>, color: Option<(u8, u8, u8)>, dark: bool, pt: f64, alpha: f64) -> Option<Retained<NSImage>> {
@@ -284,13 +289,19 @@ pub enum Mark {
 pub struct Layout {
     pub marks: Vec<Mark>,
     pub width: f64,
+    /// 앞에서부터 이만큼은 계정을 넘길 때 제자리에 있는 것 (메뉴 막대의 점, 화면 위젯의 로고와 아이콘)
+    pub fixed: usize,
 }
 
 impl Layout {
     /// 지금 그래픽 맥락에 그림 (뒤집히지 않은 좌표, 왼쪽 아래를 dx, dy로 옮겨서)
     pub fn draw(&self, dx: f64, dy: f64) {
+        self.draw_part(0..self.marks.len(), dx, dy);
+    }
+
+    pub fn draw_part(&self, part: Range<usize>, dx: f64, dy: f64) {
         let at = |r: &CGRect| CGRect::new(CGPoint::new(r.origin.x + dx, r.origin.y + dy), r.size);
-        for mark in &self.marks {
+        for mark in &self.marks[part] {
             match mark {
                 // 줄 원점 옵션 없이 그리면 사각형의 원점이 기준선
                 Mark::Text(s, p) => s.drawWithRect_options_context(at(&CGRect::new(*p, s.size())), NSStringDrawingOptions::empty(), None),
@@ -314,6 +325,16 @@ impl Layout {
             }
         }
     }
+}
+
+/// `draw`가 그리는 것을 한 장으로 묶어 `alpha`만큼 흐리게 얹음
+pub fn faded(size: CGSize, alpha: f32, operation: NSCompositingOperation, draw: impl Fn() + 'static) {
+    let draw = RcBlock::new(move |_: CGRect| {
+        draw();
+        Bool::YES
+    });
+    let all = CGRect::new(CGPoint::new(0.0, 0.0), size);
+    NSImage::imageWithSize_flipped_drawingHandler(size, false, &draw).drawInRect_fromRect_operation_fraction(all, all, operation, alpha as f64);
 }
 
 /// 글자를 놓음: 대문자 높이의 가운데를 `center` 높이에 맞춤
@@ -356,6 +377,7 @@ fn layout(Content { parts, pages }: &Content, dark: bool, ink: &Ink, focus: &str
         }
         x += PAGES_W;
     }
+    let fixed = marks.len();
     for (i, part) in parts.iter().enumerate() {
         let lines = part.lines;
         let per = per_column(part.items.len(), lines);
@@ -462,7 +484,7 @@ fn layout(Content { parts, pages }: &Content, dark: bool, ink: &Ink, focus: &str
         put(&mut marks, s, &name_font, 0.0, mid);
         x = w;
     }
-    Layout { marks, width: x.ceil() }
+    Layout { marks, width: x.ceil(), fixed }
 }
 
 /// `from`부터 `to`까지를 감싸는 테두리 (가운데 높이 `mid`)
@@ -470,16 +492,38 @@ fn around(from: f64, to: f64, mid: f64, height: f64) -> Mark {
     Mark::Outline(CGRect::new(CGPoint::new(from - 3.0, mid - height / 2.0), CGSize::new(to - from + 6.0, height)))
 }
 
-/// 메뉴 막대 버튼에 그림을 넣음 (글자는 비움).
-pub fn apply(tray: &TrayIcon, content: &Content, dark: bool) {
+/// 메뉴 막대 그림의 배치 (글자는 시스템 색)
+pub fn menubar(content: &Content, dark: bool) -> Rc<Layout> {
+    Rc::new(layout(content, dark, &Ink::system(), ""))
+}
+
+/// 계정을 넘길 때 메뉴 막대에서 밀리는 거리 (pt)
+const SLIDE: f64 = 7.0;
+
+/// 계정을 넘기는 한 장면: 점은 제자리에서, 로고와 그래프는 위로 밀리며 바뀜. 메뉴 막대 항목은 오른쪽 끝이 그대로라 오른쪽에 맞춤
+fn draw_turn(old: &Rc<Layout>, new: &Rc<Layout>, step: Step) {
+    let size = CGSize::new(new.width, HEIGHT);
+    for (layout, (slide, alpha), dots) in [(old, step.out, 1.0 - step.into.1), (new, step.into, step.into.1)] {
+        let (dx, dy, all) = (new.width - layout.width, -slide as f64 * SLIDE, layout.marks.len());
+        for (part, dy, alpha) in [(0..layout.fixed, 0.0, dots), (layout.fixed..all, dy, alpha)] {
+            let layout = layout.clone();
+            faded(size, alpha, NSCompositingOperation::PlusLighter, move || layout.draw_part(part.clone(), dx, dy));
+        }
+    }
+}
+
+/// 메뉴 막대 버튼에 그림을 넣음 (글자는 비움). `turn`은 계정을 넘기는 중일 때 나가는 계정과 전환 장면
+pub fn apply(tray: &TrayIcon, layout: &Rc<Layout>, turn: Option<(Rc<Layout>, Step)>) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(item) = tray.ns_status_item() else { return };
     let Some(button) = item.button(mtm) else { return };
-    let layout = layout(content, dark, &Ink::system(), "");
-    let size = CGSize::new(layout.width, HEIGHT);
+    let (layout, size) = (layout.clone(), CGSize::new(layout.width, HEIGHT));
     // AppKit이 메뉴 막대의 모양(밝기)으로 그릴 때마다 부름 → 시스템 색이 그때 정해짐
     let draw = RcBlock::new(move |_: CGRect| {
-        layout.draw(0.0, 0.0);
+        match &turn {
+            Some((old, step)) => draw_turn(old, &layout, *step),
+            None => layout.draw(0.0, 0.0),
+        }
         Bool::YES
     });
     let img = NSImage::imageWithSize_flipped_drawingHandler(size, false, &draw);
@@ -541,6 +585,13 @@ pub fn preview(content: &Content, dark: bool, focus: &str) -> Option<Preview> {
     let layout = layout(content, dark, &Ink::fixed(dark), focus);
     let size = CGSize::new((layout.width + 2.0 * STRIP_PAD).ceil(), STRIP_H);
     rasterize(size, Some(if dark { [32, 32, 32] } else { [238, 238, 238] }), || layout.draw(STRIP_PAD, (STRIP_H - HEIGHT) / 2.0))
+}
+
+/// 디자인 확인용: 계정 전환의 한 장면
+#[cfg(debug_assertions)]
+pub fn preview_turn(old: &Content, new: &Content, dark: bool, step: Step) -> Option<Preview> {
+    let [old, new] = [old, new].map(|c| Rc::new(layout(c, dark, &Ink::fixed(dark), "-")));
+    rasterize(CGSize::new(new.width, HEIGHT), Some([32, 32, 32]), || draw_turn(&old, &new, step))
 }
 
 /// `draw`가 그리는 것을 바탕색 `bg` 위에 얹은 비트맵 (2배율). 바탕색이 없으면 투명한 채로 (미리 곱한 알파)

@@ -1,15 +1,17 @@
 //! 화면 위젯: 다른 창 위에 항상 떠 있는 사용량 카드.
 //!
 //!   ╭────────────────────────────╮
-//!   │ [Claude] 5시간 ▬▬▭▭   62%  │
-//!   │          주간  ▬▭▭▭   38%  │
+//!   │          5시간 ▬▬▭▭   62%  │
+//!   │ [Claude] 주간  ▬▭▭▭   38%  │
+//!   │          Fable ▭▭▭▭    3%  │
 //!   ├────────────────────────────┤
 //!   │ [OpenAI] 5시간 ▬▬▭▭   47%  │
 //!   ╰────────────────────────────╯
 //!
 //! - 작업 표시줄 위젯과 같은 사용량. 그래프·표시 값·글자 색·막대는 따로 정함 (usagi-core widget_graphs)
-//! - 끌어서 이동, 톱니바퀴나 더블클릭: 설정 창, 우클릭: 표시 값 전환 (작업 표시줄 위젯과 같음). 포커스는 가져가지 않음
-//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정, 아래 아이콘을 클릭하면 그 계정. 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
+//! - 끌어서 이동, 로고(마우스를 올리면 톱니바퀴): 설정 창, 우클릭: 표시 값 전환 (작업 표시줄 위젯과 같음). 포커스는 가져가지 않음
+//! - 모두 볼 때는 어디든 더블클릭해도 설정 창
+//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정, 아래 아이콘을 클릭하면 그 계정 (로고는 제자리에서, 그래프는 옆으로 밀리며 바뀜). 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
 //! - 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위). 설정 창을 쓰는 동안만 설정 창 바로 뒤로
 
 use crate::widget::{self, Content, BAR_COLORS, SECOND_ALPHA, SECOND_GAP, SECOND_PX, VALUE_PX};
@@ -17,6 +19,7 @@ use crate::win::{self, Align, FontSpec, Image, TextRenderer};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 use usagi_core::config::State;
+use usagi_core::motion::{self, Gear, Step};
 use usagi_core::screen_widget::{self, Rect, Spot};
 use usagi_core::widget_look::Show;
 use usagi_core::{logos, texts};
@@ -28,7 +31,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const PAD_X: f32 = 10.0;
 const PAD_Y: f32 = 7.0;
 const ROW_H: f32 = 18.0;
-const LOGO: f32 = 16.0;
+/// 줄 수와 상관없이 같은 크기. 한 줄짜리 계정은 로고 높이만큼 자리를 차지함
+const LOGO: f32 = 30.0;
 const LOGO_GAP: f32 = 8.0;
 const LABEL_GAP: f32 = 8.0;
 const BAR_W: f32 = 60.0;
@@ -43,8 +47,8 @@ const ICON: f32 = 14.0;
 const ICON_GAP: f32 = 14.0;
 /// 지금 계정 바탕이 아이콘보다 넓은 만큼 (가로, 세로)
 const ICON_PAD: (f32, f32) = (6.0, 3.0);
-/// 설정 단추(톱니바퀴)를 누를 수 있는 자리가 그림보다 넓은 만큼
-const GEAR_PAD: f32 = 5.0;
+/// 로고와 아이콘을 누를 수 있는 자리가 그림보다 넓은 만큼
+const ZONE_PAD: f32 = 5.0;
 const NAME_GAP: f32 = 5.0;
 const NAME_PX: f32 = 11.0;
 const LABEL: FontSpec = FontSpec { px: 12, weight: 700, face: "Malgun Gothic" };
@@ -53,8 +57,8 @@ const LABEL: FontSpec = FontSpec { px: 12, weight: 700, face: "Malgun Gothic" };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Zone {
     Card,
-    /// 설정 단추(톱니바퀴)
-    Gear,
+    /// 계정 로고 (몇 번째로 보이는지): 설정 창
+    Logo(usize),
     /// 하나씩 볼 때 아래쪽 계정 아이콘 (몇 번째 계정인지)
     Account(usize),
 }
@@ -83,15 +87,19 @@ pub struct ScreenWidget {
     zones: Vec<(RECT, Zone)>,
     shown: bool,
     drag: Option<Drag>,
-    /// 마지막으로 누른 자리
-    pub pressed: Zone,
+    /// 누르는 중인 자리
+    pressed: Zone,
+    /// 하나씩 볼 때의 지금 계정과, 넘기는 중이면 나가는 계정과 시작한 때
+    account: Option<String>,
+    turn: Option<(String, std::time::Instant)>,
+    gear: Gear,
     /// 바로 뒤에 놓일 설정 창. 없으면(null) 항상 위
     under: HWND,
 }
 
 impl ScreenWidget {
     pub fn new(hwnd: HWND) -> Self {
-        Self { hwnd, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), zones: Vec::new(), shown: false, drag: None, pressed: Zone::Card, under: std::ptr::null_mut() }
+        Self { hwnd, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), zones: Vec::new(), shown: false, drag: None, pressed: Zone::Card, account: None, turn: None, gear: Gear::default(), under: std::ptr::null_mut() }
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 바뀐 것이 없으면 아무것도 하지 않음.
@@ -103,9 +111,20 @@ impl ScreenWidget {
         if content.sections.is_empty() {
             return self.hide();
         }
+        self.gear.tick();
+        let account = content.pages.as_ref().map(|p| content.sections[p.current].key.clone());
+        if let (true, Some(old), Some(new)) = (self.shown, &self.account, &account) {
+            if old != new {
+                self.turn = Some((old.clone(), std::time::Instant::now()));
+            }
+        }
+        self.account = account;
+        let turn = self.turn.take().and_then(|(old, start)| Some((content.sections.iter().position(|s| s.key == old)?, motion::turn(start)?, (old, start))));
+        let moving = Moving { turn: turn.as_ref().filter(|_| content.pages.is_some()).map(|t| (t.0, t.1)), gear: self.gear.shown() };
+        self.turn = turn.map(|t| t.2);
         let (zoom, opacity) = (screen_widget::zoom(state) as f32, (screen_widget::opacity(state) / 100.0 * 255.0).round() as u8);
         let mut h = DefaultHasher::new();
-        (format!("{content:?}"), (zoom * 100.0).round() as u32, opacity, light, usagi_core::i18n::is_en()).hash(&mut h);
+        (format!("{content:?}{moving:?}"), (zoom * 100.0).round() as u32, opacity, light, usagi_core::i18n::is_en()).hash(&mut h);
         let key = h.finish();
         if self.shown && self.drawn == Some(key) {
             return;
@@ -119,7 +138,7 @@ impl ScreenWidget {
         };
         let dpi = screens[i].1 as f64;
         let (at, layout) = (((rect.x * dpi).round() as i32, (rect.y * dpi).round() as i32), &sizes[i]);
-        let img = draw(&mut self.text, content, layout, light, "");
+        let img = draw(&mut self.text, content, layout, light, "", moving);
         win::blit_layered(self.hwnd, Some(at), &img, opacity);
         (self.drawn, self.at, self.size) = (Some(key), at, (layout.w, layout.h));
         self.zones = layout.zones();
@@ -142,6 +161,30 @@ impl ScreenWidget {
     fn stack(&self, flags: SET_WINDOW_POS_FLAGS) {
         let after = if self.under.is_null() { HWND_TOPMOST } else { self.under };
         unsafe { SetWindowPos(self.hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | flags) };
+    }
+
+    /// 움직이는 중이면 true (그동안 앱이 틱을 촘촘하게)
+    pub fn animating(&self) -> bool {
+        self.drag.is_none() && (self.turn.is_some() || self.gear.moving())
+    }
+
+    /// 하나씩 보는 중 (클릭하면 다음 계정)
+    pub fn paged(&self) -> bool {
+        self.account.is_some()
+    }
+
+    /// 마우스가 움직인 자리 (창 안 좌표), 카드를 벗어났으면 None. 다시 그려야 하면 true
+    pub fn hover(&mut self, at: Option<(i32, i32)>) -> bool {
+        let over = match at.map(|at| self.zone(at)) {
+            Some(Zone::Logo(i)) => Some(i),
+            _ => None,
+        };
+        self.drag.is_none() && self.gear.hover(over)
+    }
+
+    /// 로고에 마우스를 올려 톱니바퀴로 바뀌어 있음
+    pub fn on_gear(&self) -> bool {
+        self.gear.is_over()
     }
 
     /// 창 안 좌표가 어느 자리인지
@@ -216,12 +259,10 @@ struct Layout {
     label: i32,
     /// 계정·그래프마다
     parts: Vec<Vec<Part>>,
-    /// 한 번에 보이는 줄 수 (하나씩 볼 때는 가장 긴 계정)
-    rows: usize,
     w: i32,
     h: i32,
-    /// 설정 단추의 왼쪽 위
-    gear: (i32, i32),
+    /// 계정마다 자리의 위쪽 끝, 첫 줄의 위쪽 끝, 로고 세로 가운데 (하나씩 볼 때는 계정을 넘겨도 같은 자리)
+    tops: Vec<(i32, i32, i32)>,
     /// 하나씩 볼 때 아래쪽 아이콘마다 왼쪽 끝과 너비 (지금 계정은 이름까지)
     icons: Vec<(i32, i32)>,
     /// 자리에 맞춘 지금 계정 이름
@@ -235,15 +276,20 @@ impl Layout {
 
     /// 누를 수 있는 자리. 그림보다 넓게, 옆 아이콘과의 가운데까지
     fn zones(&self) -> Vec<(RECT, Zone)> {
-        let ((x, y), icon, pad, edge) = (self.gear, self.px(ICON), self.px(GEAR_PAD), self.px(ICON_PAD.0));
-        let area = |left, right| RECT { left, top: y - pad, right, bottom: y + icon + pad };
-        let mut zones = vec![(area(x - pad, x + icon + pad), Zone::Gear)];
+        let (logo, icon, pad, edge, left) = (self.px(LOGO), self.px(ICON), self.px(ZONE_PAD), self.px(ICON_PAD.0), self.px(PAD_X));
+        let logos = if self.icons.is_empty() { &self.tops[..] } else { &self.tops[..1] };
+        let mut zones: Vec<_> = logos.iter().enumerate().map(|(i, (.., mid))| (RECT { left: left - pad, top: mid - logo / 2 - pad, right: left + logo + pad, bottom: mid + logo / 2 + pad }, Zone::Logo(i))).collect();
+        let top = self.icons_top();
         for (i, &(x, w)) in self.icons.iter().enumerate() {
             let left = if i == 0 { x - edge } else { (self.icons[i - 1].0 + self.icons[i - 1].1 + x) / 2 };
             let right = self.icons.get(i + 1).map_or(x + w + edge, |next| (x + w + next.0) / 2);
-            zones.push((area(left, right), Zone::Account(i)));
+            zones.push((RECT { left, top: top - pad, right, bottom: top + icon + pad }, Zone::Account(i)));
         }
         zones
+    }
+
+    fn icons_top(&self) -> i32 {
+        self.h - self.px(PAD_Y) - self.px(ICON)
     }
 
     fn new(text: &mut TextRenderer, content: &Content, scale: f32) -> Self {
@@ -268,37 +314,40 @@ impl Layout {
         // 막대를 뺀 너비
         let plain = |(first, second): (i32, i32)| label + px(LABEL_GAP) + first + if second > 0 { px(SECOND_GAP) + second } else { 0 };
         let inner = values.iter().flatten().map(|(bar, v)| plain(*v) + if *bar { px(BAR_W) + px(VALUE_GAP) } else { 0 }).max().unwrap_or(0).max(note);
-        // 막대는 남는 자리를 모두 채움: 표시 값이 같은 그래프끼리 길이가 같음
-        let part = |(bar, v): &(bool, (i32, i32))| Part { bar: if *bar { (inner - plain(*v) - px(VALUE_GAP)).max(1) } else { 0 }, second: v.1 };
-        let parts = values.iter().map(|rows| rows.iter().map(part).collect()).collect();
+        // 막대는 남는 자리를 모두 채움. 한 계정 안에서는 표시 값이 달라도 같은 길이
+        let parts = values.iter().map(|rows| {
+            let bar = rows.iter().filter(|r| r.0).map(|r| (inner - plain(r.1) - px(VALUE_GAP)).max(1)).min().unwrap_or(0);
+            rows.iter().map(|(on, v)| Part { bar: if *on { bar } else { 0 }, second: v.1 }).collect()
+        }).collect();
         let lines = content.sections.iter().map(|s| s.rows.len().max(1));
+        let tall = |rows: usize| (rows as i32 * px(ROW_H)).max(px(LOGO));
         let (rows, gaps, icons) = match content.pages {
-            Some(_) => (lines.max().unwrap_or(1), 0, px(ICONS_H)),
-            // 설정 단추는 마지막 계정 로고 아래 빈자리에. 그래프가 하나뿐이면 자리가 없어 한 줄 더
-            None => {
-                let gear = if content.sections.last().is_some_and(|s| s.rows.len() > 1) { 0 } else { px(ROW_H) };
-                (lines.sum(), content.sections.len().saturating_sub(1) as i32, gear)
-            }
+            Some(_) => (tall(lines.max().unwrap_or(1)), 0, px(ICONS_H)),
+            None => (lines.map(tall).sum(), content.sections.len().saturating_sub(1) as i32, 0),
         };
         let w = 2 * px(PAD_X) + px(LOGO) + px(LOGO_GAP) + inner;
-        let h = 2 * px(PAD_Y) + rows as i32 * px(ROW_H) + gaps * px(SECTION_GAP) + icons;
-        // 하나씩 볼 때는 아이콘 줄 오른쪽 끝
-        let gear = match content.pages {
-            Some(_) => (w - px(PAD_X) - px(ICON), h - px(PAD_Y) - px(ICON)),
-            None => (px(PAD_X) + (px(LOGO) - px(ICON)) / 2, h - px(PAD_Y) - (px(ROW_H) + px(ICON)) / 2),
-        };
+        let h = 2 * px(PAD_Y) + rows + gaps * px(SECTION_GAP) + icons;
+        let mut y = px(PAD_Y);
+        let tops = content.sections.iter().map(|s| {
+            let n = s.rows.len().max(1);
+            // 하나씩 볼 때는 모두 같은 자리에 겹치고, 짧은 계정은 그 가운데에
+            let (start, tall) = (y, if content.pages.is_some() { rows } else { tall(n) });
+            if content.pages.is_none() {
+                y += tall + px(SECTION_GAP);
+            }
+            (start, start + (tall - n as i32 * px(ROW_H)) / 2, start + tall / 2)
+        }).collect();
         let (mut row, mut name) = (Vec::new(), String::new());
         if let Some(pages) = &content.pages {
             let font = FontSpec { px: px(NAME_PX), ..LABEL };
             let wanted = text.measure(&pages.name, font).0 as f32 / scale;
-            // 오른쪽 끝의 설정 단추를 뺀 자리의 가운데에
-            let room = w as f32 / scale - 2.0 * PAD_X - ICON - ICON_GAP;
+            let room = w as f32 / scale - 2.0 * PAD_X;
             let (at, name_room, total) = pages.icons(ICON as f64, ICON_GAP as f64, NAME_GAP as f64, wanted as f64, room as f64);
             name = fit(text, &pages.name, font, px(name_room as f32) + 1);
             let label = if name.is_empty() { 0 } else { px(NAME_GAP) + text.measure(&name, font).0 };
             row = at.iter().enumerate().map(|(i, at)| (px(PAD_X + (room - total as f32) / 2.0 + *at as f32), px(ICON) + if i == pages.current { label } else { 0 })).collect();
         }
-        Layout { scale, label, parts, rows, w, h, gear, icons: row, name }
+        Layout { scale, label, parts, w, h, tops, icons: row, name }
     }
 }
 
@@ -338,8 +387,36 @@ fn fit(text: &mut TextRenderer, full: &str, font: FontSpec, width: i32) -> Strin
     if short.is_empty() { short } else { shown }
 }
 
-fn draw(text: &mut TextRenderer, content: &Content, l: &Layout, light: bool, focus: &str) -> Image {
-    let px = |v: f32| (v * l.scale).round() as i32;
+/// 움직이는 중인 것: 나가는 계정과 전환 장면, 톱니바퀴로 바뀌는 로고 (몇 번째로 보이는지, 바뀐 정도)
+#[derive(Clone, Copy, Debug, Default)]
+struct Moving {
+    turn: Option<(usize, Step)>,
+    gear: Option<(usize, f32)>,
+}
+
+fn draw(text: &mut TextRenderer, content: &Content, l: &Layout, light: bool, focus: &str, moving: Moving) -> Image {
+    let current = content.pages.as_ref().map(|p| p.current);
+    let mut img = base(text, content, l, light, current, moving.gear);
+    let (Some(to), Some((from, step))) = (current, moving.turn) else {
+        for i in current.map_or(0..content.sections.len(), |i| i..i + 1) {
+            graphs(text, &mut img, content, l, i, focus, (0.0, 1.0));
+        }
+        return img;
+    };
+    // 로고와 아이콘은 제자리에서 섞이고, 그래프는 누른 아이콘 쪽에서 밀려 들어옴
+    let mut mixed = Image::new(img.w, img.h);
+    mixed.add(&base(text, content, l, light, Some(from), moving.gear), (0, 0), 0..l.w, 1.0 - step.into.1);
+    mixed.add(&img, (0, 0), 0..l.w, step.into.1);
+    let way = if to > from { motion::SLIDE } else { -motion::SLIDE };
+    for (i, (slide, alpha)) in [(from, step.out), (to, step.into)] {
+        graphs(text, &mut mixed, content, l, i, focus, (slide * way, alpha));
+    }
+    mixed
+}
+
+/// 카드 바탕, 구분선, 로고, 아래 아이콘 줄. `current`는 하나씩 볼 때 보이는 계정
+fn base(text: &mut TextRenderer, content: &Content, l: &Layout, light: bool, current: Option<usize>, gear: Option<(usize, f32)>) -> Image {
+    let px = |v: f32| l.px(v);
     let (w, h) = (l.w as u32, l.h as u32);
     let mut img = Image::new(w, h);
     // 테두리: 바탕색에 글자색을 조금 섞은 카드 위에 1px 안쪽으로 바탕색 카드
@@ -349,88 +426,90 @@ fn draw(text: &mut TextRenderer, content: &Content, l: &Layout, light: bool, foc
     img.blend_mask(0, 0, &rounded(w, h, RADIUS * l.scale, 0.0), w, h, edge, 255);
     img.blend_mask(0, 0, &rounded(w, h, RADIUS * l.scale, px(1.0).max(1) as f32), w, h, bg, 255);
 
-    let label_font = FontSpec { px: px(LABEL.px as f32), ..LABEL };
-    let (left, right) = (px(PAD_X) + px(LOGO) + px(LOGO_GAP), l.w - px(PAD_X));
-    let icon = px(ICON) as u32;
-    img.blend_mask(l.gear.0, l.gear.1, &logos::gear(icon), icon, icon, content.ink, 120);
-    let mut y = px(PAD_Y);
-    let (mut shown, mut parts) = (&content.sections[..], &l.parts[..]);
-    if let Some(pages) = &content.pages {
-        (shown, parts) = (&shown[pages.current..=pages.current], &parts[pages.current..=pages.current]);
-        // 짧은 계정은 가운데에
-        y += (l.rows - shown[0].rows.len().max(1)) as i32 * px(ROW_H) / 2;
-        // 계정 아이콘 줄: 지금 계정은 옅은 바탕 위에 진하게. 다른 계정은 옅게, 50% 이상 썼으면 막대 색 점
-        let (font, top) = (FontSpec { px: px(NAME_PX), ..LABEL }, l.gear.1);
-        for (i, sec) in content.sections.iter().enumerate() {
-            let ((x, wide), current) = (l.icons[i], i == pages.current);
-            if current {
-                let (w, h) = ((px(2.0 * ICON_PAD.0) + wide) as u32, px(2.0 * ICON_PAD.1) as u32 + icon);
-                img.blend_mask(x - px(ICON_PAD.0), top - px(ICON_PAD.1), &rounded(w, h, 6.0 * l.scale, 0.0), w, h, content.ink, 34);
-            }
-            img.blend_mask(x, top, &logos::render(sec.id, icon), icon, icon, logos::brand_color(sec.id).unwrap_or(content.ink), if current { 255 } else { 110 });
-            if current {
-                text.draw(&mut img, x + icon as i32 + px(NAME_GAP), top + icon as i32 / 2, &l.name, font, content.ink, 235, Align::Left);
-            } else if let Some(level @ 1..) = pages.levels[i] {
-                let dot = px(5.0).max(3) as u32;
-                img.blend_mask(x + icon as i32 - px(2.0), top - px(2.0), &rounded(dot, dot, dot as f32 / 2.0, 0.0), dot, dot, BAR_COLORS[level as usize], 255);
-            }
+    for (at, i) in current.map_or(0..content.sections.len(), |i| i..i + 1).enumerate() {
+        if at > 0 {
+            let (line, len) = (px(1.0).max(1), l.w - 2 * px(PAD_X));
+            img.blend_mask(px(PAD_X), l.tops[i].0 - (px(SECTION_GAP) + line) / 2, &vec![255; (len * line) as usize], len as u32, line as u32, content.ink, 36);
+        }
+        let (id, logo) = (content.sections[i].id, px(LOGO) as u32);
+        let (x, y, color) = (px(PAD_X), l.tops[i].2 - logo as i32 / 2, logos::brand_color(id).unwrap_or(content.ink));
+        let [mark, gear] = match gear.filter(|g| g.0 == at) {
+            Some((_, t)) => logos::gear_turn(id, logo, t),
+            None => [logos::render(id, logo), Vec::new()],
+        };
+        img.blend_mask(x, y, &mark, logo, logo, color, 255);
+        if !gear.is_empty() {
+            img.blend_mask(x, y, &gear, logo, logo, content.ink, 235);
         }
     }
-    for (i, (sec, part)) in shown.iter().zip(parts).enumerate() {
-        if i > 0 {
-            let line = px(1.0).max(1);
-            let len = right - px(PAD_X);
-            img.blend_mask(px(PAD_X), y + (px(SECTION_GAP) - line) / 2, &vec![255; (len * line) as usize], len as u32, line as u32, content.ink, 36);
-            y += px(SECTION_GAP);
+    let (Some(pages), Some(current)) = (&content.pages, current) else { return img };
+    // 계정 아이콘 줄: 지금 계정은 옅은 바탕 위에 진하게. 다른 계정은 옅게, 50% 이상 썼으면 막대 색 점
+    let (font, top, icon) = (FontSpec { px: px(NAME_PX), ..LABEL }, l.icons_top(), px(ICON) as u32);
+    for (i, sec) in content.sections.iter().enumerate() {
+        let ((x, wide), current) = (l.icons[i], i == current);
+        if current {
+            let (w, h) = ((px(2.0 * ICON_PAD.0) + wide) as u32, px(2.0 * ICON_PAD.1) as u32 + icon);
+            img.blend_mask(x - px(ICON_PAD.0), top - px(ICON_PAD.1), &rounded(w, h, 6.0 * l.scale, 0.0), w, h, content.ink, 34);
         }
-        let row_h = px(ROW_H);
-        let area = |from: i32, y: i32, rows: usize| ((from - px(5.0), y), (right - from + px(10.0), rows as i32 * row_h));
-        if focus == sec.key {
-            let (at, size) = area(px(PAD_X), y, sec.rows.len().max(1));
-            widget::outline(&mut img, at, size, l.scale);
-        }
-        // 로고는 첫 줄에 맞춤
-        let logo = px(LOGO) as u32;
-        img.blend_mask(px(PAD_X), y + (row_h - logo as i32) / 2, &logos::render(sec.id, logo), logo, logo, logos::brand_color(sec.id).unwrap_or(content.ink), 255);
-        if let Some(note) = &sec.note {
-            text.draw(&mut img, left, y + row_h / 2, note, label_font, BAR_COLORS[2], 255, Align::Left);
-            y += row_h;
-            continue;
-        }
-        for (row, part) in sec.rows.iter().zip(part) {
-            let ink = sec.ink_of(row).unwrap_or(content.ink);
-            let mid = y + row_h / 2;
-            if focus.strip_prefix(&sec.key).and_then(|k| k.strip_prefix(':')) == Some(&row.key) {
-                let (at, size) = area(left, y, 1);
-                widget::outline(&mut img, at, size, l.scale);
-            }
-            text.draw(&mut img, left, mid, &row.label, label_font, ink, 235, Align::Left);
-            if part.bar > 0 {
-                let (bw, bh, bx) = (part.bar as u32, px(BAR_H).max(4) as u32, left + l.label + px(LABEL_GAP));
-                let top = mid - bh as i32 / 2;
-                img.blend_mask(bx, top, &widget::bar_mask(bw, bh, bw), bw, bh, content.ink, 55);
-                let shown = if row.left { (1.0 - row.ratio).max(0.0) } else { row.ratio };
-                if row.known && shown > 0.0 {
-                    let fill = ((bw as f64 * shown.min(1.0)).round() as u32).max(bh);
-                    img.blend_mask(bx, top, &widget::bar_mask(bw, bh, fill), bw, bh, BAR_COLORS[texts::level(row.ratio) as usize], 255);
-                }
-            }
-            let first_right = if part.second > 0 { right - part.second - px(SECOND_GAP) } else { right };
-            text.draw(&mut img, first_right, mid, &row.value, widget::value_font(&row.value, px(VALUE_PX)), ink, 255, Align::Right);
-            if let Some(second) = &row.second {
-                text.draw(&mut img, right, mid, second, widget::value_font(second, px(SECOND_PX)), ink, SECOND_ALPHA, Align::Right);
-            }
-            y += row_h;
+        img.blend_mask(x, top, &logos::render(sec.id, icon), icon, icon, logos::brand_color(sec.id).unwrap_or(content.ink), if current { 255 } else { 110 });
+        if current {
+            text.draw(&mut img, x + icon as i32 + px(NAME_GAP), top + icon as i32 / 2, &l.name, font, content.ink, 235, Align::Left);
+        } else if let Some(level @ 1..) = pages.levels[i] {
+            let dot = px(5.0).max(3) as u32;
+            img.blend_mask(x + icon as i32 - px(2.0), top - px(2.0), &rounded(dot, dot, dot as f32 / 2.0, 0.0), dot, dot, BAR_COLORS[level as usize], 255);
         }
     }
     img
+}
+
+/// 계정 하나의 그래프들. 계정을 넘기는 중이면 옆으로 밀린 거리(논리 px)와 진하기
+fn graphs(text: &mut TextRenderer, img: &mut Image, content: &Content, l: &Layout, i: usize, focus: &str, (slide, alpha): (f32, f32)) {
+    let px = |v: f32| l.px(v);
+    let faded = |a: u8| (a as f32 * alpha).round() as u8;
+    let (sec, row_h, mut y) = (&content.sections[i], px(ROW_H), l.tops[i].1);
+    let (left, right) = (px(PAD_X + slide) + px(LOGO) + px(LOGO_GAP), l.w - px(PAD_X) + px(slide));
+    let label_font = FontSpec { px: px(LABEL.px as f32), ..LABEL };
+    let area = |from: i32, y: i32, rows: usize| ((from - px(5.0), y), (right - from + px(10.0), rows as i32 * row_h));
+    if focus == sec.key {
+        let (at, size) = area(px(PAD_X), y, sec.rows.len().max(1));
+        widget::outline(img, at, size, l.scale);
+    }
+    if let Some(note) = &sec.note {
+        text.draw(img, left, y + row_h / 2, note, label_font, BAR_COLORS[2], faded(255), Align::Left);
+        return;
+    }
+    for (row, part) in sec.rows.iter().zip(&l.parts[i]) {
+        let ink = sec.ink_of(row).unwrap_or(content.ink);
+        let mid = y + row_h / 2;
+        if focus.strip_prefix(&sec.key).and_then(|k| k.strip_prefix(':')) == Some(&row.key) {
+            let (at, size) = area(left, y, 1);
+            widget::outline(img, at, size, l.scale);
+        }
+        text.draw(img, left, mid, &row.label, label_font, ink, faded(235), Align::Left);
+        if part.bar > 0 {
+            let (bw, bh, bx) = (part.bar as u32, px(BAR_H).max(4) as u32, left + l.label + px(LABEL_GAP));
+            let top = mid - bh as i32 / 2;
+            img.blend_mask(bx, top, &widget::bar_mask(bw, bh, bw), bw, bh, content.ink, faded(55));
+            let shown = if row.left { (1.0 - row.ratio).max(0.0) } else { row.ratio };
+            if row.known && shown > 0.0 {
+                let fill = ((bw as f64 * shown.min(1.0)).round() as u32).max(bh);
+                img.blend_mask(bx, top, &widget::bar_mask(bw, bh, fill), bw, bh, BAR_COLORS[texts::level(row.ratio) as usize], faded(255));
+            }
+        }
+        let first_right = if part.second > 0 { right - part.second - px(SECOND_GAP) } else { right };
+        text.draw(img, first_right, mid, &row.value, widget::value_font(&row.value, px(VALUE_PX)), ink, faded(255), Align::Right);
+        if let Some(second) = &row.second {
+            text.draw(img, right, mid, second, widget::value_font(second, px(SECOND_PX)), ink, faded(SECOND_ALPHA), Align::Right);
+        }
+        y += row_h;
+    }
 }
 
 /// 창 없이 카드 그림 (설정 창 미리 보기). `focus`는 테두리로 표시할 계정("계정")이나 그래프("계정:라벨")
 pub fn preview(content: &Content, scale: f32, light: bool, focus: &str) -> Image {
     let mut text = TextRenderer::new();
     let layout = Layout::new(&mut text, content, scale);
-    draw(&mut text, content, &layout, light, focus)
+    draw(&mut text, content, &layout, light, focus, Moving::default())
 }
 
 #[cfg(test)]
@@ -473,18 +552,31 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_button_stays_put_and_inside_the_card() {
+    fn the_logo_stays_put_and_inside_the_card() {
         let mut text = TextRenderer::new();
-        let mut gear = |c: &Content, scale| {
+        let mut logos = |c: &Content, scale| {
             let l = Layout::new(&mut text, c, scale);
-            assert!(l.gear.0 >= 0 && l.gear.1 >= 0 && l.gear.0 + l.px(ICON) <= l.w && l.gear.1 + l.px(ICON) <= l.h);
-            (l.gear, l.h)
+            let half = l.px(LOGO) / 2;
+            assert!(l.tops.iter().all(|t| t.2 - half >= 0 && t.2 + half <= l.h));
+            l.tops.iter().map(|t| t.2).collect::<Vec<_>>()
         };
-        let paged = |current| Content { pages: Some(usagi_core::widget_graphs::Pages { current, name: "긴 이름".into(), levels: vec![Some(0), Some(2)] }), ..content("5분", 3, Some("로그인 필요")) };
-        assert_eq!(gear(&paged(0), 0.5), gear(&paged(1), 0.5), "계정을 넘겨도 같은 자리");
-        // 모두 볼 때: 마지막 계정 로고 아래. 한 줄뿐이면 카드를 한 줄 늘림
-        let (one, two, three) = (gear(&content("5분", 1, None), 1.0).1, gear(&content("5분", 2, None), 1.0).1, gear(&content("5분", 3, None), 1.0).1);
-        assert_eq!((two - one, three - two), (0, ROW_H as i32));
+        for scale in [0.5, 1.0, 1.25] {
+            let one = logos(&Content { pages: Some(usagi_core::widget_graphs::Pages { current: 0, name: String::new(), levels: vec![Some(0), Some(2)] }), ..content("5분", 3, Some("로그인 필요")) }, scale);
+            assert_eq!(one[0], one[1], "그래프 수가 다른 계정으로 넘겨도 같은 자리");
+        }
+        assert_eq!(logos(&content("5분", 3, Some("로그인 필요")), 1.0), [7 + 27, 7 + 54 + 9 + 15], "모두 볼 때는 계정마다 그래프들의 가운데. 한 줄이어도 로고가 들어감");
+    }
+
+    #[test]
+    fn turning_accounts_ends_on_the_new_one() {
+        let mut c = content("5분", 2, Some("로그인 필요"));
+        c.pages = Some(usagi_core::widget_graphs::Pages { current: 1, name: String::new(), levels: vec![Some(0), Some(2)] });
+        let mut text = TextRenderer::new();
+        let l = Layout::new(&mut text, &c, 1.0);
+        let mut scene = |turn| draw(&mut text, &c, &l, false, "", Moving { turn, gear: None }).px;
+        let still = scene(None);
+        assert!(scene(Some((0, Step { out: (-1.0, 0.0), into: (0.0, 1.0) }))) == still);
+        assert!(scene(Some((0, Step { out: (-0.5, 0.2), into: (0.5, 0.5) }))) != still);
     }
 
     #[test]
@@ -495,12 +587,13 @@ mod tests {
             c.sections = vec![c.sections[0].clone(); accounts];
             c.pages = Some(usagi_core::widget_graphs::Pages { current, name: "업무".into(), levels: vec![Some(0); accounts] });
             let l = Layout::new(&mut text, &c, 1.0);
-            let zones = l.zones();
+            let zones: Vec<_> = l.zones().into_iter().filter(|z| z.0.bottom > l.icons_top()).collect();
+            assert!((l.icons[0].0 + l.icons[accounts - 1].0 + l.icons[accounts - 1].1 - l.w).abs() <= 2, "아이콘 줄은 카드 가운데");
             let hit = |x: i32| zones.iter().filter(|(r, _)| (r.left..r.right).contains(&x)).map(|z| z.1).collect::<Vec<_>>();
             for (i, (x, w)) in l.icons.iter().enumerate() {
                 assert_eq!((hit(*x), hit(x + w - 1)), (vec![Zone::Account(i)], vec![Zone::Account(i)]), "아이콘 {i}");
             }
-            assert_eq!(hit(l.gear.0 + 2), [Zone::Gear]);
+            assert_eq!(l.zones()[0].1, Zone::Logo(0));
         }
     }
 
@@ -517,6 +610,9 @@ mod tests {
         c.sections[0].rows[1].own = Some((Look { bars: false, ..Look::default() }, None));
         let l = Layout::new(&mut TextRenderer::new(), &c, 1.0);
         assert_eq!((l.parts[0][0].bar, l.parts[0][1].bar), (bars[0], 0), "막대를 끈 그래프만");
+        c.sections[0].rows[1].own = Some((Look { show: Show::Both { time_first: false }, ..Look::default() }, None));
+        let l = Layout::new(&mut TextRenderer::new(), &c, 1.0);
+        assert_eq!((l.parts[0][0].bar, l.parts[0][1].bar), (bars[1], bars[1]), "한 계정 안에서는 표시 값이 달라도 같은 길이");
     }
 
     #[test]

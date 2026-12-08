@@ -12,7 +12,7 @@
 //! - [`codex`]: Codex 로그의 정확한 사용률
 //! - [`antigravity`]: Antigravity 앱 내장 서버·agy CLI의 모델 그룹별 한도
 //! - [`login`]: 계정 로그인 상태 확인과 공식 로그인 실행
-//! - [`logos`]: 공급자 로고
+//! - [`logos`], [`motion`]: 공급자 로고와 위젯의 움직임
 //! - [`config`], [`engine`]: 설정 파일, 백그라운드 폴링과 알림 판단
 //! - [`controller`], [`ui`]: 설정 화면 상태와 모든 명령 처리 (Windows·macOS·Linux가 같은 화면·같은 동작)
 //! - [`update`], [`version`]: 자동 업데이트 공통 부분 (확인·받기·서명 검증)
@@ -40,6 +40,7 @@ mod log_watch;
 pub mod logos;
 pub mod logs;
 pub mod monitors;
+pub mod motion;
 mod net;
 pub mod private_dir;
 pub(crate) mod pace;

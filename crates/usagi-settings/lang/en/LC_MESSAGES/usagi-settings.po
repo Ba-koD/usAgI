@@ -1448,8 +1448,8 @@ msgid "배치와 모양, 계정·그래프별 설정을 기본값으로 되돌�
 msgstr "Resets layout, appearance and the settings per account and graph to defaults. Keeps the on/off switch and the other widget's settings"
 
 msgctxt "SettingsView"
-msgid "클릭하면 다음 계정, 더블클릭하면 설정"
-msgstr "Click for the next account, double-click for settings"
+msgid "클릭하면 다음 계정, 로고를 누르면 설정"
+msgstr "Click for the next account, click the logo for settings"
 
 msgctxt "SettingsView"
 msgid "계정 보기"
@@ -1480,9 +1480,13 @@ msgid "모든 계정을 함께 표시"
 msgstr "Shows every account together"
 
 msgctxt "SettingsView"
-msgid "클릭하면 다음 계정, 아래 아이콘을 누르면 그 계정. 끌어서 이동, 톱니바퀴를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시"
-msgstr "Click for the next account, or click an icon for that account. Drag to move, click the gear for settings. Stays behind the settings window while you use it"
+msgid "클릭하면 다음 계정, 아래 아이콘을 누르면 그 계정. 끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시"
+msgstr "Click for the next account, or click an icon for that account. Drag to move, click the logo for settings. Stays behind the settings window while you use it"
 
 msgctxt "SettingsView"
-msgid "끌어서 이동, 톱니바퀴를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시"
-msgstr "Drag to move, click the gear for settings. Stays behind the settings window while you use it"
+msgid "끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시"
+msgstr "Drag to move, click the logo for settings. Stays behind the settings window while you use it"
+
+msgctxt "SettingsView"
+msgid "로고를 누르면 설정"
+msgstr "Click the logo for settings"

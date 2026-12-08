@@ -1,23 +1,27 @@
 //! 화면 위젯: 다른 창 위에 항상 떠 있는 사용량 카드 (Windows의 화면 위젯과 같은 모양).
 //!
 //! - 메뉴 막대와 같은 사용량. 그래프·표시 값·글자 색·막대는 따로 정함 (usagi-core widget_graphs). 자리가 넉넉해서 라벨과 시간은 전체 이름으로
-//! - 끌어서 이동, 톱니바퀴나 더블클릭: 설정 창, 우클릭: 표시 값 전환. 포커스는 가져가지 않음
-//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정, 아래 아이콘을 클릭하면 그 계정. 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
+//! - 끌어서 이동, 로고(마우스를 올리면 톱니바퀴): 설정 창, 우클릭: 표시 값 전환. 포커스는 가져가지 않음
+//! - 모두 볼 때는 어디든 더블클릭해도 설정 창
+//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정, 아래 아이콘을 클릭하면 그 계정 (로고는 제자리에서, 그래프는 옆으로 밀리며 바뀜). 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
 //! - 모든 데스크탑과 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위). 설정 창을 쓰는 동안만 설정 창 바로 뒤로
 
-use crate::title::{bar, dot_color, gear, logo, measured, put, text_colors, Content, Ink, Item, Layout, Mark, Size};
+use crate::title::{bar, dot_color, faded, gear_turn, logo, measured, put, text_colors, Content, Ink, Item, Layout, Mark, Size};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBezierPath, NSColor, NSEvent, NSFont, NSFontWeightMedium, NSFontWeightSemibold, NSImage, NSImageView, NSPanel, NSScreen,
-    NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSBackingStoreType, NSBezierPath, NSColor, NSCompositingOperation, NSEvent, NSFont, NSFontWeightMedium, NSFontWeightSemibold, NSImage, NSImageView, NSPanel, NSScreen,
+    NSTrackingArea, NSTrackingAreaOptions, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Instant;
 use usagi_core::config::State;
+use usagi_core::motion::{self, Gear, Step};
 use usagi_core::screen_widget::{self, Rect, Screen, Spot};
 use usagi_core::texts;
 use usagi_core::widget_look::Show;
@@ -26,7 +30,8 @@ use usagi_core::widget_look::Show;
 const PAD_X: f64 = 10.0;
 const PAD_Y: f64 = 7.0;
 const ROW_H: f64 = 18.0;
-const LOGO: f64 = 16.0;
+/// 줄 수와 상관없이 같은 크기. 한 줄짜리 계정은 로고 높이만큼 자리를 차지함
+const LOGO: f64 = 30.0;
 const LOGO_GAP: f64 = 8.0;
 const LABEL_GAP: f64 = 8.0;
 const BAR_W: f64 = 60.0;
@@ -41,8 +46,8 @@ const ICON: f64 = 14.0;
 const ICON_GAP: f64 = 14.0;
 /// 지금 계정 바탕이 아이콘보다 넓은 만큼 (가로, 세로)
 const ICON_PAD: (f64, f64) = (6.0, 3.0);
-/// 설정 단추(톱니바퀴)를 누를 수 있는 자리가 그림보다 넓은 만큼
-const GEAR_PAD: f64 = 5.0;
+/// 로고와 아이콘을 누를 수 있는 자리가 그림보다 넓은 만큼
+const ZONE_PAD: f64 = 5.0;
 const NAME_GAP: f64 = 5.0;
 /// 메뉴 막대(24)와 Dock(20)보다 위, 메뉴(101)보다 아래 (NSStatusWindowLevel)
 const LEVEL: isize = 25;
@@ -52,8 +57,10 @@ pub enum Action {
     Moved,
     Click,
     RightClick,
-    DoubleClick,
-    Gear,
+    /// 로고 클릭, 모두 볼 때 더블클릭
+    Settings,
+    /// 마우스를 올린 로고 (몇 번째로 보이는지)
+    Hover(Option<usize>),
     /// 하나씩 볼 때 아래쪽 아이콘 클릭 (몇 번째 계정인지)
     Account(usize),
 }
@@ -62,7 +69,7 @@ pub enum Action {
 #[derive(Clone, Copy, PartialEq)]
 enum Zone {
     Card,
-    Gear,
+    Logo(usize),
     Account(usize),
 }
 
@@ -91,12 +98,24 @@ struct Ivars {
     drag: Cell<Option<Drag>>,
     /// 하나씩 보는 중 (클릭하면 다음 계정)
     paged: Cell<bool>,
-    /// 마지막으로 누른 시각 (초)
-    pressed: Cell<f64>,
-    /// 단추와 아이콘을 누를 수 있는 자리 (왼쪽 아래가 원점), 마지막으로 누른 자리
+    /// 로고와 아이콘을 누를 수 있는 자리 (왼쪽 아래가 원점), 누르는 중인 자리, 마우스를 올린 로고
     zones: RefCell<Vec<(CGRect, Zone)>>,
     zone: Cell<Zone>,
+    over: Cell<Option<usize>>,
     act: Box<dyn Fn(Action)>,
+}
+
+impl Ivars {
+    fn zone_at(&self, at: CGPoint) -> Zone {
+        let inside = |v: f64, from: f64, len: f64| (from..from + len).contains(&v);
+        self.zones.borrow().iter().find(|(r, _)| inside(at.x, r.origin.x, r.size.width) && inside(at.y, r.origin.y, r.size.height)).map_or(Zone::Card, |z| z.1)
+    }
+
+    fn hover(&self, over: Option<usize>) {
+        if self.over.replace(over) != over {
+            (self.act)(Action::Hover(over));
+        }
+    }
 }
 
 define_class!(
@@ -115,17 +134,12 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            // 계정을 이어서 넘기는 클릭은 더블클릭보다 느림
-            let since = event.timestamp() - self.ivars().pressed.replace(event.timestamp());
-            let quick = since <= NSEvent::doubleClickInterval() * 0.6;
-            let at = event.locationInWindow();
-            let inside = |v: f64, from: f64, len: f64| (from..from + len).contains(&v);
-            let zone = self.ivars().zones.borrow().iter().find(|(r, _)| inside(at.x, r.origin.x, r.size.width) && inside(at.y, r.origin.y, r.size.height)).map_or(Zone::Card, |z| z.1);
-            // 단추나 아이콘을 빨리 두 번 누른 것은 더블클릭이 아님
-            let on_card = self.ivars().zone.replace(zone) == Zone::Card && zone == Zone::Card;
-            if event.clickCount() == 2 && on_card && (quick || !self.ivars().paged.get()) {
+            let zone = self.ivars().zone_at(event.locationInWindow());
+            self.ivars().zone.set(zone);
+            // 하나씩 볼 때는 이어서 누른 것도 다음 계정
+            if event.clickCount() == 2 && zone == Zone::Card && !self.ivars().paged.get() {
                 self.ivars().drag.set(None);
-                (self.ivars().act)(Action::DoubleClick);
+                (self.ivars().act)(Action::Settings);
             } else if let Some(window) = self.window() {
                 self.ivars().drag.set(Some((NSEvent::mouseLocation(), window.frame().origin, false)));
             }
@@ -149,7 +163,7 @@ define_class!(
                 (self.ivars().act)(match self.ivars().zone.get() {
                     _ if moved => Action::Moved,
                     Zone::Card => Action::Click,
-                    Zone::Gear => Action::Gear,
+                    Zone::Logo(_) => Action::Settings,
                     Zone::Account(i) => Action::Account(i),
                 });
             }
@@ -159,6 +173,17 @@ define_class!(
         fn right_mouse_down(&self, _event: &NSEvent) {
             (self.ivars().act)(Action::RightClick);
         }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            let zone = self.ivars().zone_at(event.locationInWindow());
+            self.ivars().hover(if let Zone::Logo(i) = zone { Some(i) } else { None });
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.ivars().hover(None);
+        }
     }
 );
 
@@ -167,6 +192,10 @@ pub struct ScreenWidget {
     view: Retained<CardView>,
     /// 그려 둔 내용 (같으면 다시 그리지 않음)
     drawn: String,
+    /// 하나씩 볼 때의 지금 계정과, 넘기는 중이면 나가는 계정과 시작한 때
+    account: Option<String>,
+    turn: Option<(String, Instant)>,
+    gear: Gear,
     /// 바로 뒤에 놓일 설정 창 번호. 없으면 항상 위
     under: Option<isize>,
 }
@@ -191,10 +220,14 @@ impl ScreenWidget {
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(true);
-        let view = CardView::alloc(mtm).set_ivars(Ivars { drag: Cell::new(None), paged: Cell::new(false), pressed: Cell::new(0.0), zones: RefCell::new(Vec::new()), zone: Cell::new(Zone::Card), act: Box::new(act) });
+        let view = CardView::alloc(mtm).set_ivars(Ivars { drag: Cell::new(None), paged: Cell::new(false), zones: RefCell::new(Vec::new()), zone: Cell::new(Zone::Card), over: Cell::new(None), act: Box::new(act) });
         let view: Retained<CardView> = unsafe { msg_send![super(view), initWithFrame: frame] };
+        // 다른 앱이 앞에 있어도 마우스가 로고 위에 있는지 앎
+        let options = NSTrackingAreaOptions::MouseMoved | NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect;
+        let area = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(), frame, options, Some(&view), None) };
+        view.addTrackingArea(&area);
         panel.setContentView(Some(&view));
-        Some(Self { panel, view, drawn: String::new(), under: None })
+        Some(Self { panel, view, drawn: String::new(), account: None, turn: None, gear: Gear::default(), under: None })
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 끄는 동안에는 건드리지 않음 (놓을 때 다시 불림)
@@ -208,18 +241,38 @@ impl ScreenWidget {
             self.drawn.clear();
             return;
         }
+        self.gear.tick();
+        let account = content.pages.as_ref().map(|p| content.parts[p.current].id.clone());
+        if let (Some(old), Some(new)) = (&self.account, &account) {
+            if old != new {
+                self.turn = Some((old.clone(), Instant::now()));
+            }
+        }
+        self.account = account;
+        let current = content.pages.as_ref().map(|p| p.current);
+        let turn = self.turn.take().and_then(|(old, start)| Some((content.parts.iter().position(|p| p.id == old)?, motion::turn(start)?, (old, start)))).filter(|_| current.is_some());
+        let step = turn.as_ref().map(|t| (t.0, t.1));
+        self.turn = turn.map(|t| t.2);
         let zoom = screen_widget::zoom(state);
-        let drawn = format!("{}{zoom}{dark}{}", content.sig(), usagi_core::i18n::lang().code());
+        let drawn = format!("{}{zoom}{dark}{}{step:?}{:?}", content.sig(), usagi_core::i18n::lang().code(), self.gear.shown());
         if drawn != self.drawn {
-            let (layout, size, zones) = layout(content, zoom, dark, "");
+            let (new, size, zones) = layout(content, zoom, dark, "", current, self.gear.shown());
             self.view.ivars().zones.replace(zones);
+            let new = Rc::new(new);
+            // 누른 아이콘 쪽에서 밀려 들어옴
+            let turn = step.map(|(from, step)| (Rc::new(layout(content, zoom, dark, "", Some(from), self.gear.shown()).0), step, if current > Some(from) { 1.0 } else { -1.0 }));
             let draw = RcBlock::new(move |_: CGRect| {
-                draw(&layout, size, zoom, dark);
+                match &turn {
+                    Some((old, step, way)) => draw_turn(old, &new, size, (zoom, dark), *step, way * motion::SLIDE as f64 * zoom),
+                    None => draw(&new, size, zoom, dark),
+                }
                 Bool::YES
             });
             self.view.setImage(Some(&NSImage::imageWithSize_flipped_drawingHandler(size, false, &draw)));
-            self.panel.setContentSize(size);
-            self.panel.invalidateShadow();
+            if self.panel.frame().size != size {
+                self.panel.setContentSize(size);
+                self.panel.invalidateShadow();
+            }
             self.drawn = drawn;
         }
         self.panel.setAlphaValue(screen_widget::opacity(state) / 100.0);
@@ -234,6 +287,16 @@ impl ScreenWidget {
         if !self.panel.isVisible() {
             self.stack();
         }
+    }
+
+    /// 움직이는 중이면 true (끄는 동안에는 멈춤)
+    pub fn animating(&self) -> bool {
+        self.view.ivars().drag.get().is_none() && (self.turn.is_some() || self.gear.moving())
+    }
+
+    /// 마우스를 올린 로고
+    pub fn hover(&mut self, over: Option<usize>) {
+        self.gear.hover(over);
     }
 
     /// 설정 창(`settings`: 프로세스 번호)을 쓰는 동안에는 그 창을 가리지 않게 바로 뒤로. 다른 앱이 앞이면 다시 항상 위
@@ -299,7 +362,8 @@ fn screens(mtm: MainThreadMarker) -> (Vec<Screen>, f64) {
 }
 
 /// 계정마다 로고와 그래프 한 줄씩. 값 칸은 가장 긴 글자 기준이라 값이 바뀌어도 카드 너비가 그대로. (배치, 카드 크기, 누를 수 있는 자리)
-fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool, focus: &str) -> (Layout, CGSize, Vec<(CGRect, Zone)>) {
+/// `current`는 하나씩 볼 때 보이는 계정, `gear`는 톱니바퀴로 바뀌는 로고 (몇 번째로 보이는지, 바뀐 정도)
+fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool, focus: &str, current: Option<usize>, gear: Option<(usize, f32)>) -> (Layout, CGSize, Vec<(CGRect, Zone)>) {
     let z = |v: f64| v * zoom;
     let size = Size { label: z(12.0), value: z(13.0), second: z(11.0), note: z(12.0), bar_w: z(BAR_W).round(), bar_h: z(5.0).round() };
     let ink = Ink::fixed(dark);
@@ -324,43 +388,52 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool, focus: &str
     let plain = |v: (f64, f64)| label_w + z(LABEL_GAP) + v.0 + v.1;
     let inner = items().map(|i| plain(values(i)) + if i.bar.is_some() { size.bar_w + z(VALUE_GAP) } else { 0.0 }).fold(note_w, f64::max);
 
-    let left = z(PAD_X + LOGO + LOGO_GAP);
     let lines = parts.iter().map(|p| p.items.len().max(1));
+    let tall = |rows: usize| (rows as f64 * ROW_H).max(LOGO);
+    let left = z(PAD_X + LOGO + LOGO_GAP);
     // 하나씩 볼 때는 가장 긴 계정에 맞춘 높이
     let (rows, rest) = match pages {
-        Some(_) => (lines.max().unwrap_or(1), ICONS_H),
-        // 설정 단추는 마지막 계정 로고 아래 빈자리에. 그래프가 하나뿐이면 자리가 없어 한 줄 더
-        None => (lines.sum(), (parts.len() - 1) as f64 * SECTION_GAP + if parts.last().is_some_and(|p| p.items.len() > 1) { 0.0 } else { ROW_H }),
+        Some(_) => (tall(lines.max().unwrap_or(1)), ICONS_H),
+        None => (lines.map(tall).sum(), (parts.len() - 1) as f64 * SECTION_GAP),
     };
-    let card = CGSize::new((left + inner + z(PAD_X)).ceil(), z(2.0 * PAD_Y + rows as f64 * ROW_H + rest).ceil());
+    let card = CGSize::new((left + inner + z(PAD_X)).ceil(), z(2.0 * PAD_Y + rows + rest).ceil());
     let right = card.width - z(PAD_X);
     let mut marks = Vec::new();
-    // 하나씩 볼 때는 아이콘 줄 오른쪽 끝
-    let gear_at = match pages {
-        Some(_) => CGPoint::new(right - z(ICON), z(PAD_Y)),
-        None => CGPoint::new(z(PAD_X + (LOGO - ICON) / 2.0), z(PAD_Y + (ROW_H - ICON) / 2.0)),
-    };
     // 누를 수 있는 자리는 그림보다 넓게
-    let area = |from: f64, to: f64| CGRect::new(CGPoint::new(from, gear_at.y - z(GEAR_PAD)), CGSize::new(to - from, z(ICON + 2.0 * GEAR_PAD)));
-    let mut zones = vec![(area(gear_at.x - z(GEAR_PAD), gear_at.x + z(ICON + GEAR_PAD)), Zone::Gear)];
-    if let Some(img) = gear(dark, z(ICON)) {
-        marks.push(Mark::Image(img, CGRect::new(gear_at, CGSize::new(z(ICON), z(ICON)))));
-    }
+    let area = |from: f64, to: f64, y: f64, h: f64| CGRect::new(CGPoint::new(from, y - z(ZONE_PAD)), CGSize::new(to - from, h + 2.0 * z(ZONE_PAD)));
+    let mut zones = Vec::new();
     // 위에서 아래로 (좌표는 왼쪽 아래가 원점)
     let mut y = card.height - z(PAD_Y);
-    let mut shown = &parts[..];
-    if let Some(pages) = pages {
-        shown = &parts[pages.current..=pages.current];
-        // 짧은 계정은 가운데에
-        y -= z((rows - shown[0].items.len().max(1)) as f64 * ROW_H / 2.0).round();
+    let shown = current.map_or(&parts[..], |i| std::slice::from_ref(&parts[i]));
+    // 계정마다 첫 줄의 위쪽 끝. 로고는 그래프들의 가운데 (하나씩 볼 때는 계정을 넘겨도 같은 자리)
+    let mut tops = Vec::new();
+    for (i, part) in shown.iter().enumerate() {
+        let n = part.items.len().max(1);
+        // 하나씩 볼 때 짧은 계정은 가운데에
+        let tall = if pages.is_some() { rows } else { tall(n) };
+        let (top, mid) = (y - z((tall - n as f64 * ROW_H) / 2.0).round(), y - z(tall / 2.0));
+        if i > 0 {
+            let line = CGPoint::new(z(PAD_X), (y + z(SECTION_GAP) / 2.0).round());
+            marks.push(Mark::Rule(NSColor::colorWithWhite_alpha(if dark { 1.0 } else { 0.0 }, 0.14), CGRect::new(line, CGSize::new(right - z(PAD_X), 1.0))));
+        }
+        let at = CGRect::new(CGPoint::new(z(PAD_X), ((mid - z(LOGO) / 2.0) * 2.0).round() / 2.0), CGSize::new(z(LOGO), z(LOGO)));
+        zones.push((area(z(PAD_X - ZONE_PAD), z(PAD_X + LOGO + ZONE_PAD), at.origin.y, z(LOGO)), Zone::Logo(i)));
+        let images = match gear.filter(|g| g.0 == i) {
+            Some((_, t)) => gear_turn(part.provider, dark, z(LOGO), t),
+            None => [logo(part.provider, dark, z(LOGO), 1.0), None],
+        };
+        marks.extend(images.into_iter().flatten().map(|img| Mark::Image(img, at)));
+        tops.push(top);
+        y -= z(tall + SECTION_GAP);
+    }
+    if let (Some(pages), Some(now)) = (pages, current) {
         // 계정 아이콘 줄: 지금 계정은 옅은 바탕 위에 진하게. 다른 계정은 옅게, 50% 이상 썼으면 막대 색 점
         let font = NSFont::systemFontOfSize_weight(z(11.0), unsafe { NSFontWeightMedium });
-        // 오른쪽 끝의 설정 단추를 뺀 자리의 가운데에
-        let room = right - z(PAD_X + ICON + ICON_GAP);
+        let room = right - z(PAD_X);
         let (at, name, total) = pages.icons(z(ICON), z(ICON_GAP), z(NAME_GAP), width(&pages.name, &font).ceil(), room);
         let mut ends = Vec::new();
         for (i, part) in parts.iter().enumerate() {
-            let (x, current) = ((z(PAD_X) + (room - total) / 2.0 + at[i]).round(), i == pages.current);
+            let (x, current) = ((z(PAD_X) + (room - total) / 2.0 + at[i]).round(), i == now);
             let mut shown = String::new();
             ends.push((x, x + z(ICON)));
             if current {
@@ -392,33 +465,25 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool, focus: &str
         for (i, (from, to)) in ends.iter().enumerate() {
             let from = if i == 0 { from - z(ICON_PAD.0) } else { (ends[i - 1].1 + from) / 2.0 };
             let to = ends.get(i + 1).map_or(to + z(ICON_PAD.0), |next| (to + next.0) / 2.0);
-            zones.push((area(from, to), Zone::Account(i)));
+            zones.push((area(from, to, z(PAD_Y), z(ICON)), Zone::Account(i)));
         }
     }
-    for (i, part) in shown.iter().enumerate() {
-        if i > 0 {
-            let line = CGPoint::new(z(PAD_X), (y - z(SECTION_GAP) / 2.0).round());
-            marks.push(Mark::Rule(NSColor::colorWithWhite_alpha(if dark { 1.0 } else { 0.0 }, 0.14), CGRect::new(line, CGSize::new(right - z(PAD_X), 1.0))));
-            y -= z(SECTION_GAP);
-        }
+    let fixed = marks.len();
+    for (part, mut y) in shown.iter().zip(tops) {
         // 고른 계정·그래프의 테두리
         let around = |from: f64, y: f64, rows: usize| Mark::Outline(CGRect::new(CGPoint::new(from - z(5.0), y - z(rows as f64 * ROW_H)), CGSize::new(right - from + z(10.0), z(rows as f64 * ROW_H))));
         if focus == part.id {
             marks.push(around(z(PAD_X), y, part.items.len().max(1)));
         }
-        // 로고는 첫 줄에 맞춤
-        if let Some(img) = logo(part.provider, dark, z(LOGO), 1.0) {
-            marks.push(Mark::Image(img, CGRect::new(CGPoint::new(z(PAD_X), y - z(ROW_H + LOGO) / 2.0), CGSize::new(z(LOGO), z(LOGO)))));
-        }
         if let Some(note) = &part.note {
             put(&mut marks, measured(note, &note_font, &ink.alert).0, &note_font, left, y - z(ROW_H) / 2.0);
-            y -= z(ROW_H);
             continue;
         }
+        // 막대는 남는 자리를 모두 채움. 한 계정 안에서는 표시 값이 달라도 같은 길이
+        let bar_w = part.items.iter().filter(|i| i.bar.is_some()).map(|i| (right - left - plain(values(i)) - z(VALUE_GAP)).max(1.0).floor()).fold(f64::MAX, f64::min);
         for item in &part.items {
             let ((dim, strong), values) = (text_colors(item, &ink), values(item));
-            // 막대는 남는 자리를 모두 채움: 표시 값이 같은 그래프끼리 길이가 같음
-            let size = Size { bar_w: (right - left - plain(values) - z(VALUE_GAP)).max(1.0).floor(), ..size };
+            let size = Size { bar_w, ..size };
             let mid = y - z(ROW_H) / 2.0;
             if part.holds(item, focus) {
                 marks.push(around(left, y, 1));
@@ -437,11 +502,27 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool, focus: &str
             y -= z(ROW_H);
         }
     }
-    (Layout { marks, width: card.width }, card, zones)
+    (Layout { marks, width: card.width, fixed }, card, zones)
 }
 
-/// 둥근 바탕과 테두리 위에 내용
+/// 계정을 넘기는 한 장면: 로고와 아이콘은 제자리에서 섞이고, 그래프는 `slide`만큼 옆으로 밀리며 바뀜
+fn draw_turn(old: &Rc<Layout>, new: &Rc<Layout>, size: CGSize, (zoom, dark): (f64, bool), step: Step, slide: f64) {
+    draw_base(old, size, zoom, dark);
+    let base = new.clone();
+    faded(size, step.into.1, NSCompositingOperation::SourceOver, move || draw_base(&base, size, zoom, dark));
+    for (layout, (at, alpha)) in [(old, step.out), (new, step.into)] {
+        let (layout, dx) = (layout.clone(), at as f64 * slide);
+        faded(size, alpha, NSCompositingOperation::SourceOver, move || layout.draw_part(layout.fixed..layout.marks.len(), dx, 0.0));
+    }
+}
+
 fn draw(layout: &Layout, size: CGSize, zoom: f64, dark: bool) {
+    draw_base(layout, size, zoom, dark);
+    layout.draw_part(layout.fixed..layout.marks.len(), 0.0, 0.0);
+}
+
+/// 둥근 바탕과 테두리 위에 로고와 아이콘
+fn draw_base(layout: &Layout, size: CGSize, zoom: f64, dark: bool) {
     let (r, g, b) = screen_widget::background(!dark);
     let rect = CGRect::new(CGPoint::new(0.5, 0.5), CGSize::new(size.width - 1.0, size.height - 1.0));
     let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, RADIUS * zoom, RADIUS * zoom);
@@ -449,11 +530,20 @@ fn draw(layout: &Layout, size: CGSize, zoom: f64, dark: bool) {
     path.fill();
     NSColor::colorWithWhite_alpha(if dark { 1.0 } else { 0.0 }, 0.2).setStroke();
     path.stroke();
-    layout.draw(0.0, 0.0);
+    layout.draw_part(0..layout.fixed, 0.0, 0.0);
 }
 
 /// 창 없이 카드 그림 (설정 창 미리 보기). `focus`는 테두리로 표시할 계정("계정")이나 그래프("계정:라벨")
 pub fn preview(content: &Content, zoom: f64, dark: bool, focus: &str) -> Option<crate::title::Preview> {
-    let (layout, size, _) = layout(content, zoom, dark, focus);
+    let (layout, size, _) = layout(content, zoom, dark, focus, content.pages.as_ref().map(|p| p.current), None);
     crate::title::rasterize(size, None, || draw(&layout, size, zoom, dark))
+}
+
+/// 디자인 확인용: `from`번째 계정에서 넘어오는 한 장면과 톱니바퀴로 바뀌는 로고
+#[cfg(debug_assertions)]
+pub fn preview_turn(content: &Content, from: usize, dark: bool, step: Step, gear: f32) -> Option<crate::title::Preview> {
+    let current = content.pages.as_ref().map(|p| p.current);
+    let (new, size, _) = layout(content, 1.0, dark, "-", current, Some((0, gear)));
+    let (old, new) = (Rc::new(layout(content, 1.0, dark, "-", Some(from), Some((0, gear))).0), Rc::new(new));
+    crate::title::rasterize(size, None, || draw_turn(&old, &new, size, (1.0, dark), step, motion::SLIDE as f64))
 }

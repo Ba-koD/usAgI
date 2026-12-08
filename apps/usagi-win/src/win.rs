@@ -276,6 +276,19 @@ impl Image {
         }
     }
 
+    /// 다른 그림의 가로 범위 `cols`를 `alpha`만큼 흐리게 더함 (두 그림을 섞을 때. 진하기의 합은 1까지)
+    pub fn add(&mut self, src: &Image, (x, y): (i32, i32), cols: std::ops::Range<i32>, alpha: f32) {
+        let k = (alpha * 256.0).round() as u32;
+        for sy in (-y).max(0)..(src.h as i32).min(self.h as i32 - y) {
+            for sx in cols.start.max(-x).max(0)..cols.end.min(src.w as i32).min(self.w as i32 - x) {
+                let (from, to) = ((sy * src.w as i32 + sx) as usize * 4, ((sy + y) * self.w as i32 + sx + x) as usize * 4);
+                for c in 0..4 {
+                    self.px[to + c] = self.px[to + c].saturating_add(((src.px[from + c] as u32 * k + 128) >> 8) as u8);
+                }
+            }
+        }
+    }
+
     /// 알파 마스크를 색으로 칠해 src-over 합성
     pub fn blend_mask(&mut self, x: i32, y: i32, mask: &[u8], mw: u32, mh: u32, (r, g, b): Rgb, opacity: u8) {
         for my in 0..mh as i32 {
