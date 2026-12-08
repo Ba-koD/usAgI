@@ -3,6 +3,7 @@
 
 use crate::config::State;
 use serde_json::{json, Value};
+use std::time::Duration;
 
 /// 화면 안 사각형. 왼쪽 위가 원점이고 y는 아래로 늘어남 (논리 단위: Windows는 96 DPI px, macOS는 pt)
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -139,6 +140,30 @@ pub fn enabled(state: &State) -> bool {
 /// 잠갔는지: 마우스가 카드를 지나 뒤에 있는 창으로 감 (기본 꺼짐)
 pub fn locked(state: &State) -> bool {
     state.pref_bool("screenWidgetLock", false)
+}
+
+/// 설정 창을 쓰는 동안 카드를 옮길 자리
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stack {
+    /// 설정 창 바로 뒤
+    Behind,
+    /// 항상 위인 창을 뺀 맨 앞
+    Front,
+}
+
+/// 앞에 있는 앱이 바뀐 뒤 설정 창이 올라오기를 기다리는 시간
+pub const SETTLE: Duration = Duration::from_millis(500);
+
+/// 설정 창(`settings`)이 앞에 있을 때 카드를 어디로 옮길지, 제자리면 None. `windows`는 항상 위가 아닌 창을 앞에서부터.
+/// 앞에 있는 앱이 바뀐 뒤에 설정 창이 올라오기도 해서, 그때 설정 창 바로 뒤로 가면 다른 창에 모두 가려짐.
+/// 아직 올라오지 않았으면 맨 앞에서 기다리고(곧 설정 창이 그 앞으로 옴), 기다릴 만큼 기다렸으면(`late`) 바로 뒤로
+pub fn stack(windows: &[isize], card: isize, settings: isize, late: bool) -> Option<Stack> {
+    let at = |w: isize| windows.iter().position(|x| *x == w);
+    if late || windows.iter().find(|w| **w != card) == Some(&settings) {
+        let behind = at(settings).map(|i| i + 1);
+        return (behind.is_none() || at(card) != behind).then_some(Stack::Behind);
+    }
+    (at(card) != Some(0)).then_some(Stack::Front)
 }
 
 /// 크기 % (50부터, 기본 100). 위쪽은 모니터를 채우고도 남는 값이고, 그리는 크기는 모니터까지 (`fitted`).
@@ -416,6 +441,26 @@ mod tests {
     /// 라벨 너비마다 그래프 하나 (값 50)
     fn block(labels: &[f64], lines: usize) -> Block {
         Block { graphs: labels.iter().map(|label| Graph { label: *label, values: 50.0, bar: 60.0 }).collect(), lines, note: 0.0 }
+    }
+
+    #[test]
+    fn the_card_stays_right_behind_the_settings_window() {
+        const CARD: isize = 1;
+        const SETTINGS: isize = 2;
+        let go = |windows: &[isize], late| stack(windows, CARD, SETTINGS, late);
+        // 항상 위였던 카드는 목록에 없음
+        assert_eq!(go(&[SETTINGS, 7, 8], false), Some(Stack::Behind));
+        assert_eq!(go(&[SETTINGS, CARD, 7, 8], false), None);
+        // 설정 창이 아직 다른 창 뒤: 맨 앞에서 기다리면 설정 창이 그 앞으로 옴
+        assert_eq!(go(&[7, SETTINGS, 8], false), Some(Stack::Front));
+        assert_eq!(go(&[CARD, 7, SETTINGS, 8], false), None);
+        assert_eq!(go(&[7, SETTINGS, CARD, 8], false), Some(Stack::Front));
+        // 다른 창에 가려졌거나 설정 창을 가리면 다시 바로 뒤로
+        assert_eq!(go(&[SETTINGS, 7, 8, CARD], false), Some(Stack::Behind));
+        assert_eq!(go(&[CARD, SETTINGS, 7], false), Some(Stack::Behind));
+        // 계속 앞에 있는 다른 창은 기다리지 않음
+        assert_eq!(go(&[CARD, 7, SETTINGS], true), Some(Stack::Behind));
+        assert_eq!(go(&[7, SETTINGS, CARD], true), None);
     }
 
     #[test]

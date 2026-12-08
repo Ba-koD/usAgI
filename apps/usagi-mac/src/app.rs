@@ -11,7 +11,7 @@ use usagi_core::screen_widget::Paper;
 use usagi_core::settings_window::SettingsWindow;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
@@ -62,6 +62,8 @@ struct App {
     ctl: Controller,
     /// 다른 창 위에 떠 있는 카드 (켰을 때만)
     screen: Option<ScreenWidget>,
+    /// 화면 위젯이 설정 창 바로 뒤에 있는지 다시 볼 때
+    stack_checks: Vec<Instant>,
     title_sig: String,
     /// 메뉴 막대에 넣은 그림의 배치, 하나씩 볼 때의 계정, 모양
     title: Option<(std::rc::Rc<crate::title::Layout>, Option<String>, String)>,
@@ -196,6 +198,7 @@ pub fn run() {
         title_hover_drawn: Default::default(),
         title_dots: Default::default(),
         title_rest: None,
+        stack_checks: Vec::new(),
         menu_sig: String::new(),
         settings: None,
         preview_sent: std::cell::Cell::new(0),
@@ -207,6 +210,10 @@ pub fn run() {
     let mut next_frame: Option<Instant> = None;
     event_loop.run(move |event, _, control_flow| {
         let _instance = &instance;
+        // 카드를 누르면 설정 창 앞으로 나오기도 함
+        if let Event::UserEvent(UserEvent::ScreenWidget(_)) = &event {
+            app.check_card_stack_soon();
+        }
         match event {
             Event::NewEvents(StartCause::Init) => {
                 let proxy = app.proxy.clone();
@@ -280,7 +287,10 @@ pub fn run() {
                 }
                 Action::Account(i) => app.go_to_account(i),
             },
-            Event::UserEvent(UserEvent::FrontApp) => app.sync_card_stack(),
+            Event::UserEvent(UserEvent::FrontApp) => {
+                app.sync_card_stack();
+                app.check_card_stack_soon();
+            }
             // 실행 중에 Finder·Launchpad에서 다시 열면 설정 창 (Windows에서 한 번 더 실행할 때와 같음)
             Event::Reopen { .. } | Event::UserEvent(UserEvent::OpenSettings) => app.open_settings(),
             Event::UserEvent(UserEvent::SettingsInput) => {
@@ -298,6 +308,13 @@ pub fn run() {
                 app.run(fx);
             }
             Event::MainEventsCleared => {
+                if app.stack_checks.first().is_some_and(|at| Instant::now() >= *at) {
+                    app.stack_checks.remove(0);
+                    app.sync_card_stack();
+                    if let Some(card) = &app.screen {
+                        card.settle();
+                    }
+                }
                 if next_frame.is_none_or(|at| Instant::now() >= at) {
                     next_frame = app.animate().then(|| Instant::now() + FRAME);
                 }
@@ -315,7 +332,7 @@ pub fn run() {
             scheduled_tick = app.ctl.next_tick_delay(time::now()).and_then(|delay| Instant::now().checked_add(delay)).map(|next| {
                 scheduled_tick.map_or(next, |previous| previous.min(next))
             });
-            *control_flow = scheduled_tick.into_iter().chain(next_frame).min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+            *control_flow = scheduled_tick.into_iter().chain(next_frame).chain(app.stack_checks.first().copied()).min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         }
     });
 }
@@ -625,8 +642,15 @@ impl App {
 
     /// 설정 창이 앞에 있으면 화면 위젯이 그 뒤로, 다른 앱이 앞이면 다시 항상 위
     fn sync_card_stack(&mut self) {
-        if let Some(card) = &mut self.screen {
-            card.set_under(self.settings.as_ref().map(SettingsWindow::pid));
+        if self.screen.as_mut().is_some_and(|card| card.set_under(self.settings.as_ref().map(SettingsWindow::pid))) {
+            self.check_card_stack_soon();
+        }
+    }
+
+    /// 앞에 있는 앱이 바뀐 뒤에 설정 창이 올라오기도 해서 조금 뒤에 다시 봄
+    fn check_card_stack_soon(&mut self) {
+        if self.settings.is_some() && self.screen.is_some() {
+            self.stack_checks = [150, 1000].map(|ms| Instant::now() + Duration::from_millis(ms)).to_vec();
         }
     }
 

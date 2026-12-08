@@ -13,7 +13,7 @@ use crate::title::{bar, faded, faded_at, gear_turn, level_color, logo, measured,
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
-use objc2::{define_class, msg_send, sel, AllocAnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{class, define_class, msg_send, sel, AllocAnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSBackingStoreType, NSBezierPath, NSColor, NSCompositingOperation, NSCursor, NSEvent, NSFont, NSFontWeightMedium, NSFontWeightSemibold, NSImage, NSImageView, NSPanel, NSScreen,
     NSTrackingArea, NSTrackingAreaOptions, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
@@ -26,7 +26,7 @@ use std::rc::Rc;
 use std::time::Instant;
 use usagi_core::config::State;
 use usagi_core::motion::{self, Fade, Gear, Step};
-use usagi_core::screen_widget::{self, Block, Corner, Graph, Metrics, Paper, Place, Rect, Screen, Size as CardSize, Spot, View};
+use usagi_core::screen_widget::{self, Block, Corner, Graph, Metrics, Paper, Place, Rect, Screen, Size as CardSize, Spot, Stack, View};
 use usagi_core::texts;
 use usagi_core::widget_look::Show;
 
@@ -112,6 +112,14 @@ extern "C" {
     fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *mut NSArray<NSDictionary<NSString, AnyObject>>;
 }
 
+/// 항상 위가 아닌 보이는 창의 앱과 번호, 앞에서부터
+fn normal_windows() -> Vec<(isize, isize)> {
+    // 1 = 화면에 보이는 창만
+    let Some(windows) = (unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(1, 0)) }) else { return Vec::new() };
+    let number = |w: &NSDictionary<NSString, AnyObject>, key: &str| w.objectForKey(&NSString::from_str(key)).and_then(|n| n.downcast::<NSNumber>().ok()).map(|n| n.integerValue());
+    windows.iter().filter(|w| number(w, "kCGWindowLayer") == Some(0)).filter_map(|w| number(&w, "kCGWindowOwnerPID").zip(number(&w, "kCGWindowNumber"))).collect()
+}
+
 /// 앞에 있는 앱이 `pid`이면 그 앱의 맨 앞 창 번호
 fn front_window(pid: u32) -> Option<isize> {
     let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
@@ -119,10 +127,7 @@ fn front_window(pid: u32) -> Option<isize> {
     if front as u32 != pid {
         return None;
     }
-    // 1 = 화면에 보이는 창만, 앞에서부터
-    let windows = unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(1, 0)) }?;
-    let number = |w: &NSDictionary<NSString, AnyObject>, key: &str| w.objectForKey(&NSString::from_str(key)).and_then(|n| n.downcast::<NSNumber>().ok()).map(|n| n.integerValue());
-    windows.iter().find(|w| number(w, "kCGWindowOwnerPID") == Some(pid as isize) && number(w, "kCGWindowLayer") == Some(0)).and_then(|w| number(&w, "kCGWindowNumber"))
+    normal_windows().into_iter().find(|w| w.0 == pid as isize).map(|w| w.1)
 }
 
 /// 다른 앱이 앞에 있을 때도 마우스 모양을 바꿀 수 있게 함. 공개된 방법이 없어 없는 시스템에서는 그냥 넘어감 (카드 크기는 그래도 바뀜)
@@ -271,8 +276,18 @@ define_class!(
             true
         }
 
+        // 설정 창 뒤에 있는 카드를 눌러도 앞으로 나오지 않게 (mouseDown에서 막음)
+        #[unsafe(method(shouldDelayWindowOrderingForEvent:))]
+        fn should_delay_window_ordering(&self, _event: &NSEvent) -> bool {
+            true
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
+            unsafe {
+                let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+                let _: () = msg_send![&app, preventWindowOrdering];
+            }
             if self.ivars().busy.get() || self.ivars().locked.get() {
                 return;
             }
@@ -382,6 +397,7 @@ pub struct ScreenWidget {
     fade: Fade,
     /// 바로 뒤에 놓일 설정 창 번호. 없으면 항상 위
     under: Option<isize>,
+    under_since: Instant,
 }
 
 impl ScreenWidget {
@@ -412,7 +428,7 @@ impl ScreenWidget {
         view.addTrackingArea(&area);
         panel.setContentView(Some(&view));
         allow_cursor_in_background();
-        Some(Self { panel, view, area, drawn: String::new(), percent: 100.0, pull: None, middle: 0.0, narrow: None, pin: None, paper: Paper::plain(false), opacity: 1.0, edge: Fade::default(), account: None, turn: None, gear: Gear::default(), now: None, morph: None, fade: Fade::default(), under: None })
+        Some(Self { panel, view, area, drawn: String::new(), percent: 100.0, pull: None, middle: 0.0, narrow: None, pin: None, paper: Paper::plain(false), opacity: 1.0, edge: Fade::default(), account: None, turn: None, gear: Gear::default(), now: None, morph: None, fade: Fade::default(), under: None, under_since: Instant::now() })
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 끄는 동안에는 건드리지 않음 (놓을 때 다시 불림)
@@ -608,27 +624,43 @@ impl ScreenWidget {
         self.edge.set(over && self.paper.color.is_none());
     }
 
-    /// 설정 창(`settings`: 프로세스 번호)을 쓰는 동안에는 그 창을 가리지 않게 바로 뒤로. 다른 앱이 앞이면 다시 항상 위
-    pub fn set_under(&mut self, settings: Option<u32>) {
+    /// 설정 창(`settings`: 프로세스 번호)을 쓰는 동안에는 그 창을 가리지 않게 바로 뒤로. 다른 앱이 앞이면 다시 항상 위. 반환: 바뀌었는지
+    pub fn set_under(&mut self, settings: Option<u32>) -> bool {
         let under = settings.and_then(front_window);
-        if under != self.under {
-            self.under = under;
+        let changed = under != self.under;
+        if changed {
+            (self.under, self.under_since) = (under, Instant::now());
             if self.panel.isVisible() {
                 self.stack();
             }
         }
+        changed
+    }
+
+    /// 설정 창 바로 뒤가 아니게 됐으면 다시 맞춤
+    pub fn settle(&self) {
+        if self.under.is_some() && self.panel.isVisible() {
+            self.stack();
+        }
     }
 
     fn stack(&self) {
-        match self.under {
-            Some(window) => {
+        let Some(window) = self.under else {
+            self.panel.setLevel(LEVEL);
+            self.panel.orderFrontRegardless();
+            return;
+        };
+        let windows: Vec<isize> = normal_windows().into_iter().map(|w| w.1).collect();
+        match screen_widget::stack(&windows, self.panel.windowNumber(), window, self.under_since.elapsed() > screen_widget::SETTLE) {
+            Some(Stack::Behind) => {
                 self.panel.setLevel(0);
                 self.panel.orderWindow_relativeTo(NSWindowOrderingMode::Below, window);
             }
-            None => {
-                self.panel.setLevel(LEVEL);
+            Some(Stack::Front) => {
+                self.panel.setLevel(0);
                 self.panel.orderFrontRegardless();
             }
+            None => {}
         }
     }
 

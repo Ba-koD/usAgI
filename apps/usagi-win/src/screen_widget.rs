@@ -20,14 +20,17 @@
 use crate::widget::{self, Content, BAR_COLORS, SECOND_ALPHA, SECOND_GAP, SECOND_PX, VALUE_PX};
 use crate::win::{self, Align, FontSpec, Image, TextRenderer};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::Instant;
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 use usagi_core::config::State;
 use usagi_core::motion::{self, Fade, Gear, Step};
-use usagi_core::screen_widget::{self, Block, Corner, Graph, Metrics, Paper, Rect, Size, Slot, Spot, View};
+use usagi_core::screen_widget::{self, Block, Corner, Graph, Metrics, Paper, Rect, Size, Slot, Spot, Stack, View};
 use usagi_core::widget_look::{Look, Show};
 use usagi_core::{logos, texts};
 use usagi_core::widget_graphs::Pages;
+use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -131,21 +134,41 @@ pub struct ScreenWidget {
     edge: Fade,
     /// 하나씩 볼 때의 지금 계정과, 넘기는 중이면 나가는 계정과 시작한 때
     account: Option<String>,
-    turn: Option<(String, std::time::Instant)>,
+    turn: Option<(String, Instant)>,
     gear: Gear,
     /// 마지막으로 그린 내용과, 모양(보기·줄 수·표시 값·그래프)을 바꾸는 중이면 이전 그림과 자리, 시작한 때
     last: Option<Content>,
-    morph: Option<(Image, (i32, i32), std::time::Instant)>,
+    morph: Option<(Image, (i32, i32), Instant)>,
     fade: Fade,
     /// 설정에서 꺼서 사라지는 중
     leaving: bool,
     /// 바로 뒤에 놓일 설정 창. 없으면(null) 항상 위
     under: HWND,
+    under_since: Instant,
+}
+
+/// 항상 위가 아닌 보이는 창, 앞에서부터. 도구 창은 카드(`card`)만
+fn normal_windows(card: HWND) -> Vec<isize> {
+    unsafe extern "system" fn each(hwnd: HWND, list: LPARAM) -> BOOL {
+        let (card, list) = &mut *(list as *mut (HWND, Vec<isize>));
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if IsWindowVisible(hwnd) == 0 || ex & WS_EX_TOPMOST != 0 || (ex & WS_EX_TOOLWINDOW != 0 && hwnd != *card) {
+            return 1;
+        }
+        let mut cloaked = 0u32;
+        if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), 4) < 0 || cloaked == 0 {
+            list.push(hwnd as isize);
+        }
+        1
+    }
+    let mut found = (card, Vec::new());
+    unsafe { EnumWindows(Some(each), &mut found as *mut (HWND, Vec<isize>) as LPARAM) };
+    found.1
 }
 
 impl ScreenWidget {
     pub fn new(hwnd: HWND) -> Self {
-        Self { hwnd, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), percent: 100.0, inset: (0, 0), middle: 0, narrow: None, pin: None, zones: Vec::new(), shown: false, drag: None, pressed: Zone::Card, repeat: None, paper: Paper::plain(false), opacity: 255, edge: Fade::default(), account: None, turn: None, gear: Gear::default(), last: None, morph: None, fade: Fade::default(), leaving: false, under: std::ptr::null_mut() }
+        Self { hwnd, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), percent: 100.0, inset: (0, 0), middle: 0, narrow: None, pin: None, zones: Vec::new(), shown: false, drag: None, pressed: Zone::Card, repeat: None, paper: Paper::plain(false), opacity: 255, edge: Fade::default(), account: None, turn: None, gear: Gear::default(), last: None, morph: None, fade: Fade::default(), leaving: false, under: std::ptr::null_mut(), under_since: Instant::now() }
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 바뀐 것이 없으면 아무것도 하지 않음.
@@ -164,7 +187,7 @@ impl ScreenWidget {
         let account = content.pages.as_ref().map(|p| content.sections[p.current].key.clone());
         if let (true, Some(old), Some(new)) = (self.shown, &self.account, &account) {
             if old != new {
-                self.turn = Some((old.clone(), std::time::Instant::now()));
+                self.turn = Some((old.clone(), Instant::now()));
             }
         }
         self.account = account;
@@ -217,7 +240,7 @@ impl ScreenWidget {
             if before.w == self.size.0 {
                 before.slide_icons(self.middle);
             }
-            self.morph = Some((skin.on(draw(&mut self.text, &old, &before, "", Moving::default()), old.ink, layout.scale), self.at, std::time::Instant::now()));
+            self.morph = Some((skin.on(draw(&mut self.text, &old, &before, "", Moving::default()), old.ink, layout.scale), self.at, Instant::now()));
             mix = Some(0.0);
         }
         self.last = Some(content.clone());
@@ -249,16 +272,37 @@ impl ScreenWidget {
     /// 설정 창을 쓰는 동안에는 그 창(`settings`)을 가리지 않게 바로 뒤로. null이면 다시 항상 위
     pub fn set_under(&mut self, settings: HWND) {
         if settings != self.under {
-            self.under = settings;
+            (self.under, self.under_since) = (settings, Instant::now());
             if self.shown {
                 self.stack(0);
             }
         }
     }
 
+    /// 설정 창 바로 뒤가 아니게 됐으면 다시 맞춤
+    pub fn settle(&self) {
+        if self.shown && !self.under.is_null() {
+            self.stack(0);
+        }
+    }
+
     fn stack(&self, flags: SET_WINDOW_POS_FLAGS) {
-        let after = if self.under.is_null() { HWND_TOPMOST } else { self.under };
-        unsafe { SetWindowPos(self.hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | flags) };
+        let put = |after| unsafe { SetWindowPos(self.hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | flags) };
+        if self.under.is_null() {
+            put(HWND_TOPMOST);
+            return;
+        }
+        match screen_widget::stack(&normal_windows(self.hwnd), self.hwnd as isize, self.under as isize, self.under_since.elapsed() > screen_widget::SETTLE) {
+            Some(Stack::Behind) => {
+                put(self.under);
+            }
+            // 앞에 있지 않은 앱은 HWND_TOP으로 올라올 수 없음
+            Some(Stack::Front) => {
+                put(HWND_TOPMOST);
+                put(HWND_NOTOPMOST);
+            }
+            None => {}
+        }
     }
 
     /// 움직이는 중이면 true (그동안 앱이 틱을 촘촘하게)

@@ -59,6 +59,7 @@ const TIMER_ANIM: usize = 10;
 const TIMER_PLACE: usize = 11;
 const TIMER_RECHECK: usize = 12;
 const TIMER_RETRY_ADD: usize = 13;
+const TIMER_STACK: usize = 14;
 const FAST_FRAME_MS: u32 = 15;
 
 
@@ -200,6 +201,12 @@ impl App {
         let (front, mut pid) = (unsafe { GetForegroundWindow() }, 0);
         unsafe { GetWindowThreadProcessId(front, &mut pid) };
         card.set_under(if self.settings.as_ref().is_some_and(|s| s.pid() == pid) { front } else { null_mut() });
+    }
+
+    fn settle_card(&self) {
+        if let Some(card) = &self.screen {
+            card.settle();
+        }
     }
 
     fn reposition_widgets(&mut self) {
@@ -802,7 +809,14 @@ impl App {
                             self.run(fx);
                         }
                     }
-                    TIMER_PLACE => self.sync_widgets(),
+                    TIMER_PLACE => {
+                        self.sync_widgets();
+                        self.settle_card();
+                    }
+                    TIMER_STACK => {
+                        unsafe { KillTimer(self.host, TIMER_STACK) };
+                        self.settle_card();
+                    }
                     TIMER_RECHECK => {
                         unsafe { KillTimer(self.host, TIMER_RECHECK) };
                         self.recheck_display();
@@ -847,6 +861,8 @@ impl App {
                 crate::uia::poke();
                 self.reposition_widgets();
                 self.sync_card_stack();
+                // 설정 창이 조금 뒤에 올라오기도 함
+                unsafe { SetTimer(self.host, TIMER_STACK, 150, None) };
                 Some(0)
             }
             WM_SHOW_SETTINGS => {
