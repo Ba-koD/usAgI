@@ -217,7 +217,7 @@ impl Controller {
         self.value_mode() == "time"
     }
 
-    /// 메뉴 막대 값: 퍼센트와 남은 시간을 나란히 (macOS만)
+    /// 위젯·메뉴 막대 값: 퍼센트와 남은 시간을 나란히
     pub fn both_mode(&self) -> bool {
         self.value_mode() == "both"
     }
@@ -227,12 +227,11 @@ impl Controller {
         self.notices.state.pref_str("valueOrder", "percent") == "time"
     }
 
-    /// 표시 값: "percent" | "time" | "both". Windows 위젯에는 둘 다 보기가 없어 퍼센트로
-    /// (macOS에서 쓰던 설정 파일을 옮겨 온 경우)
+    /// 표시 값: "percent" | "time" | "both"
     fn value_mode(&self) -> &'static str {
         match self.notices.state.pref_str("mode", "percent").as_str() {
             "time" => "time",
-            "both" if self.platform.name == "mac" => "both",
+            "both" => "both",
             _ => "percent",
         }
     }
@@ -815,9 +814,7 @@ impl Controller {
                 return vec![Effect::Push];
             }
             "mode" => {
-                // 둘 다 보기는 macOS 메뉴 막대만
-                let allowed: &[&str] = if self.platform.name == "mac" { &["percent", "time", "both"] } else { &["percent", "time"] };
-                if let Some(v) = one_of(&value, allowed) {
+                if let Some(v) = one_of(&value, &["percent", "time", "both"]) {
                     st.set_pref(key, v);
                 }
             }
@@ -831,7 +828,7 @@ impl Controller {
                     st.set_pref(key, v);
                 }
             }
-            // 메뉴 막대 글자 색 (macOS): 기본 / AI 플랫폼 대표 색 / 직접 입력한 색
+            // 위젯·메뉴 막대 글자 색: 기본 / AI 플랫폼 대표 색 / 직접 입력한 색
             "menubarInk" => {
                 if let Some(v) = value.as_str().and_then(ui::ink_value) {
                     st.set_pref(key, json!(v));
@@ -2128,27 +2125,20 @@ mod tests {
     }
 
     #[test]
-    fn both_mode_swaps_order_and_is_mac_only() {
-        let host = HostInfo::default();
-        let mut c = ctl("mac", None);
-        ipc(&mut c, json!({"cmd": "pref", "key": "mode", "value": "both"}));
-        assert!(c.both_mode() && !c.time_mode() && !c.time_first(), "기본은 퍼센트가 앞");
-        c.toggle_mode();
-        assert!(c.both_mode() && c.time_first(), "둘 다 보는 중에는 순서만 바꿈");
-        assert_eq!(c.settings_state(&host)["prefs"]["valueOrder"], "time");
-        ipc(&mut c, json!({"cmd": "pref", "key": "valueOrder", "value": "bogus"}));
-        assert!(c.time_first(), "잘못된 값은 무시");
-        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "widget"}));
-        assert!(!c.both_mode() && !c.time_first());
-
-        let mut w = ctl("windows", None);
-        ipc(&mut w, json!({"cmd": "pref", "key": "mode", "value": "both"}));
-        assert_eq!(w.settings_state(&host)["prefs"]["mode"], "percent", "Windows 위젯에는 없음");
-        // macOS에서 쓰던 설정을 옮겨 와도 퍼센트로 보이고 우클릭 전환이 됨
-        w.notices.state.set_pref("mode", json!("both"));
-        assert!(!w.both_mode() && !w.time_mode());
-        w.toggle_mode();
-        assert!(w.time_mode());
+    fn both_mode_swaps_order() {
+        for platform in ["mac", "windows"] {
+            let host = HostInfo::default();
+            let mut c = ctl(platform, None);
+            ipc(&mut c, json!({"cmd": "pref", "key": "mode", "value": "both"}));
+            assert!(c.both_mode() && !c.time_mode() && !c.time_first(), "기본은 퍼센트가 앞");
+            c.toggle_mode();
+            assert!(c.both_mode() && c.time_first(), "둘 다 보는 중에는 순서만 바꿈");
+            assert_eq!(c.settings_state(&host)["prefs"]["valueOrder"], "time");
+            ipc(&mut c, json!({"cmd": "pref", "key": "valueOrder", "value": "bogus"}));
+            assert!(c.time_first(), "잘못된 값은 무시");
+            ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "widget"}));
+            assert!(!c.both_mode() && !c.time_first());
+        }
     }
 
     #[test]

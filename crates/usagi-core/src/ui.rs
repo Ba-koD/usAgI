@@ -31,10 +31,10 @@ pub fn meter_in_widget(state: &State, key: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// 메뉴 막대 글자 색 (macOS)
+/// 위젯·메뉴 막대 글자 색
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextInk {
-    /// 기본: 메뉴 막대 밝기에 맞춘 흰색·검은색
+    /// 기본: 작업 표시줄·메뉴 막대 밝기에 맞춘 흰색·검은색
     Plain,
     /// 자동: AI 플랫폼 대표 색
     Brand,
@@ -71,7 +71,7 @@ fn own_ink<'a>(state: &'a State, account_id: &str) -> Option<&'a str> {
     state.0.get("prefs")?.get("ink_accounts")?.get(account_id)?.as_str()
 }
 
-/// 이 계정의 메뉴 막대 글자 색: 계정 설정 → 전체 설정 → 기본
+/// 이 계정의 위젯·메뉴 막대 글자 색: 계정 설정 → 전체 설정 → 기본
 pub fn text_ink(state: &State, account_id: &str) -> TextInk {
     let value = own_ink(state, account_id).map_or_else(|| state.pref_str("menubarInk", "plain"), str::to_owned);
     match ink_rgb(&value) {
@@ -179,7 +179,7 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
                 .unwrap_or_default();
             json!({
                 "id": a.id, "provider": a.provider, "dir": a.dir, "label": a.label, "show": a.show,
-                // 메뉴 막대 글자 색 ("default"면 전체 설정을 따름)
+                // 위젯·메뉴 막대 글자 색 ("default"면 전체 설정을 따름)
                 "ink": own_ink(state, &a.id).unwrap_or("default"),
                 "email": email, "plan": view.and_then(|v| v.plan.as_deref())
                     .map(|p| if a.is_antigravity() { p.trim().to_owned() } else { codex::plan_label(p) })
@@ -446,7 +446,7 @@ pub fn apply_meter_ipc(state: &mut State, cmd: &str, msg: &Value) -> bool {
                 }
             }
         }
-        // 계정별 메뉴 막대 글자 색. "default" = 전체 설정을 따라감, 잘못된 값은 무시
+        // 계정별 위젯·메뉴 막대 글자 색. "default" = 전체 설정을 따라감, 잘못된 값은 무시
         "accountInk" => {
             let value = msg.get("value").and_then(|v| v.as_str()).unwrap_or("");
             let ink = ink_value(value);

@@ -8,7 +8,7 @@
 //!   한쪽이 멈추면 같이 멈출 수 있음. 대신 1초마다 + 전경 창 변경 때 위치/맨 위를 다시 맞춤.
 //! - 기준점: TrayNotifyWnd(알림 영역, ^ 포함)의 왼쪽 끝. 모니터·DPI·작업 표시줄 재생성 모두 따라감.
 //! - 자동 숨김으로 내려가 있거나 전체 화면 앱 중이면 숨김. 자리가 모자라면 좁은 모양 → 그래도 없으면 숨김.
-//! - 더블클릭: 설정 창, 우클릭: 퍼센트 ↔ 남은 시간. 포커스는 가져가지 않음.
+//! - 더블클릭: 설정 창, 우클릭: 퍼센트 ↔ 남은 시간 (둘 다 보는 중이면 순서 바꾸기). 포커스는 가져가지 않음.
 
 use crate::win::{self, Align, FontSpec, Image, Rgb, TextRenderer};
 use std::collections::HashMap;
@@ -60,6 +60,11 @@ fn widest_values() -> [String; 3] {
 }
 /// 막대와 값 글자 사이
 const VALUE_GAP: f32 = 11.0;
+/// 값 글자 크기. 둘 다 볼 때 뒤의 값은 작고 옅게, 앞의 값과 띄움
+const VALUE_PX: f32 = 13.0;
+const SECOND_PX: f32 = 11.0;
+const SECOND_GAP: f32 = 7.0;
+const SECOND_ALPHA: u8 = 200;
 /// 칸 = 로고 + 열(두 줄씩). 세 번째 줄(예: Fable)부터는 같은 칸 안의 다음 열로
 const LOGO_COL: f32 = 30.0;
 const COL_GAP: f32 = 18.0;
@@ -120,18 +125,35 @@ pub struct Row {
     pub left: bool,
     /// 퍼센트 표시인지 (애니메이션 중 숫자를 다시 계산할지)
     pub percent: bool,
-    /// 아주 좁을 때 쓸 짧은 값 (남은 시간 5h23m). 없으면 value 그대로
+    /// 둘 다 볼 때 뒤에 붙는 값 (value가 퍼센트면 남은 시간, 남은 시간이면 퍼센트)
+    pub second: Option<String>,
+    /// 아주 좁을 때 남은 시간 대신 쓸 짧은 글자 (5h23m). 없으면 그대로
     pub short: Option<String>,
 }
 
+/// 한 줄에 보이는 값: 앞의 값, 둘 다 볼 때 뒤의 값
+pub type Values = (String, Option<String>);
+/// 전환 직전에 보이던 값 ((칸 번호, 그래프 key) → 값)
+pub type OldValues = HashMap<(usize, String), Values>;
+
 impl Row {
-    fn shown(&self, short: bool) -> &str {
-        if short {
-            self.short.as_deref().unwrap_or(&self.value)
+    fn shown(&self, short: bool) -> Values {
+        let time = |text: &String| self.short.as_ref().filter(|_| short).unwrap_or(text).clone();
+        if self.percent {
+            (self.value.clone(), self.second.as_ref().map(time))
         } else {
-            &self.value
+            (time(&self.value), self.second.clone())
         }
     }
+}
+
+/// 값 표시 방식. 바뀌는 순간 값이 위로 빠지고 새 값이 아래에서 올라옴
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    Percent,
+    Time,
+    /// 퍼센트와 남은 시간을 나란히
+    Both { time_first: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +164,8 @@ pub struct Section {
     pub rows: Vec<Row>,
     /// 그래프 대신 보일 글자 (로그아웃된 계정: "로그인 필요"). 있으면 rows는 비어 있음
     pub note: Option<String>,
+    /// 라벨·값 글자 색 (없으면 작업 표시줄 밝기에 맞춘 색). 막대·로고·안내 글자에는 쓰지 않음
+    pub ink: Option<Rgb>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -149,14 +173,12 @@ pub struct Content {
     pub sections: Vec<Section>,
     pub rabbit: Option<Pose>,
     pub ink: Rgb,
-    /// 남은 시간 표시 중 (바뀌는 순간 값이 위로 빠지고 새 값이 아래에서 올라옴)
-    pub time_mode: bool,
+    pub show: Show,
 }
 
-/// 퍼센트 ↔ 남은 시간 전환 애니메이션
+/// 값 표시 방식 전환 애니메이션
 struct Switch {
-    /// 전환 직전에 보이던 값 ((칸 번호, 그래프 key) → 값)
-    from: HashMap<(usize, String), String>,
+    from: OldValues,
     start: std::time::Instant,
 }
 
@@ -203,8 +225,12 @@ pub struct Widget {
     easing: bool,
     last_tick: Option<std::time::Instant>,
     switch: Option<Switch>,
-    /// 값 글자 칸 너비 (논리 px). 모든 줄이 같은 값을 써서 막대 길이가 전부 같음
+    /// 값 글자 칸 너비 (논리 px, 둘 다 볼 때는 두 값과 간격). 모든 줄이 같은 값을 써서 막대 길이가 전부 같음
     value_col: Option<f64>,
+    /// 뒤의 값 칸 너비 (보통, 아주 좁은 모양). 둘 다 볼 때가 아니면 0
+    second_cols: (f32, f32),
+    /// 둘 다 보는 중인지 (넓은 모양의 열 너비가 달라짐)
+    both: bool,
     /// 라벨 칸 너비 (보통 라벨, 짧은 라벨) — 좁은 모양 너비 계산용
     label_cols: (f32, f32),
     /// 아주 좁은 모양의 값 칸 너비 (짧은 값 기준)
@@ -215,8 +241,8 @@ pub struct Widget {
     pub bars: bool,
     /// 넓은 모양의 한 열 너비 (논리 px) = 라벨 + 막대 + 간격 + 가장 긴 값. 모드를 바꿔도 위젯 너비는 그대로
     col_w: f32,
-    /// 가장 긴 값 글자 너비 캐시 (배율, 영어인지, 너비)
-    widest: (f32, bool, f32),
+    /// 가장 긴 값 글자 너비 캐시 (배율, 영어인지, 값 하나의 너비, 둘 다 볼 때의 너비)
+    widest: (f32, bool, f32, f32),
     /// 안내 글자(로그인 필요) 너비 (논리 px)
     note_w: f32,
 }
@@ -249,12 +275,14 @@ impl Widget {
             last_tick: None,
             switch: None,
             value_col: None,
+            second_cols: (0.0, 0.0),
+            both: false,
             label_cols: (32.0, 18.0),
             short_col: 30.0,
             bar_px: None,
             bars: true,
             col_w: 207.0,
-            widest: (0.0, false, 0.0),
+            widest: (0.0, false, 0.0, 0.0),
             note_w: 0.0,
         }
     }
@@ -264,8 +292,14 @@ impl Widget {
         let en = usagi_core::i18n::is_en();
         if self.widest.0 != scale || self.widest.1 != en {
             let samples = widest_values();
-            let w = self.measure_col(samples.iter().map(String::as_str), scale).ceil();
-            self.widest = (scale, en, w);
+            let w = self.measure_col(samples.iter().map(String::as_str), VALUE_PX, scale).ceil();
+            // 둘 다: 순서를 바꿔도 너비가 같게 두 순서 중 넓은 쪽
+            let percents = ["100%".to_string(), texts::fmt_usage(1.0, false)];
+            let mut pair = |first: &[String], second: &[String]| {
+                self.measure_col(first.iter().map(String::as_str), VALUE_PX, scale) + SECOND_GAP + self.measure_col(second.iter().map(String::as_str), SECOND_PX, scale)
+            };
+            let both = pair(&percents, &samples[..2]).max(pair(&samples[..2], &percents)).ceil();
+            self.widest = (scale, en, w, both);
         }
         self.widest.2
     }
@@ -275,11 +309,12 @@ impl Widget {
         (BAR_X - LOGO_COL).max(self.label_cols.0 + LABEL_GAP)
     }
 
-    /// 넓은 모양 한 열 너비. 남은 시간 표시일 때 막대 = 설정 길이(px), 없으면 예전 고정 길이. 가장 긴 시간 글자보다 짧아지지 않음
+    /// 넓은 모양 한 열 너비. 남은 시간 표시일 때 막대 = 설정 길이(px), 없으면 예전 고정 길이. 가장 긴 시간 글자보다 짧아지지 않음.
+    /// 둘 다 볼 때는 막대를 줄이지 않고 뒤의 값만큼 열을 넓힘
     fn full_col_width(&mut self, scale: f32) -> f32 {
         let widest = self.widest_value(scale);
         let bar = self.bar_px.unwrap_or_else(|| default_bar(widest)).clamp(widest, BAR_MAX.max(widest));
-        self.label_span() + bar + VALUE_GAP + widest + 2.0
+        self.label_span() + bar + VALUE_GAP + if self.both { self.widest.3 } else { widest } + 2.0
     }
 
     /// 움직이는 중이면 true (그동안 앱이 틱을 촘촘하게)
@@ -335,6 +370,7 @@ impl Widget {
     /// 애니메이션 틱마다. 바뀐 게 있을 때만 다시 그림.
     pub fn update(&mut self, mut content: Content) {
         let scale = self.place.map(|p| p.scale).unwrap_or(1.0);
+        self.both = matches!(content.show, Show::Both { .. });
         if !self.animating()
             && self.content.as_ref() == Some(&content)
             && self.widest.0 == scale
@@ -359,9 +395,10 @@ impl Widget {
                 easing |= next != target;
                 shown_keys.insert(key.clone());
                 self.eased.insert(key, next);
-                if row.percent {
+                // 퍼센트 글자 자리 (둘 다 볼 때 남은 시간이 앞이면 뒤의 값)
+                if let Some(text) = if row.percent { Some(&mut row.value) } else { row.second.as_mut() } {
                     // 차오르는 동안은 숫자, 다 쓴 값에 닿으면 "소진"
-                    row.value = if next == target { texts::fmt_usage(target, row.left) } else { texts::fmt_pct(if row.left { (1.0 - next).max(0.0) } else { next.min(1.0) }) };
+                    *text = if next == target { texts::fmt_usage(target, row.left) } else { texts::fmt_pct(if row.left { (1.0 - next).max(0.0) } else { next.min(1.0) }) };
                 }
                 row.ratio = next;
             }
@@ -369,7 +406,8 @@ impl Widget {
         // 지운 계정·꺼 둔 그래프의 이전 값은 버림 (오래 켜 둬도 쌓이지 않게)
         self.eased.retain(|key, _| shown_keys.contains(key));
         // 값 칸 = 지금 보이는 값 중 가장 넓은 것. 막대는 그만큼만 줄고 늘며, 모든 줄이 같은 길이.
-        let target = self.measure_col(content.sections.iter().flat_map(|s| s.rows.iter().map(|r| r.value.as_str())), scale) as f64;
+        let (target, second) = self.measure_values(&content, false, scale);
+        let target = target as f64;
         let col = match self.value_col {
             Some(c) if (target - c).abs() >= 0.3 => c + (target - c) * (1.0 - (-dt / COL_TAU).exp()),
             _ => target,
@@ -378,21 +416,23 @@ impl Widget {
         self.value_col = Some(col);
         self.label_cols = self.measure_labels(&content, scale);
         self.note_w = self.measure_notes(&content, scale);
-        self.short_col = self.measure_col(content.sections.iter().flat_map(|s| s.rows.iter().map(|r| r.shown(true))), scale);
+        let (short, short_second) = self.measure_values(&content, true, scale);
+        self.short_col = short;
+        self.second_cols = (second, short_second);
         let full_width = self.full_col_width(scale);
         let full_width_changed = full_width != self.col_w;
         self.col_w = full_width;
         // 좁은 모양은 글자 너비에, 넓은 모양은 막대 길이 설정에 맞추므로 너비가 바뀌면 창 크기도 다시
         let resize = self.place.is_some_and(|p| (self.width_for(&content, p.fit) * p.scale).round() as i32 != p.w);
         self.easing = easing;
-        // 퍼센트 ↔ 남은 시간: 바뀌기 직전 값을 기억해 두고 겹쳐 그림
+        // 표시 방식이 바뀌면 직전 값을 기억해 두고 겹쳐 그림
         let short_now = self.place.is_some_and(|p| p.fit == Fit::Short);
-        if let Some(prev) = self.content.as_ref().filter(|c| c.time_mode != content.time_mode) {
+        if let Some(prev) = self.content.as_ref().filter(|c| c.show != content.show) {
             let from = prev
                 .sections
                 .iter()
                 .enumerate()
-                .flat_map(|(i, s)| s.rows.iter().map(move |r| ((i, r.key.clone()), r.shown(short_now).to_string())))
+                .flat_map(|(i, s)| s.rows.iter().map(move |r| ((i, r.key.clone()), r.shown(short_now))))
                 .collect();
             self.switch = Some(Switch { from, start: now });
         }
@@ -579,46 +619,70 @@ impl Widget {
     }
 
     /// 값들 중 가장 넓은 글자 너비 (논리 px)
-    fn measure_col<'a>(&mut self, values: impl Iterator<Item = &'a str>, scale: f32) -> f32 {
-        let px = (13.0 * scale).round() as i32;
+    fn measure_col<'a>(&mut self, values: impl Iterator<Item = &'a str>, size: f32, scale: f32) -> f32 {
+        let px = (size * scale).round() as i32;
         values.map(|v| self.text.measure(v, value_font(v, px)).0 as f32 / scale).fold(0.0, f32::max)
+    }
+
+    /// 값 칸 너비 (두 값과 간격을 더한 전체, 뒤의 값만) — 논리 px
+    fn measure_pairs(&mut self, values: &[Values], scale: f32) -> (f32, f32) {
+        let first = self.measure_col(values.iter().map(|v| v.0.as_str()), VALUE_PX, scale);
+        let second = self.measure_col(values.iter().filter_map(|v| v.1.as_deref()), SECOND_PX, scale);
+        (if second > 0.0 { first + SECOND_GAP + second } else { first }, second)
+    }
+
+    fn measure_values(&mut self, content: &Content, short: bool, scale: f32) -> (f32, f32) {
+        let values: Vec<Values> = content.sections.iter().flat_map(|s| s.rows.iter().map(|r| r.shown(short))).collect();
+        self.measure_pairs(&values, scale)
+    }
+
+    /// 한 줄의 값: 앞의 값, 둘 다 볼 때는 오른쪽 끝에 뒤의 값 (칸 너비 second_col)
+    #[allow(clippy::too_many_arguments)]
+    fn draw_values(&mut self, img: &mut Image, right: i32, y: i32, (first, second): &Values, old: Option<&Values>, t: Option<f32>, second_col: f32, scale: f32, ink: Rgb) {
+        let px = |v: f32| (v * scale).round() as i32;
+        let slide = 7.0 * scale;
+        let first_right = if second_col > 0.0 { right - px(second_col + SECOND_GAP) } else { right };
+        self.draw_value(img, first_right, y, first, old.map(|o| o.0.as_str()), t, px(VALUE_PX), ink, 255, slide);
+        if let Some(second) = second {
+            // 하나만 보다가 둘 다로 바꾸면 뒤의 값은 빈 자리에서 올라옴
+            self.draw_value(img, right, y, second, old.map(|o| o.1.as_deref().unwrap_or("")), t, px(SECOND_PX), ink, SECOND_ALPHA, slide);
+        }
     }
 
     /// 값 글자. 전환 중이면 이전 값은 위로 빠지며 흐려지고, 새 값은 아래에서 올라오며 또렷해짐.
     #[allow(clippy::too_many_arguments)]
-    fn draw_value(&mut self, img: &mut Image, right: i32, y: i32, val: &str, old: Option<&String>, t: Option<f32>, spec: FontSpec, ink: Rgb, slide: f32) {
+    fn draw_value(&mut self, img: &mut Image, right: i32, y: i32, val: &str, old: Option<&str>, t: Option<f32>, px: i32, ink: Rgb, alpha: u8, slide: f32) {
         match (old, t) {
             (Some(old), Some(t)) if old != val => {
                 // 나가는 값이 먼저 출발하고, 들어오는 값이 살짝 늦게 따라옴 (겹침 최소화)
                 let out = ease_out_cubic(t / 0.55);
                 let inn = ease_out_cubic((t - 0.18) / 0.82);
-                let a_out = ((1.0 - out) * 255.0).round() as u8;
-                let a_in = (inn * 255.0).round() as u8;
+                let a_out = ((1.0 - out) * alpha as f32).round() as u8;
+                let a_in = (inn * alpha as f32).round() as u8;
                 if a_out > 0 {
-                    self.text.draw(img, right, y - (out * slide).round() as i32, old, value_font(old, spec.px), ink, a_out, Align::Right);
+                    self.text.draw(img, right, y - (out * slide).round() as i32, old, value_font(old, px), ink, a_out, Align::Right);
                 }
                 if a_in > 0 {
-                    self.text.draw(img, right, y + ((1.0 - inn) * slide).round() as i32, val, value_font(val, spec.px), ink, a_in, Align::Right);
+                    self.text.draw(img, right, y + ((1.0 - inn) * slide).round() as i32, val, value_font(val, px), ink, a_in, Align::Right);
                 }
             }
             _ => {
-                self.text.draw(img, right, y, val, value_font(val, spec.px), ink, 255, Align::Right);
+                self.text.draw(img, right, y, val, value_font(val, px), ink, alpha, Align::Right);
             }
         }
     }
 
-    fn draw_layout(&mut self, content: &Content, place: &Place, tr: Option<(&HashMap<(usize, String), String>, f32)>) -> Image {
+    fn draw_layout(&mut self, content: &Content, place: &Place, tr: Option<(&OldValues, f32)>) -> Image {
         let s = place.scale;
         let px = |v: f32| (v * s).round() as i32;
-        let slide = 7.0 * s;
         // 값 칸 너비: 앱에서는 부드럽게 따라가는 값, 미리 보기에서는 직접 잼
         let col = match self.value_col {
             Some(c) => c as f32,
             None => {
-                let new = self.measure_col(content.sections.iter().flat_map(|s| s.rows.iter().map(|r| r.value.as_str())), s);
+                let new = self.measure_values(content, false, s).0;
                 match tr {
                     Some((from, t)) => {
-                        let old = self.measure_col(from.values().map(|v| v.as_str()), s);
+                        let old = self.measure_pairs(&from.values().cloned().collect::<Vec<_>>(), s).0;
                         old + (new - old) * ease_out_cubic(t / 0.75)
                     }
                     None => new,
@@ -636,7 +700,6 @@ impl Widget {
         let h = place.h;
         let mut x = PAD + if content.rabbit.is_some() { RABBIT_W } else { 0.0 };
         let label = FontSpec { px: px(12.0), weight: 700, face: "Malgun Gothic" };
-        let value = FontSpec::value(px(13.0));
         for (i, sec) in content.sections.iter().enumerate() {
             if i > 0 {
                 // 칸 사이 구분선
@@ -660,6 +723,7 @@ impl Widget {
                 continue;
             }
 
+            let ink = sec.ink.unwrap_or(content.ink);
             // 두 줄씩 열로 나눔 (세 번째 줄부터 같은 칸의 다음 열)
             for (ci, chunk) in sec.rows.chunks(2).enumerate() {
                 let ys: Vec<i32> = match chunk.len() {
@@ -670,15 +734,14 @@ impl Widget {
                     // 막대 없이 라벨 + 값 (아주 좁으면 5h·7d 짧은 라벨)
                     let short = place.fit == Fit::Short;
                     let lab_w = if short { self.label_cols.1 } else { self.label_cols.0 };
-                    let vcol = if short { self.short_col } else { col };
+                    let (vcol, second_col) = if short { (self.short_col, self.second_cols.1) } else { (col, self.second_cols.0) };
                     let cx = x + COMPACT_LOGO + ci as f32 * (lab_w + COMPACT_GAP + vcol + COMPACT_COL_GAP);
                     let right = px(cx + lab_w + COMPACT_GAP + vcol);
                     for (y, row) in ys.iter().zip(chunk) {
                         let text = if short { short_label(&row.key) } else { row.label.clone() };
-                        self.text.draw(&mut img, px(cx), *y, &text, label, content.ink, 235, Align::Left);
+                        self.text.draw(&mut img, px(cx), *y, &text, label, ink, 235, Align::Left);
                         let old = from.and_then(|f| f.get(&(i, row.key.clone())));
-                        let shown = row.shown(short).to_string();
-                        self.draw_value(&mut img, right, *y, &shown, old, t, value, content.ink, slide);
+                        self.draw_values(&mut img, right, *y, &row.shown(short), old, t, second_col, s, ink);
                     }
                     continue;
                 }
@@ -687,18 +750,18 @@ impl Widget {
                 let right = px(cx + col_w - 2.0);
             for (y, row) in ys.iter().zip(chunk) {
                 let (lab, val, ratio) = (&row.label, &row.value, &row.ratio);
-                self.text.draw(&mut img, px(cx), *y, lab, label, content.ink, 235, Align::Left);
+                self.text.draw(&mut img, px(cx), *y, lab, label, ink, 235, Align::Left);
                 let track = bar_mask(bar_w as u32, bar_h as u32, bar_w as u32);
                 img.blend_mask(bar_x, y - bar_h / 2, &track, bar_w as u32, bar_h as u32, content.ink, 55);
                 // 남은 양 기준이면 막대가 줄어드는 방향 (색은 사용량 기준 그대로)
                 let shown = if row.left { (1.0 - ratio).max(0.0) } else { *ratio };
-                if shown > 0.0 && val != "–" {
+                if shown > 0.0 && (val != "–" || row.second.is_some()) {
                     let fill_w = ((bar_w as f64 * shown.min(1.0)).round() as u32).max(bar_h as u32);
                     let fill = bar_mask(bar_w as u32, bar_h as u32, fill_w);
                     img.blend_mask(bar_x, y - bar_h / 2, &fill, bar_w as u32, bar_h as u32, BAR_COLORS[texts::level(*ratio) as usize], 255);
                 }
                 let old = from.and_then(|f| f.get(&(i, row.key.clone())));
-                self.draw_value(&mut img, right, *y, val, old, t, value, content.ink, slide);
+                self.draw_values(&mut img, right, *y, &row.shown(false), old, t, self.second_cols.0, s, ink);
             }
             }
             let (lab_w, vcol) = if place.fit == Fit::Short { (self.label_cols.1, self.short_col) } else { (self.label_cols.0, col) };
@@ -714,15 +777,16 @@ pub fn preview(content: &Content, scale: f32, height: i32, level: u8) -> Image {
     preview_bar(content, scale, height, level, None, None)
 }
 
-pub fn preview_switch(content: &Content, scale: f32, height: i32, level: u8, tr: Option<(&HashMap<(usize, String), String>, f32)>) -> Image {
+pub fn preview_switch(content: &Content, scale: f32, height: i32, level: u8, tr: Option<(&OldValues, f32)>) -> Image {
     preview_bar(content, scale, height, level, tr, None)
 }
 
 /// 디자인 확인용: 퍼센트 ↔ 남은 시간 전환의 한 장면 (from: (칸, 그래프 key) → 이전 값, t: 0..1)
 /// 막대 길이 설정(bar)을 정해서 그리기
-pub fn preview_bar(content: &Content, scale: f32, height: i32, level: u8, tr: Option<(&HashMap<(usize, String), String>, f32)>, bar_px: Option<f32>) -> Image {
+pub fn preview_bar(content: &Content, scale: f32, height: i32, level: u8, tr: Option<(&OldValues, f32)>, bar_px: Option<f32>) -> Image {
     let mut w = Widget::new(std::ptr::null_mut(), std::ptr::null_mut(), false, true);
     w.bar_px = bar_px;
+    w.both = matches!(content.show, Show::Both { .. });
     w.label_cols = w.measure_labels(content, scale); // 열 너비가 라벨 칸을 따르므로 먼저
     w.note_w = w.measure_notes(content, scale);
     w.col_w = w.full_col_width(scale);
@@ -731,11 +795,13 @@ pub fn preview_bar(content: &Content, scale: f32, height: i32, level: u8, tr: Op
         1 => Fit::Compact,
         _ => Fit::Short,
     };
-    let col = w.measure_col(content.sections.iter().flat_map(|s| s.rows.iter().map(|r| r.value.as_str())), scale);
+    let (col, second) = w.measure_values(content, false, scale);
     if tr.is_none() {
         w.value_col = Some(col as f64);
     }
-    w.short_col = w.measure_col(content.sections.iter().flat_map(|s| s.rows.iter().map(|r| r.shown(true))), scale);
+    let (short, short_second) = w.measure_values(content, true, scale);
+    w.short_col = short;
+    w.second_cols = (second, short_second);
     let width = (w.width_for(content, fit) * scale).round() as i32;
     let place = Place { x: 0, y: 0, w: width, h: height, scale, fit };
     let mut img = w.draw_layout(content, &place, tr);

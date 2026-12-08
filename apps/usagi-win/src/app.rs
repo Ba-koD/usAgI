@@ -6,7 +6,7 @@
 
 use crate::settings::{self, SettingsWindow, WM_IPC};
 use crate::tray::{Tray, WM_TRAY};
-use crate::widget::{Content, Row, Section, Side, Widget};
+use crate::widget::{Content, Row, Section, Show, Side, Widget};
 use crate::win::{self, wide, Rgb};
 use serde_json::json;
 use std::cell::RefCell;
@@ -20,6 +20,7 @@ use usagi_core::config;
 use usagi_core::controller::{Controller, Effect, HostInfo, Platform};
 use usagi_core::engine::{Engine, Snapshot};
 use usagi_core::texts::{self, ValueMode};
+use usagi_core::ui::TextInk;
 use usagi_core::update::Release;
 use usagi_core::{rabbit, time};
 use windows_sys::Win32::Foundation::*;
@@ -108,11 +109,13 @@ struct App {
 impl App {
     // -------------------------------------------------------------- 설정값
 
-    fn mode(&self) -> ValueMode {
-        if self.ctl.time_mode() {
-            ValueMode::Remaining
+    fn show(&self) -> Show {
+        if self.ctl.both_mode() {
+            Show::Both { time_first: self.ctl.time_first() }
+        } else if self.ctl.time_mode() {
+            Show::Time
         } else {
-            ValueMode::Percent
+            Show::Percent
         }
     }
 
@@ -220,16 +223,22 @@ impl App {
                 s.visible()
                     .filter(|p| !p.meters.is_empty() || s.logged_out(&p.account_id) || p.trouble.is_some())
                     .map(|p| {
+                        // 글자 색. Codex 대표 색은 흑백 로고라 작업 표시줄 밝기에 맞춘 색 (기본과 같음)
+                        let ink = match usagi_core::ui::text_ink(self.ctl.state(), &p.account_id) {
+                            TextInk::Plain => None,
+                            TextInk::Brand => usagi_core::logos::brand_color(p.id),
+                            TextInk::Custom(r, g, b) => Some((r, g, b)),
+                        };
                         // 로그아웃: 예전 값 대신 "로그인 필요"
                         if s.logged_out(&p.account_id) {
-                            return Section { id: p.id, key: p.account_id.clone(), rows: Vec::new(), note: Some(texts::login_needed().into()) };
+                            return Section { id: p.id, key: p.account_id.clone(), rows: Vec::new(), note: Some(texts::login_needed().into()), ink };
                         }
                         // 마지막 확인 실패: 예전 값 대신 "연결 오류" 등. 위젯 그래프를 모두 끈 계정은 그대로 빠짐
                         if let Some(trouble) = p.trouble {
                             let shown = p.meters.is_empty()
                                 || p.meters.iter().any(|m| self.meter_in_widget(&usagi_core::engine::alert_key(&p.account_id, &m.label)));
                             let note = shown.then(|| trouble.text().to_string());
-                            return Section { id: p.id, key: p.account_id.clone(), rows: Vec::new(), note };
+                            return Section { id: p.id, key: p.account_id.clone(), rows: Vec::new(), note, ink };
                         }
                         let rows: Vec<Row> = p
                             .meters
@@ -237,25 +246,26 @@ impl App {
                             .filter(|m| self.meter_in_widget(&usagi_core::engine::alert_key(&p.account_id, &m.label)))
                             .map(|m| {
                                 let left = self.meter_left(&usagi_core::engine::alert_key(&p.account_id, &m.label));
-                                let percent = m.exact && self.mode() == ValueMode::Percent;
-                                let value = if percent {
-                                    texts::fmt_usage(m.ratio, left)
-                                } else {
-                                    texts::meter_value(m, self.mode(), now)
-                                };
+                                let show = self.show();
+                                let percent = m.exact && matches!(show, Show::Percent | Show::Both { time_first: false });
+                                let usage = texts::fmt_usage(m.ratio, left);
+                                // 값을 모르면 "–" 하나만
+                                let time = texts::meter_value(m, ValueMode::Remaining, now);
+                                let (value, second) = if percent { (usage, time) } else { (time, usage) };
+                                let second = (m.exact && matches!(show, Show::Both { .. })).then_some(second);
                                 // "Fable 주간" → "Fable" (위젯 라벨 칸이 좁음). 나머지는 언어에 맞춘 화면 이름 (m.label은 저장 키 그대로 key로)
                                 // 묶음별 한도(Antigravity "Claude·GPT 주간")는 5시간과 구분해야 해서 그대로
                                 let label = match m.label.strip_suffix(" 주간") {
                                     Some(model) if p.id == usagi_core::engine::ProviderId::Claude => model.to_string(),
                                     _ => texts::meter_label(&m.label),
                                 };
-                                let short = (!percent && self.mode() == ValueMode::Remaining)
+                                let short = (show != Show::Percent)
                                     .then(|| m.resets_at.filter(|&r| m.exact && r > now).map(|r| texts::fmt_hm_short(r - now)))
                                     .flatten();
-                                Row { key: m.label.clone(), label, value, ratio: if m.exact { m.ratio } else { 0.0 }, left, percent, short }
+                                Row { key: m.label.clone(), label, value, ratio: if m.exact { m.ratio } else { 0.0 }, left, percent, second, short }
                             })
                             .collect();
-                        Section { id: p.id, key: p.account_id.clone(), rows, note: None }
+                        Section { id: p.id, key: p.account_id.clone(), rows, note: None, ink }
                     })
                     .filter(|s| !s.rows.is_empty() || s.note.is_some()) // 그래프를 모두 끈 계정은 위젯에서 빠짐
                     .collect()
@@ -279,7 +289,7 @@ impl App {
         let bar_px = self.ctl.widget_bar_px().map(|v| v as f32);
         let scale = win::taskbar_dpi() as f32 / 96.0;
         let light = win::taskbar_is_light();
-        let content = Content { sections, rabbit: None, ink: self.ink, time_mode: self.mode() == ValueMode::Remaining };
+        let content = Content { sections, rabbit: None, ink: self.ink, show: self.show() };
         let key = hash_of(&(format!("{content:?}"), bars, bar_px.map(|v| v as i32), light, (scale * 100.0) as i32)) | 1;
         if self.preview_sent.get() == key {
             return Some(json!({ "keep": true }));
@@ -305,7 +315,7 @@ impl App {
             self.widget_dirty = false;
             self.last_widget = now;
             let sections = self.widget_sections(now);
-            let content = Content { sections, rabbit: None, ink, time_mode: self.mode() == ValueMode::Remaining };
+            let content = Content { sections, rabbit: None, ink, show: self.show() };
             for w in self.widgets.iter_mut().filter(|w| w.enabled) {
                 w.update(content.clone());
             }
@@ -585,7 +595,7 @@ impl App {
                     Some(0)
                 }
                 WM_RBUTTONUP => {
-                    // 퍼센트 ↔ 남은 시간
+                    // 퍼센트 ↔ 남은 시간, 둘 다 보는 중이면 순서 바꾸기
                     let fx = self.ctl.toggle_mode();
                     self.run(fx);
                     Some(0)

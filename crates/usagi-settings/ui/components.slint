@@ -226,7 +226,7 @@ export struct Account {
     // 이 계정의 만료 알림 종류 (계정 종류에 맞는 것만), 하나라도 켜져 있는지
     expiry: [ExpiryItem], expiry-on: bool,
     show-widget: bool, collapsed: bool, meters: [Meter],
-    // 메뉴 막대 글자 색: "default"(전체 설정) | "plain" | "brand" | "#RRGGBB", 직접 입력한 색
+    // 위젯·메뉴 막대 글자 색: "default"(전체 설정) | "plain" | "brand" | "#RRGGBB", 직접 입력한 색
     ink: string, ink-color: color,
     route-head: string, routes: [RouteLine],
 }
@@ -1651,7 +1651,7 @@ export component ColorInput inherits HorizontalLayout {
     } }
 }
 
-// 계정 하나의 메뉴 막대 글자 색: [로고] 이름 [색] [전체와 같게 | 기본 | 자동 | 직접 입력]
+// 계정 하나의 위젯·메뉴 막대 글자 색: [로고] 이름 [색] [전체와 같게 | 기본 | 자동 | 직접 입력]
 export component AccountInk inherits HorizontalLayout {
     in property <Account> entry;
     in property <string> first-color;

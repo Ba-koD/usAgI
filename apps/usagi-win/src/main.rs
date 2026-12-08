@@ -163,37 +163,36 @@ fn install_panic_log() {
     std::panic::set_hook(Box::new(usagi_core::event_log::record_panic));
 }
 
-/// 디자인 확인용: 예시 값으로 그린 위젯 미리 보기 자료(JSON) 출력. 인자: nobars · time · light · spent · bar=<px>
+/// 디자인 확인용: 예시 값으로 그린 위젯 미리 보기 자료(JSON) 출력. 인자: nobars · time · both · timefirst · brand · light · spent · bar=<px>
 fn widget_preview_json(flags: &[String]) {
     use usagi_core::engine::ProviderId;
-    use widget::{Content, Row, Section};
+    use widget::{Content, Row, Section, Show};
     let has = |f: &str| flags.iter().any(|a| a == f);
-    let (time, light, spent) = (has("time"), has("light"), has("spent"));
+    let (both, light, spent) = (has("both"), has("light"), has("spent"));
+    let time = has("time") || has("timefirst");
     let bar_px = flags.iter().find_map(|a| a.strip_prefix("bar=")).and_then(|v| v.parse::<f32>().ok());
-    let row = |key: &str, label: &str, ratio: f64, remaining: f64| Row {
-        key: key.into(),
-        label: label.into(),
-        value: if time { usagi_core::texts::fmt_hm(remaining) } else { usagi_core::texts::fmt_usage(ratio, false) },
-        ratio,
-        left: false,
-        percent: !time,
-        short: None,
+    let row = |key: &str, label: &str, ratio: f64, remaining: f64| {
+        let (usage, left) = (usagi_core::texts::fmt_usage(ratio, false), usagi_core::texts::fmt_hm(remaining));
+        let (value, second) = if time { (left, usage) } else { (usage, left) };
+        Row { key: key.into(), label: label.into(), value, ratio, left: false, percent: !time, second: both.then_some(second), short: None }
     };
+    let ink = |id: ProviderId| has("brand").then(|| usagi_core::logos::brand_color(id)).flatten();
     let content = Content {
-        time_mode: time,
+        show: if both { Show::Both { time_first: time } } else if time { Show::Time } else { Show::Percent },
         sections: vec![
             if has("loggedout") {
                 // 로그아웃된 계정: 그래프 대신 안내 글자
-                Section { id: ProviderId::Claude, key: "claude-1".into(), rows: vec![], note: Some(usagi_core::texts::login_needed().into()) }
+                Section { id: ProviderId::Claude, key: "claude-1".into(), rows: vec![], note: Some(usagi_core::texts::login_needed().into()), ink: None }
             } else {
                 Section {
                     id: ProviderId::Claude,
                     key: "claude-1".into(),
                     rows: vec![row("5시간", "5시간", if spent { 1.0 } else { 0.62 }, 8000.0), row("주간", "주간", 0.38, 410000.0), row("Fable 주간", "Fable", 0.03, 560000.0)],
                     note: None,
+                    ink: ink(ProviderId::Claude),
                 }
             },
-            Section { id: ProviderId::Codex, key: "codex-1".into(), rows: vec![row("5시간", "5시간", 0.47, 8000.0), row("주간", "주간", 0.12, 500000.0)], note: None },
+            Section { id: ProviderId::Codex, key: "codex-1".into(), rows: vec![row("5시간", "5시간", 0.47, 8000.0), row("주간", "주간", 0.12, 500000.0)], note: None, ink: ink(ProviderId::Codex) },
         ],
         rabbit: None,
         ink: if light { win::INK_ON_LIGHT } else { win::INK_ON_DARK },
@@ -204,19 +203,19 @@ fn widget_preview_json(flags: &[String]) {
 /// 디자인 확인용: 위젯을 어두운/밝은 작업 표시줄 배경에 그려 BMP로 저장
 fn widget_preview(path: &str) {
     use usagi_core::engine::ProviderId;
-    use widget::{Content, Row, Section};
-    let row = |label: &str, ratio: f64| Row { key: label.into(), label: label.into(), value: usagi_core::texts::fmt_pct(ratio), ratio, left: false, percent: true, short: None };
+    use widget::{Content, Row, Section, Show};
+    let row = |label: &str, ratio: f64| Row { key: label.into(), label: label.into(), value: usagi_core::texts::fmt_pct(ratio), ratio, left: false, percent: true, second: None, short: None };
     let mut tiles = Vec::new();
     for (bg, ink) in [((32u8, 32u8, 32u8), win::INK_ON_DARK), ((238, 238, 238), win::INK_ON_LIGHT)] {
         for scale in [1.0f32, 1.5] {
             let content = Content {
-                time_mode: false,
+                show: Show::Percent,
                 sections: vec![
-                    Section { id: ProviderId::Claude, key: "claude-1".into(), rows: vec![row("5시간", 0.15), row("주간", 0.58), row("Fable", 0.03)], note: None },
-                    Section { id: ProviderId::Codex, key: "codex-1".into(), rows: vec![row("주간", 0.07)], note: None },
-                    Section { id: ProviderId::Antigravity, key: "antigravity-1".into(), rows: vec![row("5시간", 0.21), row("주간", 0.09)], note: None },
+                    Section { id: ProviderId::Claude, key: "claude-1".into(), rows: vec![row("5시간", 0.15), row("주간", 0.58), row("Fable", 0.03)], note: None, ink: None },
+                    Section { id: ProviderId::Codex, key: "codex-1".into(), rows: vec![row("주간", 0.07)], note: None, ink: None },
+                    Section { id: ProviderId::Antigravity, key: "antigravity-1".into(), rows: vec![row("5시간", 0.21), row("주간", 0.09)], note: None, ink: None },
                     // 마지막 확인이 실패한 계정: 그래프 대신 이유
-                    Section { id: ProviderId::Antigravity, key: "antigravity-2".into(), rows: vec![], note: Some(usagi_core::engine::Trouble::Connection.text().into()) },
+                    Section { id: ProviderId::Antigravity, key: "antigravity-2".into(), rows: vec![], note: Some(usagi_core::engine::Trouble::Connection.text().into()), ink: None },
                 ],
                 // 실제 위젯과 같게 (위젯에는 토끼를 그리지 않음. 토끼는 알림 영역 아이콘)
                 rabbit: None,
@@ -231,17 +230,17 @@ fn widget_preview(path: &str) {
     // 퍼센트 → 남은 시간 전환 장면들 (어두운 배경, 150%)
     {
         let rows = |v: [&str; 2]| vec![
-            Row { key: "5시간".into(), label: "5시간".into(), value: v[0].into(), ratio: 0.15, left: false, percent: false, short: Some("2h13m".into()) },
-            Row { key: "주간".into(), label: "주간".into(), value: v[1].into(), ratio: 0.58, left: false, percent: false, short: Some("6d23h".into()) },
+            Row { key: "5시간".into(), label: "5시간".into(), value: v[0].into(), ratio: 0.15, left: false, percent: false, second: None, short: Some("2h13m".into()) },
+            Row { key: "주간".into(), label: "주간".into(), value: v[1].into(), ratio: 0.58, left: false, percent: false, second: None, short: Some("6d23h".into()) },
         ];
         let content = Content {
-            time_mode: true,
-            sections: vec![Section { id: ProviderId::Claude, key: "claude-1".into(), rows: rows(["2시간 13분", "6일 23시간"]), note: None }],
+            show: Show::Time,
+            sections: vec![Section { id: ProviderId::Claude, key: "claude-1".into(), rows: rows(["2시간 13분", "6일 23시간"]), note: None, ink: None }],
             rabbit: None,
             ink: win::INK_ON_DARK,
         };
-        let from: std::collections::HashMap<(usize, String), String> =
-            [((0, "5시간".to_string()), "15%".to_string()), ((0, "주간".to_string()), "58%".to_string())].into_iter().collect();
+        let from: widget::OldValues =
+            [((0, "5시간".to_string()), ("15%".to_string(), None)), ((0, "주간".to_string()), ("58%".to_string(), None))].into_iter().collect();
         // 남은 시간 + 아주 좁은 모양 (짧은 값)
         for level in [1u8, 2] {
             tiles.push((widget::preview(&content, 1.5, 72, level), (32, 32, 32)));
@@ -253,7 +252,7 @@ fn widget_preview(path: &str) {
     }
     // 막대 길이 설정: 가장 짧게(0) · 기본 · 중간 · 최대, 각각 남은 시간 / 퍼센트 (어두운 배경, 100%)
     {
-        let time = |v: &str, ratio: f64| Row { key: "5시간".into(), label: "5시간".into(), value: v.into(), ratio, left: false, percent: false, short: None };
+        let time = |v: &str, ratio: f64| Row { key: "5시간".into(), label: "5시간".into(), value: v.into(), ratio, left: false, percent: false, second: None, short: None };
         for bar in [None, Some(0.0f32), Some(160.0), Some(240.0)] {
             for time_mode in [true, false] {
                 let rows = if time_mode {
@@ -262,12 +261,36 @@ fn widget_preview(path: &str) {
                     vec![row("5시간", 0.15), row("주간", 0.58)]
                 };
                 let content = Content {
-                    time_mode,
-                    sections: vec![Section { id: ProviderId::Claude, key: "claude-1".into(), rows, note: None }],
+                    show: if time_mode { Show::Time } else { Show::Percent },
+                    sections: vec![Section { id: ProviderId::Claude, key: "claude-1".into(), rows, note: None, ink: None }],
                     rabbit: None,
                     ink: win::INK_ON_DARK,
                 };
                 tiles.push((widget::preview_bar(&content, 1.0, 48, 0, None, bar), (32, 32, 32)));
+            }
+        }
+    }
+    // 둘 다 보기: 퍼센트 먼저 · 시간 먼저, 넓음 · 좁음 · 아주 좁음, 글자 색 (어두운·밝은 배경, 100%·150%)
+    for (bg, ink) in [((32u8, 32u8, 32u8), win::INK_ON_DARK), ((238, 238, 238), win::INK_ON_LIGHT)] {
+        for scale in [1.0f32, 1.5] {
+            for time_first in [false, true] {
+                let both = |label: &str, ratio: f64, time: &str, short: &str| {
+                    let usage = usagi_core::texts::fmt_usage(ratio, false);
+                    let (value, second) = if time_first { (time.to_string(), usage) } else { (usage, time.to_string()) };
+                    Row { key: label.into(), label: label.into(), value, ratio, left: false, percent: !time_first, second: Some(second), short: Some(short.into()) }
+                };
+                let content = Content {
+                    show: Show::Both { time_first },
+                    sections: vec![
+                        Section { id: ProviderId::Claude, key: "claude-1".into(), rows: vec![both("5시간", 0.15, "2시간 13분", "2h13m"), both("주간", 1.0, "6일 23시간", "6d23h")], note: None, ink: usagi_core::logos::brand_color(ProviderId::Claude) },
+                        Section { id: ProviderId::Codex, key: "codex-1".into(), rows: vec![both("5시간", 0.47, "23시간 59분", "23h59m"), both("주간", 0.07, "4일 0시간", "4d0h")], note: None, ink: None },
+                    ],
+                    rabbit: None,
+                    ink,
+                };
+                for level in [0u8, 1, 2] {
+                    tiles.push((widget::preview(&content, scale, (48.0 * scale) as i32, level), bg));
+                }
             }
         }
     }

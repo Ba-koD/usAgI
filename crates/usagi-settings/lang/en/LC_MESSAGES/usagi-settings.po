@@ -75,8 +75,8 @@ msgstr "Reset {} settings"
 
 #: ui/settings.slint:147
 msgctxt "SettingsView"
-msgid "위젯 표시, 위치, 표시 값, 막대 길이를 기본값으로 되돌림"
-msgstr "Widget visibility, position, shown value and bar length go back to defaults"
+msgid "위젯 표시, 위치, 표시 값, 글자 색, 막대 길이를 기본값으로 되돌림"
+msgstr "Widget visibility, position, shown value, text color and bar length go back to defaults"
 
 #: ui/settings.slint:147
 msgctxt "SettingsView"
@@ -344,6 +344,11 @@ msgstr "White or black to match the menu bar"
 
 #: ui/settings.slint
 msgctxt "SettingsView"
+msgid "작업 표시줄 밝기에 맞춘 흰색·검은색"
+msgstr "White or black to match the taskbar"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
 msgid "AI 플랫폼 대표 색. Codex는 흰색·검은색"
 msgstr "Brand color of each AI platform. Codex stays white or black"
 
@@ -439,7 +444,7 @@ msgstr "Bar length"
 
 #: ui/settings.slint:278
 msgctxt "SettingsView"
-msgid "남은 시간 모드에서 적용 · 기본 {}px"
+msgid "남은 시간이 보일 때 적용 · 기본 {}px"
 msgstr "Length when showing time left · default {}px"
 
 #: ui/settings.slint:288
