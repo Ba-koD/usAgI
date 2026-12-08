@@ -951,6 +951,34 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_taskbar_reports_how_much_the_widget_shrank() {
+        // 화면 밖에 둔 작업 표시줄 모양 창에서 폭만 바꿔 봄 (보조 작업 표시줄: 오른쪽 끝 시계 자리를 뺀 만큼이 위젯 자리)
+        let bar = unsafe {
+            let (class, style) = (win::wide("STATIC"), WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+            CreateWindowExW(style, class.as_ptr(), std::ptr::null(), WS_POPUP, -30000, -30000, 900, 48, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+        };
+        assert!(!bar.is_null());
+        unsafe { ShowWindow(bar, SW_SHOWNOACTIVATE) };
+        let mut w = Widget::new(std::ptr::null_mut(), bar, true, false);
+        w.update(content(vec![vec![row("5시간", "2시간 13분", 0.5), row("주간", "6일 23시간", 0.5)]]));
+        let mut at = |width: f32, bars: bool| {
+            let scale = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(bar) } as f32 / 96.0;
+            unsafe { SetWindowPos(bar, std::ptr::null_mut(), -30000, -30000, (width * scale) as i32, (48.0 * scale) as i32, SWP_NOACTIVATE | SWP_NOZORDER) };
+            w.bars = bars;
+            w.reposition();
+            w.squeeze()
+        };
+        assert_eq!(at(900.0, true), Squeeze::None);
+        assert_eq!(at(300.0, true), Squeeze::NoBars);
+        assert_eq!(at(300.0, false), Squeeze::None, "막대를 꺼 두었으면 줄어든 것이 아님");
+        assert_eq!(at(160.0, true), Squeeze::Hidden);
+        w.enabled = false;
+        w.reposition();
+        assert_eq!(w.squeeze(), Squeeze::None, "꺼 둔 위젯");
+        unsafe { DestroyWindow(bar) };
+    }
+
+    #[test]
     fn bar_is_filled_when_only_the_reset_time_is_unknown() {
         // 초록(여유) 막대 픽셀 수. 그림은 BGRA
         let green = |r: Row| {
