@@ -581,7 +581,7 @@ pub fn write_menubar_preview(args: &[String]) {
     let mut parts = vec![claude, Part { provider: ProviderId::Codex, items: vec![item("5h", 0.47, 3.0 * 3600.0), item("7d", 0.12, 5.0 * 86400.0)], note: None, ink: None }];
     if has("antigravity") {
         // Antigravity 계정 하나는 값, 하나는 마지막 확인 실패
-        parts.push(Part { provider: ProviderId::Antigravity, items: vec![item("5h", 0.21, 3.0 * 3600.0), item("7d", 0.09, 6.0 * 86400.0)], note: None, ink: None });
+        parts.push(Part { provider: ProviderId::Antigravity, items: vec![item("5h", 0.21, 3.0 * 3600.0), item("7d", 0.09, 6.0 * 86400.0), item("C/G 5h", 0.68, 3.0 * 3600.0), item("C/G 7d", 0.36, 6.0 * 86400.0)], note: None, ink: None });
         parts.push(Part { provider: ProviderId::Antigravity, items: vec![], note: Some(usagi_core::engine::Trouble::Connection.text().into()), ink: None });
     }
     if has("brand") {

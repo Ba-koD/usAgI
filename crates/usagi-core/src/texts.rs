@@ -34,19 +34,22 @@ pub fn meter_label(label: &str) -> String {
     }
 }
 
+/// 이름의 첫 글자들: "Fable" → "F", 여러 이름을 묶은 한도는 "Claude·GPT" → "C/G"
+fn initials(group: &str) -> String {
+    let each: Vec<String> = group.split('·').filter_map(|name| name.trim().chars().next()).map(|c| c.to_uppercase().collect()).collect();
+    each.join("/")
+}
+
 /// 위젯에 보일 그래프 이름: 여러 이름을 묶은 한도는 첫 글자만 ("Claude·GPT 5시간" → "C/G 5시간"). 설정 창과 알림은 전체 이름
 pub fn widget_meter_label(label: &str) -> String {
     match label.rsplit_once(' ') {
-        Some((group, window)) if group.contains('·') => {
-            let initials: Vec<String> = group.split('·').filter_map(|name| name.trim().chars().next()).map(|c| c.to_uppercase().collect()).collect();
-            meter_label(&format!("{} {window}", initials.join("/")))
-        }
+        Some((group, window)) if group.contains('·') => meter_label(&format!("{} {window}", initials(group))),
         _ => meter_label(label),
     }
 }
 
 /// 아주 좁은 자리(위젯·메뉴 막대)의 짧은 라벨: 5시간 → 5h, 주간 → 7d, 3시간 → 3h, 2일 → 2d,
-/// 모델별 주간(Fable 주간) → F7d, 묶음별(Claude·GPT 5시간) → C5h. 저장된 그래프 이름으로 고름
+/// 모델별 주간(Fable 주간) → F7d, 묶음별(Claude·GPT 5시간) → C/G 5h. 저장된 그래프 이름으로 고름
 pub fn short_meter_label(label: &str) -> String {
     let window = |w: &str| -> String {
         if w == "주간" {
@@ -59,11 +62,7 @@ pub fn short_meter_label(label: &str) -> String {
     };
     match label.rsplit_once(' ') {
         None => window(label),
-        Some((group, w)) => format!(
-            "{}{}",
-            group.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default(),
-            window(w)
-        ),
+        Some((group, w)) => format!("{}{}{}", initials(group), if group.contains('·') { " " } else { "" }, window(w)),
     }
 }
 
@@ -549,7 +548,7 @@ mod tests {
         assert_eq!(meter_label("주간"), "Weekly");
         assert_eq!(meter_label("Fable 주간"), "Fable weekly");
         assert_eq!(meter_label("Claude·GPT 5시간"), "Claude·GPT 5-hour");
-        for (label, short) in [("5시간", "5h"), ("주간", "7d"), ("Fable 주간", "F7d"), ("Claude·GPT 5시간", "C5h"), ("3시간", "3h"), ("2일", "2d")] {
+        for (label, short) in [("5시간", "5h"), ("주간", "7d"), ("Fable 주간", "F7d"), ("Claude·GPT 5시간", "C/G 5h"), ("3시간", "3h"), ("2일", "2d")] {
             assert_eq!(short_meter_label(label), short);
         }
         assert_eq!(meter_label("Claude·GPT 주간"), "Claude·GPT weekly");
