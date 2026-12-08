@@ -56,8 +56,10 @@ type Drag = (CGPoint, CGPoint, bool);
 
 struct Ivars {
     drag: Cell<Option<Drag>>,
-    /// 하나씩 보는 중 (더블클릭도 넘기기)
+    /// 하나씩 보는 중 (클릭하면 다음 계정)
     paged: Cell<bool>,
+    /// 마지막으로 누른 시각 (초)
+    pressed: Cell<f64>,
     act: Box<dyn Fn(Action)>,
 }
 
@@ -77,7 +79,10 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            if event.clickCount() == 2 && !self.ivars().paged.get() {
+            // 계정을 이어서 넘기는 클릭은 더블클릭보다 느림
+            let since = event.timestamp() - self.ivars().pressed.replace(event.timestamp());
+            let quick = since <= NSEvent::doubleClickInterval() * 0.6;
+            if event.clickCount() == 2 && (quick || !self.ivars().paged.get()) {
                 self.ivars().drag.set(None);
                 (self.ivars().act)(Action::OpenSettings);
             } else if let Some(window) = self.window() {
@@ -138,7 +143,7 @@ impl ScreenWidget {
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(true);
-        let view = CardView::alloc(mtm).set_ivars(Ivars { drag: Cell::new(None), paged: Cell::new(false), act: Box::new(act) });
+        let view = CardView::alloc(mtm).set_ivars(Ivars { drag: Cell::new(None), paged: Cell::new(false), pressed: Cell::new(0.0), act: Box::new(act) });
         let view: Retained<CardView> = unsafe { msg_send![super(view), initWithFrame: frame] };
         panel.setContentView(Some(&view));
         Some(Self { panel, view, drawn: String::new() })

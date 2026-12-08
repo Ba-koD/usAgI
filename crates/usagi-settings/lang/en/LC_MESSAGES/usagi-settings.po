@@ -1319,14 +1319,6 @@ msgid "자리가 모자라 숨겨짐"
 msgstr "Hidden, not enough room"
 
 msgctxt "SettingsView"
-msgid "작업 표시줄 안에 표시"
-msgstr "Inside the taskbar"
-
-msgctxt "SettingsView"
-msgid "다른 창 위에 항상 표시"
-msgstr "Always on top"
-
-msgctxt "SettingsView"
 msgid "남은 시간이 보일 때 적용 · 기본 {}px"
 msgstr "Length when showing time left · default {}px"
 
@@ -1374,10 +1366,6 @@ msgctxt "SettingsView"
 msgid "작업 표시줄"
 msgstr "Taskbar"
 
-msgctxt "SettingsView"
-msgid "끌어서 이동. 우클릭하면 메뉴"
-msgstr "Drag to move. Right-click for the menu"
-
 msgctxt "CardPreview"
 msgid "위젯에 표시할 사용량 없음"
 msgstr "No usage to show in the widget"
@@ -1387,28 +1375,12 @@ msgid "위젯과 같게"
 msgstr "Same as widget"
 
 msgctxt "WidgetLook"
-msgid "모양"
-msgstr "Appearance"
-
-msgctxt "WidgetLook"
 msgid "계정 보기"
 msgstr "Accounts"
 
 msgctxt "WidgetLook"
 msgid "모든 계정을 함께 표시"
 msgstr "Shows every account together"
-
-msgctxt "WidgetLook"
-msgid "클릭하면 다음 계정. 아래 아이콘으로 지금 계정 표시"
-msgstr "Click for the next account. Icons at the bottom show which one"
-
-msgctxt "WidgetLook"
-msgid "클릭하면 다음 계정. 점은 계정별 사용량 색"
-msgstr "Click for the next account. Dots show each account's usage color"
-
-msgctxt "WidgetLook"
-msgid "우클릭하면 다음 계정. 점은 계정별 사용량 색"
-msgstr "Right-click for the next account. Dots show each account's usage color"
 
 msgctxt "WidgetLook"
 msgid "모두"
@@ -1519,21 +1491,21 @@ msgid "{} 표시"
 msgstr "Show {}"
 
 msgctxt "SettingsView"
-msgid "화면 위쪽 메뉴 막대에 표시"
-msgstr "In the menu bar at the top of the screen"
-
-msgctxt "SettingsView"
 msgid "표시할 그래프, 모양, 배치, 글자 색을 기본값으로 되돌림. 켜기·끄기와 다른 위젯 설정은 유지"
 msgstr "Resets graphs to show, appearance, layout and text colors to defaults. Keeps the on/off switch and the other widget's settings"
-
-msgctxt "SettingsView"
-msgid "{} 미리 보기"
-msgstr "{} preview"
 
 msgctxt "SettingsView"
 msgid "새 계정과 그래프는 자동으로 표시"
 msgstr "New accounts and graphs appear automatically"
 
-msgctxt "SettingsView"
-msgid "배치"
-msgstr "Layout"
+msgctxt "WidgetLook"
+msgid "배치와 모양"
+msgstr "Layout and appearance"
+
+msgctxt "WidgetLook"
+msgid "클릭하면 메뉴, 우클릭하면 다음 계정"
+msgstr "Click for the menu, right-click for the next account"
+
+msgctxt "WidgetLook"
+msgid "클릭하면 다음 계정, 더블클릭하면 설정"
+msgstr "Click for the next account, double-click for settings"

@@ -458,63 +458,48 @@ export component Notes inherits VerticalLayout {
     }
 }
 
-// 위젯 하나: 어디에 보이는지 그림, 이름, 스위치. 칸을 누르면 그 위젯의 설정을 보고, 스위치로 켜고 끔
-export component WidgetTile inherits Rectangle {
-    callback picked;
+// 위젯 고르기 칸: 이름과 스위치. 칸을 누르면 그 위젯의 설정을 보고, 스위치로 켜고 끔
+export component WidgetTab inherits Rectangle {
     in property <string> title;
-    in property <string> subtitle;
-    in property <bool> warn;
+    // 이름 옆 주의 글자 (켰지만 자리가 없어 숨겨짐)
+    in property <string> warn;
     // 켜고 끄는 설정. 비어 있으면 항상 켜짐 (macOS 메뉴 막대)
     in property <string> key;
     in property <bool> checked: true;
     // 지금 설정을 보고 있는 위젯
     in property <bool> selected;
-    // 다른 창 위에 떠 있는 위젯 (아니면 작업 표시줄 안, macOS는 위쪽 메뉴 막대 안)
-    in property <bool> floating;
-    in property <bool> windows;
-    private property <color> mark: root.checked ? Theme.accent : Theme.line-hot;
-    horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
-    card := ClickTarget { label: root.title; accessible-role: tab; accessible-item-selected: root.selected;
+    callback picked;
+    height: 44px; horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
+    ClickTarget { label: root.title; accessible-role: tab; accessible-item-selected: root.selected;
         border-radius: 10px; border-width: 1px; border-color: self.focused || root.selected ? Theme.accent : Theme.line;
         background: root.selected ? Theme.soft : self.hovered ? Theme.raised-hot : Theme.raised;
         animate background, border-color { duration: 150ms; }
         clicked => { root.picked(); }
+        HorizontalLayout { padding-left: 14px; padding-right: root.key != "" ? 66px : 14px; spacing: Theme.gap-s;
+            Caption { text: root.title; color: root.selected ? Theme.ink : Theme.sub; wrap: no-wrap; horizontal-stretch: 0; }
+            Hint { text: root.warn; color: Theme.warn; wrap: no-wrap; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+        }
     }
-    if root.key != "": Toggle { x: root.width - self.width - 14px; y: 14px; label: root.title; checked: root.checked;
+    if root.key != "": Toggle { x: root.width - self.width - 14px; label: root.title; checked: root.checked;
         clicked => { Actions.pref(root.key, !root.checked ? "true" : "false"); } }
-    VerticalLayout { padding: 14px; spacing: 12px; alignment: start;
-        HorizontalLayout { alignment: start;
-            Rectangle { width: 84px; height: 52px; border-radius: 6px; border-width: 1px; border-color: Theme.line2; background: Theme.field; clip: true;
-                // 열린 창
-                Rectangle { x: 10px; y: root.windows ? 8px : 17px; width: 46px; height: 27px; border-radius: 3px; background: Theme.track; }
-                // 작업 표시줄, 메뉴 막대
-                strip := Rectangle { x: 1px; y: root.windows ? parent.height - 11px : 1px; width: parent.width - 2px; height: 10px; background: Theme.track; }
-                if !root.floating: Rectangle { x: parent.width - 34px; y: strip.y + 3px; width: 26px; height: 4px; border-radius: 2px; background: root.mark; }
-                if root.floating: Rectangle { x: parent.width - 42px; y: root.windows ? 16px : 23px; width: 34px; height: 20px; border-radius: 4px; background: root.mark; }
-            }
-        }
-        VerticalLayout { spacing: 3px;
-            Caption { text: root.title; font-size: Theme.size-row; }
-            Hint { text: root.subtitle; color: root.warn ? Theme.warn : Theme.faint; }
-        }
-    }
 }
 
-// 화면 위젯 미리 보기: 창이 열린 바탕 화면 위에 실제 크기의 카드. 불투명도만큼 뒤가 비쳐 보임
+// 화면 위젯 미리 보기: 창이 열린 바탕 화면 위에 카드. 불투명도만큼 뒤가 비쳐 보임
 export component CardPreview inherits Rectangle {
     in property <Shot> shot;
     // 카드 불투명도 (%)
     in property <int> solid: 100;
     // 위젯을 꺼 둠
     in property <bool> dim;
-    // 상자보다 넓으면 줄임
-    private property <float> k: min(1, (root.width - 32px) / max(1px, root.shot.width));
-    height: (root.shot.has ? root.shot.height * root.k : 48px) + 48px;
+    // 카드가 이보다 높거나 상자보다 넓으면 줄임
+    in property <length> room: 400px;
+    private property <float> k: min(1, min((root.width - 32px) / max(1px, root.shot.width), root.room / max(1px, root.shot.height)));
+    height: (root.shot.has ? root.shot.height * root.k : 48px) + 32px;
     border-radius: 10px; border-width: 1px; border-color: Theme.line; clip: true;
     background: Theme.dark ? @linear-gradient(150deg, #24364f 0%, #41587c 100%) : @linear-gradient(150deg, #9db9dd 0%, #cfdef1 100%);
     accessible-role: none;
     // 뒤에 열린 창
-    page := Rectangle { x: parent.width * 12%; y: 18px; width: parent.width * 46%; height: parent.height; border-radius: 8px; clip: true;
+    page := Rectangle { x: parent.width * 12%; y: 12px; width: parent.width * 46%; height: parent.height; border-radius: 8px; clip: true;
         background: Theme.dark ? #d9dde3 : #ffffff;
         Rectangle { y: 0; height: 18px; background: Theme.dark ? #b9c0ca : #e3e8ef; }
         for i in 16: Rectangle { x: 14px; y: 30px + i * 18px; width: (parent.width - 28px) * (mod(i, 4) == 3 ? 0.5 : mod(i, 3) == 1 ? 0.8 : 1); height: 6px; border-radius: 3px;
@@ -1843,61 +1828,6 @@ export component AccountInk inherits HorizontalLayout {
         model: [@tr("위젯과 같게"), @tr("기본"), @tr("자동"), @tr("직접 입력")]; current: root.mode;
         selected(i) => { if i != root.mode { root.set(i == 0 ? "default" : i == 1 ? "plain" : i == 2 ? "brand" : root.first-color); } }
     } }
-}
-
-// 위젯 하나의 모양. 작업 표시줄 위젯·메뉴 막대와 화면 위젯이 같은 설정을 따로 가짐
-export component WidgetLook inherits Group {
-    in property <Look> look;
-    in property <bool> screen;
-    in property <bool> windows;
-    in property <bool> enabled: true;
-    // 직접 입력을 고르면 처음 쓸 색
-    in property <string> first-color;
-    // 위젯 바탕이 밝은지, 그걸 아는지 (미리 보기가 있을 때)
-    in property <bool> light; in property <bool> light-known;
-    private property <bool> one: root.look.view == "one";
-    // 우클릭으로 표시 값 전환 (macOS 메뉴 막대는 하나씩 볼 때 우클릭이 다음 계정, 화면 위젯은 메뉴)
-    private property <bool> right-click: !root.screen && (root.windows || !root.one);
-    private property <float> both-k: root.look.mode == "both" ? 1 : 0;
-    private property <int> ink-mode: root.look.ink == "brand" ? 1 : root.look.ink == "plain" || root.look.ink == "" ? 0 : 2;
-    private property <float> ink-k: root.ink-mode == 2 ? 1 : 0;
-    animate both-k, ink-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-    function set-ink(value: string) { Actions.pref(root.screen ? "screenWidgetInk" : "menubarInk", value); }
-    title: @tr("모양"); dim: !root.enabled;
-    SettingRow { title: @tr("계정 보기");
-        subtitle: !root.one ? @tr("모든 계정을 함께 표시") : root.screen ? @tr("클릭하면 다음 계정. 아래 아이콘으로 지금 계정 표시")
-            : root.windows ? @tr("클릭하면 다음 계정. 점은 계정별 사용량 색") : @tr("우클릭하면 다음 계정. 점은 계정별 사용량 색");
-        Segments { enabled: root.enabled; options: [@tr("모두"), @tr("하나씩")]; index: root.one ? 1 : 0;
-            selected(i) => { Actions.pref(root.screen ? "screenWidgetView" : "widgetView", i == 1 ? "one" : "all"); } } }
-    Rule {}
-    // 둘 다 볼 때만 순서를 고름 (앞의 값이 크고 진함)
-    VerticalLayout {
-        SettingRow { title: @tr("표시 값");
-            subtitle: root.look.mode == "both" ? @tr("퍼센트와 시간을 나란히 표시") : !root.right-click ? @tr("메뉴에서도 전환 가능")
-                : root.windows ? @tr("작업 표시줄 위젯을 우클릭해도 전환 가능") : @tr("메뉴 막대 항목을 우클릭해도 전환 가능");
-            Segments { enabled: root.enabled; options: [@tr("퍼센트"), @tr("남은 시간"), @tr("둘 다")]; index: root.look.mode == "both" ? 2 : root.look.mode == "time" ? 1 : 0;
-                selected(i) => { Actions.pref(root.screen ? "screenWidgetMode" : "mode", i == 0 ? "percent" : i == 1 ? "time" : "both"); } } }
-        Fold { k: root.both-k; gap: 8px;
-            SubRow { title: @tr("순서"); subtitle: root.right-click ? @tr("앞의 값을 크게 표시. 우클릭해도 전환 가능") : @tr("앞의 값을 크게 표시. 메뉴에서도 전환 가능");
-                Segments { enabled: root.enabled; options: [@tr("퍼센트 먼저"), @tr("시간 먼저")]; index: root.look.order == "time" ? 1 : 0;
-                    selected(i) => { Actions.pref(root.screen ? "screenWidgetOrder" : "valueOrder", i == 0 ? "percent" : "time"); } } }
-        }
-    }
-    Rule {}
-    VerticalLayout {
-        SettingRow { title: @tr("글자 색");
-            subtitle: root.ink-mode == 0 ? @tr("위젯 바탕 밝기에 맞춘 흰색·검은색") : root.ink-mode == 1 ? @tr("AI 플랫폼 대표 색. Codex는 흰색·검은색") : @tr("밝기가 바뀌어도 고른 색 유지");
-            Segments { enabled: root.enabled; options: [@tr("기본"), @tr("자동"), @tr("직접 입력")]; index: root.ink-mode;
-                selected(i) => { if i != root.ink-mode { root.set-ink(i == 0 ? "plain" : i == 1 ? "brand" : root.first-color); } } } }
-        Fold { k: root.ink-k; gap: 8px;
-            SubRow { title: @tr("색"); warn: true;
-                subtitle: root.ink-mode == 2 && root.light-known && Actions.hard-to-see(root.look.ink-color, root.light) ? @tr("위젯 바탕과 색이 비슷해 잘 안 보임") : "";
-                ColorInput { enabled: root.enabled; value: root.ink-mode == 2 ? root.look.ink : ""; color: root.look.ink-color;
-                    edited(v) => { root.set-ink(v); } } }
-        }
-    }
-    Rule {}
-    PrefToggle { title: @tr("막대 표시"); subtitle: @tr("끄면 라벨과 값만 표시"); key: root.screen ? "screenWidgetBars" : "bars"; checked: root.look.bars; enabled: root.enabled; }
 }
 
 // 표의 체크 칸: 0 제외, 1 일부, 2 표시. 칸 전체를 누를 수 있음

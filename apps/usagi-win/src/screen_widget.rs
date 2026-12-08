@@ -61,8 +61,6 @@ pub enum Release {
 
 pub struct ScreenWidget {
     pub hwnd: HWND,
-    /// 하나씩 보는 중 (더블클릭도 넘기기)
-    pub paged: bool,
     text: TextRenderer,
     /// 그려 둔 내용과 설정 (같으면 1초마다 불려도 아무것도 하지 않음). 자리를 다시 잡아야 하면 None
     drawn: Option<u64>,
@@ -74,7 +72,7 @@ pub struct ScreenWidget {
 
 impl ScreenWidget {
     pub fn new(hwnd: HWND) -> Self {
-        Self { hwnd, paged: false, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), shown: false, drag: None }
+        Self { hwnd, text: TextRenderer::new(), drawn: None, at: (0, 0), size: (0, 0), shown: false, drag: None }
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 바뀐 것이 없으면 아무것도 하지 않음.
@@ -83,7 +81,6 @@ impl ScreenWidget {
         if self.drag.is_some() {
             return;
         }
-        self.paged = content.pages.is_some();
         if content.sections.is_empty() {
             return self.hide();
         }

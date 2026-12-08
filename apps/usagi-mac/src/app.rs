@@ -214,10 +214,14 @@ pub fn run() {
                     app.refresh_screen_widget();
                 }
                 Action::Click => {
-                    app.next_account(Target::Screen);
+                    app.turn_account(Target::Screen, false);
                 }
                 Action::Menu => crate::popup::show_at_mouse(&app.card_menu),
-                Action::OpenSettings => app.open_settings(),
+                // 하나씩 볼 때는 첫 클릭이 이미 다음 계정을 보였으므로 되돌리고 열기
+                Action::OpenSettings => {
+                    app.turn_account(Target::Screen, true);
+                    app.open_settings();
+                }
             },
             // 실행 중에 Finder·Launchpad에서 다시 열면 설정 창 (Windows에서 한 번 더 실행할 때와 같음)
             Event::Reopen { .. } | Event::UserEvent(UserEvent::OpenSettings) => app.open_settings(),
@@ -422,10 +426,10 @@ impl App {
         crate::title::Content { parts, pages }
     }
 
-    /// 하나씩 볼 때 다음 계정으로. 넘길 계정이 없으면 false
-    fn next_account(&mut self, target: Target) -> bool {
+    /// 하나씩 볼 때 다음(`back`은 이전) 계정으로. 넘길 계정이 없으면 false
+    fn turn_account(&mut self, target: Target, back: bool) -> bool {
         let ids: Vec<String> = self.title_parts(target, time::now()).into_iter().map(|p| p.id).collect();
-        let fx = self.ctl.next_account(target, &ids);
+        let fx = self.ctl.turn_account(target, &ids, back);
         let turned = !fx.is_empty();
         self.run(fx);
         turned
@@ -530,7 +534,7 @@ impl App {
         if let Some(t) = &self.tray {
             crate::title::unhighlight(t);
         }
-        if self.next_account(Target::Bar) {
+        if self.turn_account(Target::Bar, false) {
             return;
         }
         let fx = self.ctl.toggle_mode(Target::Bar);

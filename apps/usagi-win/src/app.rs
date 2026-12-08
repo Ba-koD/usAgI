@@ -30,6 +30,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Ole::OleInitialize;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -106,6 +107,9 @@ struct App {
     /// 위젯 내용을 다시 계산해야 함 (사용량·설정이 바뀜). 아니면 1초에 한 번만.
     widget_dirty: bool,
     last_widget: f64,
+    /// 위젯을 마지막으로 누른 시각 (GetMessageTime)과, 그 클릭으로 다음 계정을 보였는지
+    pressed: u32,
+    turned: bool,
     /// 설정 창에 마지막으로 보낸 위젯 미리 보기 (같으면 다시 보내지 않음). 0 = 보낸 적 없음
     preview_sent: std::cell::Cell<u64>,
     /// 설정 창에 마지막으로 보낸 위젯 자리 부족 상태
@@ -315,13 +319,33 @@ impl App {
         Content { sections, pages, rabbit: None, ink: self.ink, show: self.show(target) }
     }
 
-    /// 하나씩 보는 위젯을 다음 계정으로. 넘길 계정이 없으면 false
-    fn next_account(&mut self, target: Target) -> bool {
+    /// 하나씩 보는 위젯을 다음(`back`은 이전) 계정으로. 넘길 계정이 없으면 false
+    fn turn_account(&mut self, target: Target, back: bool) -> bool {
         let ids: Vec<String> = self.widget_sections(target, time::now()).into_iter().map(|s| s.key).collect();
-        let fx = self.ctl.next_account(target, &ids);
+        let fx = self.ctl.turn_account(target, &ids, back);
         let turned = !fx.is_empty();
         self.run(fx);
         turned
+    }
+
+    fn press(&mut self) {
+        self.pressed = unsafe { GetMessageTime() } as u32;
+        self.turned = false;
+    }
+
+    /// 더블클릭하면 설정 창. 하나씩 볼 때는 첫 클릭이 이미 다음 계정을 보였으므로 되돌리고 열기.
+    /// 계정을 이어서 넘기는 클릭은 더블클릭보다 느려서, 느리게 두 번 누른 것이면 false
+    fn double_click(&mut self, target: Target) -> bool {
+        if self.turned {
+            let (now, limit) = unsafe { (GetMessageTime() as u32, GetDoubleClickTime() * 3 / 5) };
+            if now.wrapping_sub(self.pressed) > limit {
+                return false;
+            }
+            self.turn_account(target, true);
+            self.turned = false;
+        }
+        self.open_settings();
+        true
     }
 
     /// 설정 창에 보낼 위젯 미리 보기 그림과 실제 위젯의 자리 부족 상태
@@ -675,10 +699,17 @@ impl App {
     }
 
     fn handle_screen_widget(&mut self, msg: u32) -> Option<LRESULT> {
+        self.screen.as_ref()?;
+        if msg == WM_LBUTTONDBLCLK && self.double_click(Target::Screen) {
+            return Some(0);
+        }
+        if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
+            self.press();
+        }
         let w = self.screen.as_mut()?;
         match msg {
             WM_MOUSEACTIVATE => return Some(MA_NOACTIVATE as LRESULT),
-            WM_LBUTTONDOWN => w.drag_start(),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => w.drag_start(),
             WM_MOUSEMOVE => w.drag_move(),
             // 놓았거나, 다른 창이 마우스를 가져가서 끌기가 끊김
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
@@ -687,15 +718,10 @@ impl App {
                         self.ctl.move_screen_widget(&spot);
                         self.redraw();
                     }
-                    Some(CardRelease::Click) => {
-                        self.next_account(Target::Screen);
-                    }
+                    Some(CardRelease::Click) => self.turned = self.turn_account(Target::Screen, false),
                     None => {}
                 }
             }
-            // 하나씩 볼 때 빠르게 두 번 누른 것은 두 번 넘기기
-            WM_LBUTTONDBLCLK if w.paged => w.drag_start(),
-            WM_LBUTTONDBLCLK => self.open_settings(),
             WM_RBUTTONUP => self.tray_menu(Target::Screen),
             WM_RBUTTONDOWN | WM_CONTEXTMENU => {}
             _ => return None,
@@ -709,13 +735,12 @@ impl App {
         if self.widgets.iter().any(|w| w.hwnd == hwnd) {
             return match msg {
                 WM_MOUSEACTIVATE => Some(MA_NOACTIVATE as LRESULT),
+                WM_LBUTTONDBLCLK if self.double_click(Target::Bar) => Some(0),
                 // 하나씩 볼 때만 다음 계정
-                WM_LBUTTONDOWN => self.next_account(Target::Bar).then_some(0),
-                WM_LBUTTONDBLCLK => {
-                    if !self.next_account(Target::Bar) {
-                        self.open_settings();
-                    }
-                    Some(0)
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                    self.press();
+                    self.turned = self.turn_account(Target::Bar, false);
+                    self.turned.then_some(0)
                 }
                 WM_RBUTTONUP => {
                     // 퍼센트 ↔ 남은 시간, 둘 다 보는 중이면 순서 바꾸기
@@ -1072,6 +1097,8 @@ pub fn run(start: Start) {
         last_control_tick: 0.0,
         widget_dirty: true,
         last_widget: 0.0,
+        pressed: 0,
+        turned: false,
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     APP.with(|cell| {

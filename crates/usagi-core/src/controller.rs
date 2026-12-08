@@ -804,10 +804,10 @@ impl Controller {
         self.save_settings(previous);
     }
 
-    /// 하나씩 보는 위젯을 다음 계정으로. `ids`는 이 위젯에 표시하는 계정. 넘길 계정이 없으면 빈 목록
-    pub fn next_account(&mut self, target: Target, ids: &[String]) -> Vec<Effect> {
+    /// 하나씩 보는 위젯을 다음(`back`은 이전) 계정으로. `ids`는 이 위젯에 표시하는 계정. 넘길 계정이 없으면 빈 목록
+    pub fn turn_account(&mut self, target: Target, ids: &[String], back: bool) -> Vec<Effect> {
         let previous = self.notices.state.clone();
-        if !crate::widget_graphs::turn(&mut self.notices.state, target, ids) {
+        if !crate::widget_graphs::turn(&mut self.notices.state, target, ids, back) {
             return Vec::new();
         }
         self.save_settings(previous);

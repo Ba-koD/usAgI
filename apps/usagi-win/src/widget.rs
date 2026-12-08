@@ -239,6 +239,15 @@ struct Place {
     h: i32,
     scale: f32,
     fit: Fit,
+    /// 창 너비 w 중 내용이 차지하는 너비와, 내용 왼쪽의 빈 자리
+    need: i32,
+    dx: i32,
+}
+
+/// 계정을 넘겨 좁아질 때 창 너비: 마우스가 올라가 있는 동안은 그대로 두어, 이어서 누른 클릭(더블클릭)이 위젯 밖에 떨어지지 않게
+fn held_width(old: &Place, (x, y): (i32, i32), need: i32, avail: i32) -> i32 {
+    let over = (old.x..old.x + old.w).contains(&x) && (old.y..old.y + old.h).contains(&y);
+    if over { need.max(old.w.min(avail)) } else { need }
 }
 
 pub struct Widget {
@@ -493,7 +502,7 @@ impl Widget {
         let full_width_changed = full_width != self.col_w;
         self.col_w = full_width;
         // 좁은 모양은 글자 너비에, 넓은 모양은 막대 길이 설정에 맞추므로 너비가 바뀌면 창 크기도 다시
-        let resize = self.place.is_some_and(|p| (self.width_for(&content, p.fit) * p.scale).round() as i32 != p.w);
+        let resize = self.place.is_some_and(|p| (self.width_for(&content, p.fit) * p.scale).round() as i32 != p.need);
         self.easing = easing;
         // 표시 방식이 바뀌면 직전 값을 기억해 두고 겹쳐 그림
         let short_now = self.place.is_some_and(|p| p.fit == Fit::Short);
@@ -517,9 +526,8 @@ impl Widget {
         self.content = Some(content);
         if structure_changed || resize || full_width_changed {
             self.reposition();
-        } else {
-            self.paint();
         }
+        self.paint();
     }
 
     pub fn reposition(&mut self) {
@@ -621,7 +629,7 @@ impl Widget {
         let fit = |lo: i32, hi: i32, from_right: bool| -> Spot {
             let avail = hi - lo;
             // 실제로 남는 자리에 맞춰: 막대(켜 둔 경우) → 라벨+값 → 짧은 라벨+값 → 숨김
-            let (w, fit) = if self.bars && avail >= full_w {
+            let (need, fit) = if self.bars && avail >= full_w {
                 (full_w, Fit::Full)
             } else if avail >= compact_w {
                 (compact_w, Fit::Compact)
@@ -630,8 +638,16 @@ impl Widget {
             } else {
                 return Spot::NoRoom;
             };
-            let x = if from_right { hi - w } else { lo };
-            Spot::At(Place { x, y: r.top, w, h: tb_h, scale, fit })
+            let w = match &self.place {
+                Some(old) if content.pages.is_some() => {
+                    let mut cursor = POINT { x: 0, y: 0 };
+                    unsafe { GetCursorPos(&mut cursor) };
+                    held_width(old, (cursor.x, cursor.y), need, avail)
+                }
+                _ => need,
+            };
+            let (x, dx) = if from_right { (hi - w, w - need) } else { (lo, 0) };
+            Spot::At(Place { x, y: r.top, w, h: tb_h, scale, fit, need, dx })
         };
 
         match self.side {
@@ -771,7 +787,7 @@ impl Widget {
         // 알파 1: 눈에는 안 보이지만 마우스는 받도록
         img.fill(content.ink, 1);
         let h = place.h;
-        let mut x = PAD + if content.rabbit.is_some() { RABBIT_W } else { 0.0 };
+        let mut x = place.dx as f32 / s + PAD + if content.rabbit.is_some() { RABBIT_W } else { 0.0 };
         if let Some(pages) = &content.pages {
             let dots = pages.dots(4.0, 10.0, 3.0, h as f64 / s as f64 - 10.0);
             let total = dots.last().map_or(0.0, |d| d.0 + d.1) as f32;
@@ -882,7 +898,7 @@ pub fn preview_bar(content: &Content, scale: f32, height: i32, level: u8, tr: Op
     w.short_col = short;
     w.second_cols = (second, short_second);
     let width = (w.width_for(content, fit) * scale).round() as i32;
-    let place = Place { x: 0, y: 0, w: width, h: height, scale, fit };
+    let place = Place { x: 0, y: 0, w: width, h: height, scale, fit, need: width, dx: 0 };
     let mut img = w.draw_layout(content, &place, tr);
     if let Some(pose) = content.rabbit {
         let size = ((24.0 * scale).round() as u32).min(height as u32 - 2);
@@ -997,6 +1013,15 @@ mod tests {
         let one = |pages| preview(&Content { pages, ..content(vec![vec![row("5시간", "2시간 13분", 0.5)]]) }, 1.0, 48, 0).w as f32;
         let paged = |current| one(Some(Pages { current, name: String::new(), levels: vec![Some(0), None, Some(2)] }));
         assert_eq!((paged(0) - one(None), paged(2)), (PAGES_W, paged(0)));
+    }
+
+    #[test]
+    fn the_widget_does_not_shrink_under_the_mouse() {
+        let old = Place { x: 100, y: 0, w: 300, h: 48, scale: 1.0, fit: Fit::Full, need: 300, dx: 0 };
+        assert_eq!(held_width(&old, (110, 20), 180, 900), 300);
+        assert_eq!(held_width(&old, (90, 20), 180, 900), 180, "마우스가 나가면 내용만큼");
+        assert_eq!(held_width(&old, (110, 20), 340, 900), 340, "넓어지는 것은 그대로");
+        assert_eq!(held_width(&old, (110, 20), 180, 250), 250, "남는 자리까지만");
     }
 
     #[test]
