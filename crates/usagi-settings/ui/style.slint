@@ -167,7 +167,8 @@ export component Toggle inherits ClickTarget {
     private property <length> pad: root.small ? 3px : 4px;
     accessible-role: checkbox; accessible-checkable: true; accessible-checked: checked;
     width: root.small ? 34px : 40px; height: root.small ? 18px : 22px;
-    border-radius: self.height / 2; border-width: 1px;
+    // 흐린 카드 안에서는 테두리와 면이 겹쳐 진해지므로, 누를 수 없고 켜진 스위치는 테두리 없음
+    border-radius: self.height / 2; border-width: root.checked && !root.enabled ? 0px : 1px;
     // 누를 수 없으면 켜져 있어도 회색
     private property <color> fill: root.enabled ? Theme.accent : Theme.faint;
     border-color: root.checked || root.focused ? root.fill : Theme.faint;

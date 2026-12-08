@@ -94,13 +94,16 @@ export component RangeSlider inherits Rectangle {
         root.value = round(root.minimum + clamp((x - root.knob / 2) / max(1px, root.width - root.knob), 0, 1) * (root.maximum - root.minimum));
         root.moved(root.value);
     }
-    Rectangle { y: (parent.height - 6px) / 2; height: 6px; border-radius: 3px; background: Theme.track;
-        Rectangle { x: 0; height: 100%; width: root.knob / 2 + (root.width - root.knob) * root.ratio; border-radius: 3px; background: root.enabled ? Theme.accent : Theme.faint; }
-    }
+    private property <length> knob-x: (root.width - root.knob) * root.ratio;
+    // 누를 수 없으면 카드가 흐려져 손잡이 밑이 비치므로, 막대를 손잡이 양옆에서 끊음
+    private property <length> track-x: root.enabled ? 0px : root.knob-x + root.knob;
+    Rectangle { x: root.track-x; y: (parent.height - 6px) / 2; width: root.width - root.track-x; height: 6px; border-radius: 3px; background: Theme.track; }
+    Rectangle { x: 0; y: (parent.height - 6px) / 2; width: root.enabled ? root.knob-x + root.knob / 2 : root.knob-x; height: 6px; border-radius: 3px;
+        background: root.enabled ? Theme.accent : Theme.faint; }
     Rectangle {
-        x: (root.width - root.knob) * root.ratio; y: (parent.height - root.knob) / 2; width: root.knob; height: root.knob;
+        x: root.knob-x; y: (parent.height - root.knob) / 2; width: root.knob; height: root.knob;
         border-radius: root.knob / 2; background: #ffffff; border-width: 1px; border-color: Theme.line2;
-        drop-shadow-blur: 4px; drop-shadow-offset-y: 1px; drop-shadow-color: #00000040;
+        drop-shadow-blur: 4px; drop-shadow-offset-y: 1px; drop-shadow-color: root.enabled ? #00000040 : transparent;
     }
     drag := TouchArea {
         enabled: root.enabled; mouse-cursor: pointer;
@@ -437,8 +440,10 @@ export component WidgetPreview inherits Rectangle {
     in property <length> natural-height;
     in property <bool> light;
     in property <bool> has;
-    // 세로 휠로도 옆으로 밀기 (Windows. 트랙패드를 쓰는 Mac은 두 손가락 가로 밀기)
-    in property <bool> wheel;
+    // 위젯을 꺼서 카드가 흐린 동안 (가장자리 그라디언트가 겹쳐 진해지지 않게 숨김)
+    in property <bool> dim;
+    // Windows는 세로 휠로도 옆으로 밀기 (트랙패드를 쓰는 Mac은 두 손가락 가로 밀기)
+    in property <bool> windows;
     private property <color> strip: root.light ? #eeeeee : #202020;
     private property <length> content-width: root.has ? root.natural-width + 24px : 0px;
     // 상자보다 넓어 가려진 길이. 있으면 아래에 스크롤 막대 자리를 둠
@@ -452,6 +457,8 @@ export component WidgetPreview inherits Rectangle {
     // 크기가 바뀌어도 밀어 둔 위치 유지 (그림 밖으로 나가지만 않게)
     changed hidden => { root.slide(flick.content-x); }
     function slide(x: length) { flick.content-x = clamp(x, -root.hidden, 0px); }
+    // 카드가 흐리면 배경도 반투명해져 글자가 묻히므로 배경만 겹쳐 칠함
+    for _ in (root.dim ? 2 : 0): Rectangle { background: root.strip; border-radius: root.border-radius; }
     flick := Flickable {
         width: 100%; height: 100%;
         content-width: max(root.width, root.content-width); content-height: root.height;
@@ -460,7 +467,7 @@ export component WidgetPreview inherits Rectangle {
             pointer-event(e) => { if e.kind == PointerEventKind.down { FocusOut.release(); } }
             // 끝까지 밀었으면 페이지가 스크롤됨
             scroll-event(e) => {
-                if !root.wheel || e.delta-x != 0 || e.delta-y == 0 || clamp(flick.content-x + e.delta-y, -root.hidden, 0px) == flick.content-x { return reject; }
+                if !root.windows || e.delta-x != 0 || e.delta-y == 0 || clamp(flick.content-x + e.delta-y, -root.hidden, 0px) == flick.content-x { return reject; }
                 root.slide(flick.content-x + e.delta-y);
                 return accept;
             }
@@ -475,13 +482,13 @@ export component WidgetPreview inherits Rectangle {
     Rectangle {
         x: 1px; y: 1px; width: 32px; height: parent.height - 2px;
         background: @linear-gradient(90deg, root.strip 0%, root.strip.with-alpha(0) 100%);
-        opacity: flick.content-x < -0.5px ? 1 : 0;
+        opacity: !root.dim && flick.content-x < -0.5px ? 1 : 0;
         animate opacity { duration: 140ms; easing: ease-out; }
     }
     Rectangle {
         x: parent.width - self.width - 1px; y: 1px; width: 32px; height: parent.height - 2px;
         background: @linear-gradient(90deg, root.strip.with-alpha(0) 0%, root.strip 100%);
-        opacity: flick.content-x + flick.content-width > root.width + 0.5px ? 1 : 0;
+        opacity: !root.dim && flick.content-x + flick.content-width > root.width + 0.5px ? 1 : 0;
         animate opacity { duration: 140ms; easing: ease-out; }
     }
     // 스크롤 막대: 손잡이를 끌거나 빈 곳을 누름
@@ -509,7 +516,7 @@ export component WidgetPreview inherits Rectangle {
     }
     if !root.has: Text {
         width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
-        text: @tr("위젯에 표시할 사용량 없음"); color: root.light ? #5c5c5c : #9a9a9a; font-size: Theme.size-small;
+        text: root.windows ? @tr("위젯에 표시할 사용량 없음") : @tr("메뉴 막대에 표시할 사용량 없음"); color: root.light ? #5c5c5c : #9a9a9a; font-size: Theme.size-small;
     }
 }
 
@@ -750,7 +757,7 @@ component AlertChip inherits Rectangle {
     HorizontalLayout {
         padding-left: 2px; padding-right: 3px; spacing: 2px;
         CenterItem { ic := RoundIcon {
-            icon: root.kind-icon; tint: root.live ? Theme.accent : Theme.faint;
+            icon: root.kind-icon; tint: !root.live ? Theme.faint : root.enabled ? Theme.accent : Theme.sub;
             label: root.item.on ? @tr("알림 끄기") : @tr("알림 켜기"); enabled: root.enabled;
             clicked => { Actions.alert("toggle", root.meter.key, root.item.kind, root.item.value, root.item.on ? 0 : 1); }
         } }
@@ -878,7 +885,7 @@ component ExpiryButton inherits ClickTarget {
     changed dbg => { if root.dbg == "expiry:" + root.entry.id { pop.show(); } }
     label: @tr("이 계정 만료 알림 설정"); enabled: root.global;
     height: 30px; border-radius: 15px; border-width: 1px;
-    border-color: root.focused ? Theme.accent : root.hovered ? Theme.line-hot : root.live ? Theme.line2 : Theme.line;
+    border-color: root.focused ? Theme.accent : root.hovered ? Theme.line-hot : root.live || !root.global ? Theme.line2 : Theme.line;
     background: !root.live ? transparent : root.hovered ? Theme.raised-hot : Theme.raised;
     opacity: root.global ? 1 : 0.45;
     animate background, border-color { duration: 120ms; }
@@ -886,8 +893,8 @@ component ExpiryButton inherits ClickTarget {
     HorizontalLayout { padding-left: 9px; padding-right: 11px; spacing: 5px;
         CenterItem { Image { width: 14px; height: 14px;
             source: root.live ? @image-url("icons/alerts.svg") : @image-url("icons/bell-off.svg");
-            colorize: root.live ? Theme.accent : Theme.faint; } }
-        Text { text: @tr("만료 알림"); font-size: Theme.size-small; color: root.live ? Theme.ink : Theme.faint; vertical-alignment: center; }
+            colorize: root.live ? Theme.accent : root.global ? Theme.faint : Theme.sub; } }
+        Text { text: @tr("만료 알림"); font-size: Theme.size-small; color: root.live ? Theme.ink : root.global ? Theme.faint : Theme.sub; vertical-alignment: center; }
     }
     // 단추 오른쪽 끝에 맞춰 아래로 펼침 (카드 오른쪽 끝을 넘지 않게)
     pop := PopupWindow {
@@ -1023,10 +1030,11 @@ component AddAlert inherits ClickTarget {
 component BellToggle inherits ClickTarget {
     in property <bool> on;
     width: 30px; height: 30px; border-radius: 15px; border-width: 1px;
-    border-color: root.on ? Theme.accent.with-alpha(0.4) : Theme.line2;
-    background: root.on ? Theme.accent.with-alpha(root.hovered ? 0.18 : 0.12) : root.hovered ? Theme.track : transparent;
+    private property <color> tint: root.enabled ? Theme.accent : Theme.sub;
+    border-color: root.on ? root.tint.with-alpha(0.4) : Theme.line2;
+    background: root.on ? root.tint.with-alpha(root.hovered ? 0.18 : 0.12) : root.hovered ? Theme.track : transparent;
     animate background { duration: 120ms; }
-    Image { width: 16px; height: 16px; source: root.on ? @image-url("icons/alerts.svg") : @image-url("icons/bell-off.svg"); colorize: root.on ? Theme.accent : Theme.faint; }
+    Image { width: 16px; height: 16px; source: root.on ? @image-url("icons/alerts.svg") : @image-url("icons/bell-off.svg"); colorize: root.on ? root.tint : Theme.faint; }
 }
 
 component CompoundChip inherits ClickTarget {
@@ -1059,6 +1067,7 @@ component CompoundChip inherits ClickTarget {
 
 component MeterCard inherits Rectangle {
     in property <Meter> meter;
+    in property <bool> windows: true;
     in property <bool> folded; in property <bool> alerts-page;
     // 전체 사용량 알림이 켜져 있는지 (꺼져 있으면 알림 줄과 눈금을 흐리게, 누를 수 없음)
     in property <bool> alerts-live: true;
@@ -1154,7 +1163,7 @@ component MeterCard inherits Rectangle {
                 }
             }
             widget-label := Text {
-                text: @tr("위젯"); font-size: Theme.size-small; font-weight: 500;
+                text: root.windows ? @tr("위젯") : @tr("메뉴 막대"); font-size: Theme.size-small; font-weight: 500;
                 visible: false; accessible-role: none;
             }
             basis-label := Text {
@@ -1365,6 +1374,8 @@ export component AccountCard inherits Panel {
     // 카드 높이는 내용(접기 진행을 따르는 그래프 카드·아래쪽 줄)을 그대로 따라감. 줄 사이 간격은 각 줄이 위쪽에 가짐
     inset: Theme.pad; gap: 0px;
     in property <Account> entry; in property <bool> alerts-page;
+    // Mac은 위젯 대신 메뉴 막대
+    in property <bool> windows: true;
     // 전체 설정의 사용량·만료 알림이 켜져 있는지 (꺼져 있으면 그래프 알림 줄과 만료 알림 단추 비활성화)
     in property <bool> usage-global: true; in property <bool> expiry-global: true;
     in property <bool> first; in property <bool> last; in property <int> position;
@@ -1512,8 +1523,8 @@ export component AccountCard inherits Panel {
                     clicked => { Actions.account("openUsage", root.entry.provider, ""); }
                 } }
                 if !root.alerts-page: CenterItem { HorizontalLayout { spacing: Theme.gap-s;
-                    if root.room > 520px: CenterItem { Hint { text: @tr("위젯"); } }
-                    CenterItem { Toggle { label: @tr("계정 위젯 표시"); checked: root.entry.show-widget;
+                    if root.room > 520px: CenterItem { Hint { text: root.windows ? @tr("위젯") : @tr("메뉴 막대"); } }
+                    CenterItem { Toggle { label: root.windows ? @tr("계정 위젯 표시") : @tr("계정 메뉴 막대 표시"); checked: root.entry.show-widget;
                         clicked => { Actions.account("show", root.entry.id, !root.entry.show-widget ? "true" : "false"); } } }
                 } }
                 if !root.alerts-page: CenterItem { UiButton {
@@ -1567,7 +1578,7 @@ export component AccountCard inherits Panel {
         for meter in root.entry.meters: MeterCard {
             horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
             meter: meter; folded: root.folded; k: root.k; alerts-page: root.alerts-page; wide: root.meter-width >= 400px; intro: !root.settled;
-            alerts-live: root.usage-global;
+            alerts-live: root.usage-global; windows: root.windows;
         }
     }
     if root.entry.meters.length > 0 && !root.meters-in-row: VerticalLayout {
@@ -1575,7 +1586,7 @@ export component AccountCard inherits Panel {
         for meter in root.entry.meters: MeterCard {
             horizontal-stretch: 1;
             meter: meter; folded: root.folded; k: root.k; alerts-page: root.alerts-page; wide: root.meter-width >= 400px; intro: !root.settled;
-            alerts-live: root.usage-global;
+            alerts-live: root.usage-global; windows: root.windows;
         }
     }
     if !root.alerts-page: VerticalLayout {

@@ -614,7 +614,7 @@ pub fn apply_widget_preview(view: &SettingsView, preview: &Value) {
             let ok = w > 0 && h > 0 && bytes.len() == (w * h * 4) as usize;
             if ok {
                 let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&bytes, w, h);
-                view.set_widget_preview(slint::Image::from_rgba8(buffer));
+                view.set_widget_preview(slint::Image::from_rgba8_premultiplied(buffer));
                 view.set_preview_width(w as f32 / scale);
                 view.set_preview_height(h as f32 / scale);
                 view.set_preview_light(p["light"].as_bool().unwrap_or(false));

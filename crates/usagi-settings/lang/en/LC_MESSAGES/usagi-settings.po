@@ -787,6 +787,11 @@ msgctxt "WidgetPreview"
 msgid "위젯에 표시할 사용량 없음"
 msgstr "No usage to show in the widget"
 
+#: ui/components.slint
+msgctxt "WidgetPreview"
+msgid "메뉴 막대에 표시할 사용량 없음"
+msgstr "No usage to show in the menu bar"
+
 #: ui/components.slint:379
 msgctxt "LeadTime"
 msgid "분 전"
@@ -972,6 +977,11 @@ msgctxt "MeterCard"
 msgid "위젯"
 msgstr "Widget"
 
+#: ui/components.slint
+msgctxt "MeterCard"
+msgid "메뉴 막대"
+msgstr "Menu bar"
+
 #: ui/components.slint:722 ui/components.slint:785
 msgctxt "MeterCard"
 msgid "남은 양"
@@ -1037,10 +1047,20 @@ msgctxt "AccountCard"
 msgid "위젯"
 msgstr "Widget"
 
+#: ui/components.slint
+msgctxt "AccountCard"
+msgid "메뉴 막대"
+msgstr "Menu bar"
+
 #: ui/components.slint:880
 msgctxt "AccountCard"
 msgid "계정 위젯 표시"
 msgstr "Show account in widget"
+
+#: ui/components.slint
+msgctxt "AccountCard"
+msgid "계정 메뉴 막대 표시"
+msgstr "Show account in the menu bar"
 
 #: ui/components.slint:884
 msgctxt "AccountCard"

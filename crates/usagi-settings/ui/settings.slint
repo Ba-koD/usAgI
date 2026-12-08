@@ -314,7 +314,7 @@ export component SettingsView inherits Window {
                                     item: acc.id; index: i; gap: Theme.gap-l; height: account.height;
                                     account := AccountCard {
                                         y: slot.shift; width: parent.width; slot-y: slot.y; list-height: list.height; held: slot.held;
-                                        entry: acc; position: i; alerts-page: root.page == 2; first: i == 0; last: i + 1 == root.accounts.length;
+                                        entry: acc; windows: root.windows; position: i; alerts-page: root.page == 2; first: i == 0; last: i + 1 == root.accounts.length;
                                         usage-global: root.prefs.notify && root.prefs.usage; expiry-global: root.prefs.notify && root.prefs.expiry;
                                         room: root.pane-width - 2 * root.gutter;
                                     }
@@ -390,7 +390,7 @@ export component SettingsView inherits Window {
                                 Caption { text: @tr("미리 보기"); font-size: Theme.size-row; }
                                 WidgetPreview {
                                     source: root.widget-preview; natural-width: root.preview-width; natural-height: root.preview-height;
-                                    light: root.preview-light; has: root.has-preview; wheel: root.windows;
+                                    light: root.preview-light; has: root.has-preview; windows: root.windows; dim: !root.widget-live;
                                 }
                             }
                         }

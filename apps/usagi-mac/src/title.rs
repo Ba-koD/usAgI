@@ -81,6 +81,8 @@ const GAP_LOGO: f64 = 4.0;
 const GAP_CELL: f64 = 3.0;
 const GAP_SECOND: f64 = 4.0;
 const GAP_ITEM: f64 = 6.0;
+/// 1줄에서 둘 다 볼 때의 그래프 사이 (뒤의 값이 다음 그래프 라벨과 붙어 보이지 않게)
+const GAP_ITEM_BOTH: f64 = 11.0;
 const GAP_COLUMN: f64 = 8.0;
 const GAP_PART: f64 = 7.0;
 /// 계정이 없을 때 보이는 이름 글자 크기 (pt)
@@ -295,7 +297,7 @@ fn layout(parts: &[Part], rows: Rows, dark: bool, ink: &Ink) -> Layout {
         if rows == Rows::One {
             for (j, item) in part.items.iter().enumerate() {
                 if j > 0 {
-                    x += GAP_ITEM;
+                    x += if part.items[j - 1].second.is_some() { GAP_ITEM_BOTH } else { GAP_ITEM };
                 }
                 let (label, w) = measured(&item.label, &label_font, &dim);
                 put(&mut marks, label, &label_font, x, mid);

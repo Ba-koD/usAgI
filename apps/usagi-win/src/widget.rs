@@ -813,19 +813,12 @@ pub fn preview_bar(content: &Content, scale: f32, height: i32, level: u8, tr: Op
     img
 }
 
-/// 설정 창에 보낼 위젯 미리 보기: 지금 설정대로 그린 그림을 작업 표시줄 색 위에 얹어 불투명 RGBA(base64)로.
-/// {w, h, scale, light, rgba}
+/// 설정 창에 보낼 위젯 미리 보기: 지금 설정대로 그린 그림을 배경 없이 프리멀티플라이드 RGBA(base64)로.
+/// 작업 표시줄 색은 설정 창이 칠함 (위젯을 꺼 흐리게 보일 때 그림 배경이 겹쳐 진해지지 않게). {w, h, scale, light, rgba}
 pub fn preview_json(content: &Content, bars: bool, bar_px: Option<f32>, scale: f32, light: bool) -> serde_json::Value {
     let height = (48.0 * scale).round() as i32;
     let img = preview_bar(content, scale, height, if bars { 0 } else { 1 }, None, bar_px);
-    // 위젯 그림은 반투명(프리멀티플라이드 BGRA) → 작업 표시줄 색 위에 얹음
-    let bg: Rgb = if light { (238, 238, 238) } else { (32, 32, 32) };
-    let mut rgba = Vec::with_capacity(img.px.len());
-    for p in img.px.chunks_exact(4) {
-        let rest = 255 - p[3] as u32;
-        let over = |c: u8, b: u8| (c as u32 + b as u32 * rest / 255).min(255) as u8;
-        rgba.extend_from_slice(&[over(p[2], bg.0), over(p[1], bg.1), over(p[0], bg.2), 255]);
-    }
+    let rgba: Vec<u8> = img.px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
     serde_json::json!({ "w": img.w, "h": img.h, "scale": scale, "light": light, "rgba": usagi_core::b64::encode(&rgba) })
 }
 
