@@ -441,7 +441,7 @@ pub fn apply(view: &SettingsView, state: &Value) {
         }
         .into(),
         bar_px: prefs["barPx"].as_f64().or(prefs["barDefault"].as_f64()).unwrap_or(77.0).round() as i32,
-        bar_min: prefs["barMin"].as_f64().unwrap_or(60.0).round() as i32,
+        bar_min: prefs["barMin"].as_f64().unwrap_or(20.0).round() as i32,
         bar_max: prefs["barMax"].as_f64().unwrap_or(240.0).round() as i32,
         bar_default: prefs["barDefault"].as_f64().unwrap_or(77.0).round() as i32,
         bars: prefs["bars"].as_bool().unwrap_or(true),

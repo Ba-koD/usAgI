@@ -34,6 +34,17 @@ pub fn meter_label(label: &str) -> String {
     }
 }
 
+/// 위젯에 보일 그래프 이름: 여러 이름을 묶은 한도는 첫 글자만 ("Claude·GPT 5시간" → "C/G 5시간"). 설정 창과 알림은 전체 이름
+pub fn widget_meter_label(label: &str) -> String {
+    match label.rsplit_once(' ') {
+        Some((group, window)) if group.contains('·') => {
+            let initials: Vec<String> = group.split('·').filter_map(|name| name.trim().chars().next()).map(|c| c.to_uppercase().collect()).collect();
+            meter_label(&format!("{} {window}", initials.join("/")))
+        }
+        _ => meter_label(label),
+    }
+}
+
 /// 아주 좁은 자리(위젯·메뉴 막대)의 짧은 라벨: 5시간 → 5h, 주간 → 7d, 3시간 → 3h, 2일 → 2d,
 /// 모델별 주간(Fable 주간) → F7d, 묶음별(Claude·GPT 5시간) → C5h. 저장된 그래프 이름으로 고름
 pub fn short_meter_label(label: &str) -> String {
@@ -542,6 +553,9 @@ mod tests {
             assert_eq!(short_meter_label(label), short);
         }
         assert_eq!(meter_label("Claude·GPT 주간"), "Claude·GPT weekly");
+        for (label, widget) in [("Claude·GPT 5시간", "C/G 5-hour"), ("Claude·GPT 주간", "C/G weekly"), ("Gemini 주간", "Gemini weekly"), ("주간", "Weekly")] {
+            assert_eq!(widget_meter_label(label), widget);
+        }
         assert_eq!(meter_label("3시간"), "3-hour");
         assert_eq!(meter_label("2일"), "2-day");
         assert_eq!(meter_label("90분"), "90-min");

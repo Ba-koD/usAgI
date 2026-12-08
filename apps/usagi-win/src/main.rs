@@ -199,7 +199,7 @@ fn widget_preview_json(flags: &[String]) {
     };
     if has("antigravity") {
         // 긴 라벨이 있는 계정
-        let rows = vec![row("5시간", "5시간", 0.41, 5000.0), row("주간", "주간", 0.26, 520000.0), row("Claude·GPT 5시간", "Claude·GPT 5시간", 0.68, 13000.0), row("Claude·GPT 주간", "Claude·GPT 주간", 0.36, 520000.0)];
+        let rows = vec![row("5시간", "5시간", 0.41, 5000.0), row("주간", "주간", 0.26, 520000.0), row("Claude·GPT 5시간", "C/G 5시간", 0.68, 13000.0), row("Claude·GPT 주간", "C/G 주간", 0.36, 520000.0)];
         content.sections.push(Section { id: ProviderId::Antigravity, key: "antigravity-1".into(), rows, note: None, ink: ink(ProviderId::Antigravity) });
     }
     println!("{}", widget::preview_json(&content, !has("nobars"), bar_px, 1.0, light));

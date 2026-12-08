@@ -99,7 +99,7 @@ pub struct HostInfo {
     pub urgent_allowed: Option<bool>,
     /// 위젯을 놓을 모니터 목록 [{id, label}] (없으면 비움)
     pub monitors: Vec<Value>,
-    /// 위젯 막대 길이 범위 (논리 px): 최소(가장 긴 남은 시간 글자), 기본(예전 고정 길이), 최대. 위젯이 없으면 None
+    /// 위젯 막대 길이 범위 (논리 px): 최소, 기본(예전 고정 길이), 최대. 위젯이 없으면 None
     pub bar_range: Option<(f64, f64, f64)>,
     /// 작업 표시줄이 밝은지 (Windows 모드). 설정 창의 작업 표시줄 아이콘 색을 고름. 모르면 None
     pub taskbar_light: Option<bool>,

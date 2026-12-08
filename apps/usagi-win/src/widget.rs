@@ -27,7 +27,8 @@ const PAD: f32 = 6.0;
 const RABBIT_W: f32 = 30.0;
 /// 칸 안에서 막대가 시작하는 위치 (로고·라벨 뒤)
 const BAR_X: f32 = 72.0;
-/// 막대 길이 설정의 최댓값 (논리 px). 최솟값은 가장 긴 남은 시간 글자 너비
+/// 막대 길이 설정의 최솟값과 최댓값 (논리 px)
+const BAR_MIN: f32 = 20.0;
 const BAR_MAX: f32 = 240.0;
 /// 예전 고정 배치에서 막대 + 값 글자에 쓰던 너비 (칸 207 - 라벨 칸 42 - 간격 11 - 끝 2)
 const OLD_BAR_SPAN: f32 = 152.0;
@@ -37,7 +38,7 @@ fn default_bar(widest: f32) -> f32 {
     (OLD_BAR_SPAN - widest).max(widest)
 }
 
-/// 설정 창에 보일 막대 길이 범위 (논리 px): (최소 = 가장 긴 값 글자, 기본 = 예전 고정 길이, 최대). 언어별로 한 번만 잼
+/// 설정 창에 보일 막대 길이 범위 (논리 px): (최소, 기본 = 예전 고정 길이, 최대). 언어별로 한 번만 잼
 pub fn bar_range() -> (f32, f32, f32) {
     static CACHE: std::sync::Mutex<Option<(&'static str, (f32, f32, f32))>> = std::sync::Mutex::new(None);
     let lang = usagi_core::i18n::lang().code();
@@ -47,7 +48,7 @@ pub fn bar_range() -> (f32, f32, f32) {
         }
     }
     let widest = Widget::new(std::ptr::null_mut(), std::ptr::null_mut(), false, true).widest_value(1.0);
-    let range = (widest, default_bar(widest), BAR_MAX.max(widest));
+    let range = (BAR_MIN, default_bar(widest), BAR_MAX);
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((lang, range));
     range
 }
@@ -92,7 +93,7 @@ fn short_label(label: &str) -> String {
     usagi_core::texts::short_meter_label(label)
 }
 
-/// 넓은 모양에서 한 열의 라벨 칸 (막대 시작까지). 보통 BAR_X, 라벨이 길면(영어 "Weekly", "Claude·GPT 주간") 그 열만 늘어남
+/// 넓은 모양에서 한 열의 라벨 칸 (막대 시작까지). 보통 BAR_X, 라벨이 길면(영어 "Weekly", "C/G 5시간") 그 열만 늘어남
 fn label_span(label: f32) -> f32 {
     (BAR_X - LOGO_COL).max(label + LABEL_GAP)
 }
@@ -258,7 +259,7 @@ pub struct Widget {
     labels: Vec<Vec<(f32, f32)>>,
     /// 아주 좁은 모양의 값 칸 너비 (짧은 값 기준)
     short_col: f32,
-    /// 막대 길이 설정 (0..1, 0 = 가장 긴 남은 시간 글자만큼)
+    /// 막대 길이 설정 (논리 px, 남은 시간이 보일 때의 길이). 없으면 기본 길이
     pub bar_px: Option<f32>,
     /// 막대를 그릴지. 끄면 자리가 넉넉해도 라벨과 값만 있는 모양
     pub bars: bool,
@@ -344,11 +345,11 @@ impl Widget {
         }
     }
 
-    /// 넓은 모양 한 열에서 라벨 뒤 너비. 남은 시간 표시일 때 막대 = 설정 길이(px), 없으면 예전 고정 길이. 가장 긴 시간 글자보다 짧아지지 않음.
+    /// 넓은 모양 한 열에서 라벨 뒤 너비. 남은 시간 표시일 때 막대 = 설정 길이(px), 없으면 예전 고정 길이.
     /// 둘 다 볼 때는 막대를 줄이지 않고 뒤의 값만큼 열을 넓힘
     fn full_col_width(&mut self, scale: f32) -> f32 {
         let widest = self.widest_value(scale);
-        let bar = self.bar_px.unwrap_or_else(|| default_bar(widest)).clamp(widest, BAR_MAX.max(widest));
+        let bar = self.bar_px.unwrap_or_else(|| default_bar(widest)).clamp(BAR_MIN, BAR_MAX);
         bar + VALUE_GAP + if self.both { self.widest.3 } else { widest } + 2.0
     }
 
@@ -743,7 +744,7 @@ impl Widget {
             }
         };
         // 막대 = 라벨 뒤 너비 - 간격 - 지금 값 글자. 남은 시간 표시에서 설정 길이, 퍼센트 표시에서는 그보다 김
-        let bar_len = (self.col_w - VALUE_GAP - col - 2.0).max(24.0);
+        let bar_len = (self.col_w - VALUE_GAP - col - 2.0).max(BAR_MIN);
         let val_w = if place.fit == Fit::Short { self.short_col } else { col };
         let (from, t) = (tr.map(|x| x.0), tr.map(|x| x.1));
         let mut img = Image::new(place.w as u32, place.h as u32);
@@ -976,6 +977,16 @@ mod tests {
         w.reposition();
         assert_eq!(w.squeeze(), Squeeze::None, "꺼 둔 위젯");
         unsafe { DestroyWindow(bar) };
+    }
+
+    #[test]
+    fn bar_can_be_set_shorter_than_the_default() {
+        let (min, default, max) = bar_range();
+        assert!(min < default && default < max, "{min} {default} {max}");
+        let shown = content(vec![vec![row("5시간", "2시간 13분", 0.5)]]);
+        let width = |bar| preview_bar(&shown, 1.0, 48, 0, None, bar).w as f32;
+        assert!((width(None) - width(Some(min)) - (default - min)).abs() <= 1.0, "줄인 만큼 위젯도 좁아짐");
+        assert_eq!(width(Some(min)), width(Some(0.0)));
     }
 
     #[test]

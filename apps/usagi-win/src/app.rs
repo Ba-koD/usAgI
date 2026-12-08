@@ -275,10 +275,10 @@ impl App {
                                 let (value, second) = if percent { (usage, time) } else { (time, usage) };
                                 let second = (m.exact && matches!(show, Show::Both { .. })).then_some(second);
                                 // "Fable 주간" → "Fable" (위젯 라벨 칸이 좁음). 나머지는 언어에 맞춘 화면 이름 (m.label은 저장 키 그대로 key로)
-                                // 묶음별 한도(Antigravity "Claude·GPT 주간")는 5시간과 구분해야 해서 그대로
+                                // 묶음별 한도(Antigravity "Claude·GPT 주간")는 5시간과 구분해야 해서 이름만 줄임 ("C/G 주간")
                                 let label = match m.label.strip_suffix(" 주간") {
                                     Some(model) if p.id == usagi_core::engine::ProviderId::Claude => model.to_string(),
-                                    _ => texts::meter_label(&m.label),
+                                    _ => texts::widget_meter_label(&m.label),
                                 };
                                 let short = (show != Show::Percent)
                                     .then(|| m.resets_at.filter(|&r| m.exact && r > now).map(|r| texts::fmt_hm_short(r - now)))
