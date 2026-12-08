@@ -168,9 +168,10 @@ export component SegmentKey inherits ClickTarget {
     private property <length> mark-w: root.active ? root.width : -1px;
     changed mark-x => { root.tell(); }
     changed mark-w => { root.tell(); }
-    function tell() { if root.active { root.moved(root.x, root.width); } }
-    // 처음 자리는 배치가 끝난 뒤에 알림
-    Timer { interval: 1ms; running: root.active && !root.marked; triggered => { root.tell(); self.running = false; } }
+    private property <bool> told;
+    function tell() { if root.active { root.told = true; root.moved(root.x, root.width); } }
+    // 처음 자리는 배치가 끝난 뒤에 알림. 언어를 바꾸면 칸이 새로 생기므로 그때도
+    Timer { interval: 1ms; running: root.active && !root.told; triggered => { root.tell(); } }
     label: root.text; border-radius: 6px; border-width: self.focused ? 1px : 0px; border-color: Theme.accent;
     background: root.active ? (root.marked ? transparent : Theme.selected) : self.hovered ? Theme.track : transparent;
     animate background { duration: 150ms; }

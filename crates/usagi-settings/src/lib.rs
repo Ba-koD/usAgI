@@ -329,6 +329,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
                         if lang != usagi_core::i18n::lang() || !LANG_SET.swap(true, std::sync::atomic::Ordering::Relaxed) {
                             usagi_core::i18n::set(lang);
                             let _ = slint::select_bundled_translation(if lang == usagi_core::i18n::Lang::En { "en" } else { "" });
+                            // 글자 길이가 바뀌어 옮겨 가는 것은 움직임 없이 바로 제자리로
+                            view.global::<Motion>().set_pressed(false);
                         }
                         view_state::apply(&view, &message);
                     } else if cfg!(debug_assertions) {
