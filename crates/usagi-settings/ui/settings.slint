@@ -141,6 +141,8 @@ export component SettingsView inherits Window {
     changed narrow => { root.sidebar-flipped = false; }
     // 조건부 줄이 생기고 없어질 때 (높이·투명도)
     private property <float> bars-k: root.prefs.bars ? 1 : 0;
+    // 위젯을 끄면 위젯 설정 비활성화 (메뉴 막대는 끄는 설정이 없음)
+    private property <bool> widget-live: !root.windows || root.prefs.widget;
     private property <float> notify-k: root.prefs.notify ? 1 : 0;
     animate notify-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     animate bars-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
@@ -201,7 +203,7 @@ export component SettingsView inherits Window {
                         if root.page == 0: CenterItem { Segments { options: [@tr("사용량"), @tr("남은 양")]; index: root.prefs.basis == "left" ? 1 : 0;
                             selected(i) => { Actions.pref("basis", i == 1 ? "left" : "used"); } } }
                         if root.page == 0: CenterItem { UiButton { text: root.small ? "" : @tr("새로고침"); icon: @image-url("icons/refresh.svg"); label: @tr("새로고침"); clicked => { Actions.command("refresh"); } } }
-                        if root.page == 2: CenterItem { UiButton { text: root.small ? "" : @tr("알림 테스트"); icon: @image-url("icons/alerts.svg"); label: @tr("알림 테스트"); clicked => { Actions.command("testNotify"); } } }
+                        if root.page == 2: CenterItem { UiButton { text: root.small ? "" : @tr("알림 테스트"); icon: @image-url("icons/alerts.svg"); label: @tr("알림 테스트"); enabled: root.prefs.notify; clicked => { Actions.command("testNotify"); } } }
                         if root.page >= 1 && root.page <= 3: CenterItem { UiButton {
                             text: root.small ? "" : @tr("초기화"); icon: @image-url("icons/reset.svg"); danger: true; label: @tr("{} 설정 초기화", root.pages[root.page]);
                             clicked => {
@@ -285,10 +287,10 @@ export component SettingsView inherits Window {
                             }
                             Rule {}
                             PrefToggle { title: @tr("사용량 알림"); subtitle: @tr("그래프마다 추가한 사용량·한도 도달·리셋 전 알림. 기준은 아래 카드에서 추가");
-                                key: "usageNotify"; checked: root.prefs.usage; }
+                                key: "usageNotify"; checked: root.prefs.usage; enabled: root.prefs.notify; dim: !root.prefs.notify; }
                             Rule {}
                             PrefToggle { title: @tr("만료 알림"); subtitle: @tr("로그인·리필권·쿠폰·구독 기간이 끝나기 전에 알림. 종류·시점은 카드의 [만료 알림]에서 설정");
-                                key: "expiryNotify"; checked: root.prefs.expiry; }
+                                key: "expiryNotify"; checked: root.prefs.expiry; enabled: root.prefs.notify; dim: !root.prefs.notify; }
                             if root.windows: Rule {}
                             if root.windows: SettingRow { title: @tr("Windows 알림 설정"); subtitle: root.prefs.urgent-status;
                                 UiButton { text: @tr("Windows 설정 열기"); clicked => { Actions.command("openNotifySettings"); } } }
@@ -323,10 +325,10 @@ export component SettingsView inherits Window {
                             PrefToggle { title: @tr("작업 표시줄 위젯 표시"); key: "widget"; checked: root.prefs.widget; }
                         }
                         if root.page == 1 && root.windows: Group {
-                            title: @tr("위치"); dim: !root.prefs.widget;
+                            title: @tr("위치"); dim: !root.widget-live;
                             SettingRow { title: @tr("모니터"); subtitle: @tr("선택한 모니터가 없으면 주 모니터에 표시");
                                 Dropdown {
-                                    width: root.small ? 170px : 220px; label: @tr("위젯을 표시할 모니터");
+                                    width: root.small ? 170px : 220px; label: @tr("위젯을 표시할 모니터"); enabled: root.widget-live;
                                     popup-width: min(420px, root.pane-width - 2 * root.gutter - 2 * Theme.pad);
                                     model: root.monitors; current: root.prefs.monitor-index;
                                     selected(i) => { Actions.pref("monitor", i); }
@@ -334,19 +336,19 @@ export component SettingsView inherits Window {
                             }
                             Rule {}
                             SettingRow { title: @tr("작업 표시줄 내 위치"); subtitle: @tr("왼쪽은 작업 표시줄 왼쪽 끝, 오른쪽은 알림 영역(^) 바로 왼쪽");
-                                Segments { options: [@tr("왼쪽"), @tr("오른쪽")]; index: root.prefs.side == "left" ? 0 : 1;
+                                Segments { enabled: root.widget-live; options: [@tr("왼쪽"), @tr("오른쪽")]; index: root.prefs.side == "left" ? 0 : 1;
                                     selected(i) => { Actions.pref("side", i == 0 ? "left" : "right"); } } }
                         }
                         if root.page == 1: Group {
-                            title: @tr("모양"); dim: root.windows && !root.prefs.widget;
+                            title: @tr("모양"); dim: !root.widget-live;
                             // 둘 다 볼 때만 순서를 고름 (앞의 값이 크고 진함)
                             VerticalLayout {
                                 SettingRow { title: @tr("표시 값"); subtitle: root.prefs.mode == "both" ? @tr("퍼센트와 시간을 나란히 표시") : root.windows ? @tr("위젯을 우클릭해도 전환 가능") : @tr("메뉴 막대 항목을 우클릭해도 전환 가능");
-                                    Segments { options: [@tr("퍼센트"), @tr("남은 시간"), @tr("둘 다")]; index: root.prefs.mode == "both" ? 2 : root.prefs.mode == "time" ? 1 : 0;
+                                    Segments { enabled: root.widget-live; options: [@tr("퍼센트"), @tr("남은 시간"), @tr("둘 다")]; index: root.prefs.mode == "both" ? 2 : root.prefs.mode == "time" ? 1 : 0;
                                         selected(i) => { Actions.pref("mode", i == 0 ? "percent" : i == 1 ? "time" : "both"); } } }
                                 Fold { k: root.both-k; gap: 8px;
                                     SubRow { title: @tr("순서"); subtitle: @tr("앞의 값을 크게 표시. 우클릭해도 전환 가능");
-                                        Segments { options: [@tr("퍼센트 먼저"), @tr("시간 먼저")]; index: root.prefs.value-order == "time" ? 1 : 0;
+                                        Segments { enabled: root.widget-live; options: [@tr("퍼센트 먼저"), @tr("시간 먼저")]; index: root.prefs.value-order == "time" ? 1 : 0;
                                             selected(i) => { Actions.pref("valueOrder", i == 0 ? "percent" : "time"); } } }
                                 }
                             }
@@ -359,24 +361,24 @@ export component SettingsView inherits Window {
                             VerticalLayout {
                                 SettingRow { title: @tr("글자 색");
                                     subtitle: root.ink-mode == 0 ? (root.windows ? @tr("작업 표시줄 밝기에 맞춘 흰색·검은색") : @tr("메뉴 막대 밝기에 맞춘 흰색·검은색")) : root.ink-mode == 1 ? @tr("AI 플랫폼 대표 색. Codex는 흰색·검은색") : @tr("밝기가 바뀌어도 고른 색 유지");
-                                    Segments { options: [@tr("기본"), @tr("자동"), @tr("직접 입력")]; index: root.ink-mode;
+                                    Segments { enabled: root.widget-live; options: [@tr("기본"), @tr("자동"), @tr("직접 입력")]; index: root.ink-mode;
                                         selected(i) => { if i != root.ink-mode { Actions.pref("menubarInk", i == 0 ? "plain" : i == 1 ? "brand" : root.first-ink); } } } }
                                 Fold { k: root.ink-k; gap: 8px;
                                     SubRow { title: @tr("색");
-                                        ColorInput { value: root.ink-mode == 2 ? root.prefs.menubar-ink : ""; color: root.prefs.ink-color;
+                                        ColorInput { enabled: root.widget-live; value: root.ink-mode == 2 ? root.prefs.menubar-ink : ""; color: root.prefs.ink-color;
                                             edited(v) => { Actions.pref("menubarInk", v); } } }
                                 }
                             }
                             Rule {}
                             VerticalLayout {
-                                PrefToggle { title: @tr("막대 표시"); subtitle: @tr("끄면 라벨과 값만 표시"); key: "bars"; checked: root.prefs.bars; }
+                                PrefToggle { title: @tr("막대 표시"); subtitle: @tr("끄면 라벨과 값만 표시"); key: "bars"; checked: root.prefs.bars; enabled: root.widget-live; }
                                 // 막대를 켰을 때만 길이 설정 (Windows 위젯만, 메뉴 막대는 자리가 좁아 고정 길이)
                                 if root.windows: Fold { k: root.bars-k; gap: 12px;
                                     Rule {}
                                     Rectangle { height: 12px; }
                                     SettingRow { title: @tr("막대 길이"); subtitle: @tr("남은 시간이 보일 때 적용 · 기본 {}px", root.prefs.bar-default);
                                         BarLength {
-                                            value: root.prefs.bar-px; minimum: root.prefs.bar-min; maximum: root.prefs.bar-max; small: root.small;
+                                            value: root.prefs.bar-px; minimum: root.prefs.bar-min; maximum: root.prefs.bar-max; small: root.small; enabled: root.widget-live;
                                             preview(v, active) => { Actions.widget-bar-preview(v, active); }
                                             commit(v) => { Actions.pref("barPx", "" + v); }
                                         }
@@ -388,16 +390,16 @@ export component SettingsView inherits Window {
                                 Caption { text: @tr("미리 보기"); font-size: Theme.size-row; }
                                 WidgetPreview {
                                     source: root.widget-preview; natural-width: root.preview-width; natural-height: root.preview-height;
-                                    light: root.preview-light; has: root.has-preview;
+                                    light: root.preview-light; has: root.has-preview; wheel: root.windows;
                                 }
                             }
                         }
                         // 전체 글자 색과 다르게 할 계정만 고름
                         if root.page == 1 && root.accounts.length > 0: Group {
-                            title: @tr("계정별 글자 색"); dim: root.windows && !root.prefs.widget;
+                            title: @tr("계정별 글자 색"); dim: !root.widget-live;
                             for a[i] in root.accounts: VerticalLayout { spacing: 12px;
                                 if i > 0: Rule {}
-                                AccountInk { entry: a; first-color: root.first-ink; }
+                                AccountInk { entry: a; first-color: root.first-ink; enabled: root.widget-live; }
                             }
                         }
                         if root.page == 3: Group {

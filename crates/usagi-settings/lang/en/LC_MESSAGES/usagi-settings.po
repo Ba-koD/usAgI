@@ -1334,11 +1334,6 @@ msgstr "Close"
 
 #: ui/components.slint
 msgctxt "ExpiryButton"
-msgid "전체 만료 알림이 꺼져 있어 지금은 알리지 않음"
-msgstr "Expiry alerts are off in the general settings, so none are sent now"
-
-#: ui/components.slint
-msgctxt "ExpiryButton"
 msgid "{} 만료 알림"
 msgstr "{} expiry alert"
 

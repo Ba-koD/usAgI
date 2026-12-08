@@ -33,11 +33,12 @@ export component Stepper inherits HorizontalLayout {
     in property <length> field-width: 46px;
     in property <bool> show-keys: true;
     in property <string> label;
+    in property <bool> enabled: true;
     // 값을 정했을 때 (−/+, Enter, 칸을 벗어날 때)
     callback committed(int);
     callback edited-value(int);
     height: 36px; spacing: 6px;
-    accessible-role: spinbox; accessible-label: root.label; accessible-value: root.value;
+    accessible-role: spinbox; accessible-enabled: root.enabled; accessible-label: root.label; accessible-value: root.value;
     function set(v: int) { root.value = clamp(v, root.minimum, root.maximum); input.text = root.value; root.committed(root.value); }
     function sync-bounds() {
         if root.value < root.minimum || root.value > root.maximum {
@@ -48,7 +49,7 @@ export component Stepper inherits HorizontalLayout {
     changed value => { if !input.has-focus { input.text = root.value; } }
     changed minimum => { root.sync-bounds(); }
     changed maximum => { root.sync-bounds(); }
-    if root.show-keys: CenterItem { StepKey { icon: @image-url("icons/minus.svg"); label: @tr("줄이기"); enabled: root.value > root.minimum;
+    if root.show-keys: CenterItem { StepKey { icon: @image-url("icons/minus.svg"); label: @tr("줄이기"); enabled: root.enabled && root.value > root.minimum; opacity: root.value > root.minimum ? 1 : 0.45;
         clicked => { root.set(root.value - 1); } } }
     Rectangle {
         width: root.field-width; border-radius: 8px; border-width: 1px;
@@ -56,7 +57,7 @@ export component Stepper inherits HorizontalLayout {
         background: Theme.field;
         input := TextInput {
             width: 100%; height: 100%;
-            text: root.value; single-line: true; input-type: number; accessible-role: none;
+            text: root.value; enabled: root.enabled; single-line: true; input-type: number; accessible-role: none;
             horizontal-alignment: center; vertical-alignment: center;
             color: Theme.ink; font-size: 14.5px;
             edited => {
@@ -69,7 +70,7 @@ export component Stepper inherits HorizontalLayout {
             changed has-focus => { if !self.has-focus { root.set(root.value); } }
         }
     }
-    if root.show-keys: CenterItem { StepKey { icon: @image-url("icons/plus.svg"); label: @tr("늘리기"); enabled: root.value < root.maximum;
+    if root.show-keys: CenterItem { StepKey { icon: @image-url("icons/plus.svg"); label: @tr("늘리기"); enabled: root.enabled && root.value < root.maximum; opacity: root.value < root.maximum ? 1 : 0.45;
         clicked => { root.set(root.value + 1); } } }
 }
 
@@ -80,11 +81,12 @@ export component RangeSlider inherits Rectangle {
     in property <float> minimum;
     in property <float> maximum: 100;
     in property <string> label;
+    in property <bool> enabled: true;
     out property <bool> dragging: drag.pressed;
     callback moved(float);
     callback released(float);
     height: 24px;
-    accessible-role: slider; accessible-label: root.label; accessible-value: root.value;
+    accessible-role: slider; accessible-enabled: root.enabled; accessible-label: root.label; accessible-value: root.value;
     accessible-value-minimum: root.minimum; accessible-value-maximum: root.maximum; accessible-value-step: 1;
     private property <float> ratio: root.maximum > root.minimum ? clamp((root.value - root.minimum) / (root.maximum - root.minimum), 0, 1) : 0;
     private property <length> knob: 18px;
@@ -93,7 +95,7 @@ export component RangeSlider inherits Rectangle {
         root.moved(root.value);
     }
     Rectangle { y: (parent.height - 6px) / 2; height: 6px; border-radius: 3px; background: Theme.track;
-        Rectangle { x: 0; height: 100%; width: root.knob / 2 + (root.width - root.knob) * root.ratio; border-radius: 3px; background: Theme.accent; }
+        Rectangle { x: 0; height: 100%; width: root.knob / 2 + (root.width - root.knob) * root.ratio; border-radius: 3px; background: root.enabled ? Theme.accent : Theme.faint; }
     }
     Rectangle {
         x: (root.width - root.knob) * root.ratio; y: (parent.height - root.knob) / 2; width: root.knob; height: root.knob;
@@ -101,7 +103,7 @@ export component RangeSlider inherits Rectangle {
         drop-shadow-blur: 4px; drop-shadow-offset-y: 1px; drop-shadow-color: #00000040;
     }
     drag := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled; mouse-cursor: pointer;
         moved => { if self.pressed { root.set-from(self.mouse-x); } }
         changed pressed => { if self.pressed { root.set-from(self.mouse-x); } else { root.released(root.value); } }
     }
@@ -130,6 +132,7 @@ export component BarLength inherits HorizontalLayout {
     in property <int> minimum;
     in property <int> maximum;
     in property <bool> small;
+    in property <bool> enabled: true;
     callback preview(int, bool);
     callback commit(int);
     private property <int> last-preview: root.value;
@@ -146,7 +149,7 @@ export component BarLength inherits HorizontalLayout {
     }
     CenterItem { slider := RangeSlider {
         width: root.small ? 110px : 170px; minimum: root.minimum; maximum: root.maximum; value: root.value;
-        label: @tr("위젯 막대 길이");
+        label: @tr("위젯 막대 길이"); enabled: root.enabled;
         moved(v) => { px.value = round(v); }
         released(v) => {
             px.value = round(v);
@@ -156,7 +159,7 @@ export component BarLength inherits HorizontalLayout {
         }
     } }
     CenterItem { px := Stepper {
-        minimum: root.minimum; maximum: root.maximum; value: root.value; field-width: 44px; label: @tr("위젯 막대 길이");
+        minimum: root.minimum; maximum: root.maximum; value: root.value; field-width: 44px; label: @tr("위젯 막대 길이"); enabled: root.enabled;
         committed(v) => { slider.value = v; if v != root.value { root.commit(v); } }
     } }
     CenterItem { Text { text: "px"; color: Theme.sub; font-size: Theme.size-small; } }
@@ -434,21 +437,36 @@ export component WidgetPreview inherits Rectangle {
     in property <length> natural-height;
     in property <bool> light;
     in property <bool> has;
+    // 세로 휠로도 옆으로 밀기 (Windows. 트랙패드를 쓰는 Mac은 두 손가락 가로 밀기)
+    in property <bool> wheel;
     private property <color> strip: root.light ? #eeeeee : #202020;
     private property <length> content-width: root.has ? root.natural-width + 24px : 0px;
-    height: max(48px, root.natural-height) + 16px;
+    // 상자보다 넓어 가려진 길이. 있으면 아래에 스크롤 막대 자리를 둠
+    private property <length> hidden: max(0px, root.content-width - root.width);
+    private property <length> bar-room: root.hidden > 0.5px ? 8px : 0px;
+    height: max(48px, root.natural-height) + 16px + root.bar-room;
     border-radius: 10px; border-width: 1px; border-color: Theme.line;
     background: root.strip;
     clip: true;
     accessible-role: none;
-    // 크기가 바뀌면 처음 위치로 (밀어 둔 위치가 그림 밖에 남지 않게)
-    changed content-width => { flick.content-x = 0; }
-    changed width => { flick.content-x = 0; }
+    // 크기가 바뀌어도 밀어 둔 위치 유지 (그림 밖으로 나가지만 않게)
+    changed hidden => { root.slide(flick.content-x); }
+    function slide(x: length) { flick.content-x = clamp(x, -root.hidden, 0px); }
     flick := Flickable {
         width: 100%; height: 100%;
         content-width: max(root.width, root.content-width); content-height: root.height;
+        TouchArea {
+            mouse-cursor: root.hidden > 0.5px ? MouseCursor.grab : MouseCursor.default;
+            pointer-event(e) => { if e.kind == PointerEventKind.down { FocusOut.release(); } }
+            // 끝까지 밀었으면 페이지가 스크롤됨
+            scroll-event(e) => {
+                if !root.wheel || e.delta-x != 0 || e.delta-y == 0 || clamp(flick.content-x + e.delta-y, -root.hidden, 0px) == flick.content-x { return reject; }
+                root.slide(flick.content-x + e.delta-y);
+                return accept;
+            }
+        }
         if root.has: Image {
-            x: (flick.content-width - self.width) / 2; y: (root.height - self.height) / 2;
+            x: (flick.content-width - self.width) / 2; y: (root.height - root.bar-room - self.height) / 2;
             width: root.natural-width; height: root.natural-height;
             source: root.source; image-fit: fill; image-rendering: smooth;
         }
@@ -465,6 +483,29 @@ export component WidgetPreview inherits Rectangle {
         background: @linear-gradient(90deg, root.strip.with-alpha(0) 0%, root.strip 100%);
         opacity: flick.content-x + flick.content-width > root.width + 0.5px ? 1 : 0;
         animate opacity { duration: 140ms; easing: ease-out; }
+    }
+    // 스크롤 막대: 손잡이를 끌거나 빈 곳을 누름
+    if root.hidden > 0.5px: bar := Rectangle {
+        property <length> thumb: max(32px, self.width * root.width / root.content-width);
+        property <length> travel: max(1px, self.width - self.thumb);
+        property <length> at: self.travel * (-flick.content-x / root.hidden);
+        x: 12px; width: parent.width - 24px; height: 14px; y: parent.height - self.height;
+        Rectangle { x: bar.at; y: 5px; width: bar.thumb; height: 4px; border-radius: 2px;
+            background: (root.light ? #000000 : #ffffff).with-alpha(grip.has-hover || grip.pressed ? 0.5 : 0.28);
+            animate background { duration: 120ms; }
+        }
+        grip := TouchArea {
+            property <length> hold;
+            function follow() { root.slide(-root.hidden * ((self.mouse-x - self.hold) / bar.travel)); }
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                    FocusOut.release();
+                    self.hold = self.mouse-x >= bar.at && self.mouse-x <= bar.at + bar.thumb ? self.mouse-x - bar.at : bar.thumb / 2;
+                    self.follow();
+                }
+            }
+            moved => { if self.pressed { self.follow(); } }
+        }
     }
     if !root.has: Text {
         width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
@@ -488,6 +529,11 @@ export component Banner inherits Rectangle {
 export component SettingRow inherits HorizontalLayout {
     in property <string> title; in property <string> subtitle;
     in property <bool> alert;
+    // 상위 스위치가 꺼져 지금은 쓰이지 않는 줄 (누르지 못하게 하는 것은 안의 단추가 따로)
+    in property <bool> dim;
+    private property <float> dim-level: root.dim ? 0.45 : 1;
+    animate dim-level { duration: 200ms; easing: ease-out; }
+    opacity: root.dim-level;
     min-height: 40px; spacing: Theme.gap-l;
     VerticalLayout { alignment: center; horizontal-stretch: 1; spacing: 3px;
         Caption { text: root.title; font-size: Theme.size-row; }
@@ -500,7 +546,8 @@ export component SettingRow inherits HorizontalLayout {
 export component PrefToggle inherits SettingRow {
     in property <string> key;
     in property <bool> checked;
-    Toggle { label: root.title; checked: root.checked; clicked => { Actions.pref(root.key, !root.checked ? "true" : "false"); } }
+    in property <bool> enabled: true;
+    Toggle { label: root.title; enabled: root.enabled; checked: root.checked; clicked => { Actions.pref(root.key, !root.checked ? "true" : "false"); } }
 }
 
 // 바로 위 설정에 딸린 하위 항목: 위 항목 제목 아래에서 꺾여 들어오는 연결선 + 한 단계 들어간 상자.
@@ -606,6 +653,7 @@ component AccountName inherits TextInput {
 
 component Mark inherits Rectangle {
     in property <int> at; in property <Meter> meter; in property <length> track-width;
+    in property <bool> enabled: true;
     private property <int> shown: meter.left ? 100 - at : at;
     // 사용량 기준 1~100%, 남은 양 기준 0~99%
     private property <int> low: root.meter.left ? 0 : 1;
@@ -613,25 +661,25 @@ component Mark inherits Rectangle {
     private property <int> value: clamp(root.shown + round((drag.mouse-x - drag.pressed-x) / max(1px, root.track-width) * 100), root.low, root.high);
     width: 14px; height: 22px;
     x: root.track-width * root.shown / 100 - self.width / 2;
-    accessible-role: slider; accessible-label: @tr("{} 알림 기준", root.meter.label);
+    accessible-role: slider; accessible-enabled: root.enabled; accessible-label: @tr("{} 알림 기준", root.meter.label);
     accessible-value: root.shown; accessible-value-minimum: root.low; accessible-value-maximum: root.high; accessible-value-step: 1;
     accessible-action-increment => { root.commit(min(root.high, root.shown + 1)); }
     accessible-action-decrement => { root.commit(max(root.low, root.shown - 1)); }
     accessible-action-set-value(v) => { if v.is-float() { root.commit(clamp(round(v.to-float()), root.low, root.high)); } }
-    function commit(n: int) { if n != root.shown { Actions.meter("replace", root.meter.key, root.at, root.meter.left ? 100 - n : n); } }
+    function commit(n: int) { if root.enabled && n != root.shown { Actions.meter("replace", root.meter.key, root.at, root.meter.left ? 100 - n : n); } }
     forward-focus: keys;
     Rectangle {
         x: (parent.width - self.width) / 2 + (drag.pressed ? root.track-width * (root.value - root.shown) / 100 : 0px);
         width: 3px; height: 18px; border-radius: 2px;
         background: keys.has-focus || drag.has-hover ? Theme.accent : Theme.ink; opacity: root.meter.alert-on ? 1 : 0.5;
     }
-    drag := TouchArea { mouse-cursor: ew-resize;
+    drag := TouchArea { enabled: root.enabled; mouse-cursor: ew-resize;
         pointer-event(e) => {
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.down { keys.focus(); }
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.up { root.commit(root.value); }
         }
     }
-    keys := FocusScope { width: 0;
+    keys := FocusScope { width: 0; enabled: root.enabled;
         key-pressed(e) => {
             if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.commit(max(root.low, root.shown - 1)); return accept; }
             if e.text == Key.RightArrow || e.text == Key.UpArrow { root.commit(min(root.high, root.shown + 1)); return accept; }
@@ -682,6 +730,7 @@ component MenuChoice inherits ClickTarget {
 // 그래프 알림 칩: [종류 아이콘(켜기·끄기)] [값(편집)] [×(마우스를 올렸을 때만)]
 component AlertChip inherits Rectangle {
     in property <Meter> meter; in property <AlertItem> item;
+    in property <bool> enabled: true;
     private property <bool> live: root.item.on && root.meter.alert-on;
     private property <bool> hot: bg.has-hover || ic.hovered || tx.hovered || xx.hovered || ic.focused || tx.focused || xx.focused;
     private property <image> kind-icon: root.item.kind == 0 ? @image-url("icons/gauge.svg") : @image-url("icons/clock.svg");
@@ -697,16 +746,16 @@ component AlertChip inherits Rectangle {
     border-color: root.hot ? Theme.line-hot : root.live ? Theme.line2 : Theme.line;
     background: !root.live ? transparent : root.hot ? Theme.raised-hot : Theme.raised;
     animate background, border-color { duration: 120ms; }
-    bg := TouchArea { mouse-cursor: default; }
+    bg := TouchArea { enabled: root.enabled; mouse-cursor: default; }
     HorizontalLayout {
         padding-left: 2px; padding-right: 3px; spacing: 2px;
         CenterItem { ic := RoundIcon {
             icon: root.kind-icon; tint: root.live ? Theme.accent : Theme.faint;
-            label: root.item.on ? @tr("알림 끄기") : @tr("알림 켜기");
+            label: root.item.on ? @tr("알림 끄기") : @tr("알림 켜기"); enabled: root.enabled;
             clicked => { Actions.alert("toggle", root.meter.key, root.item.kind, root.item.value, root.item.on ? 0 : 1); }
         } }
         tx := ClickTarget {
-            label: @tr("{} 알림 편집", root.item.text);
+            label: @tr("{} 알림 편집", root.item.text); enabled: root.enabled;
             clicked => { root.open-editor(); }
             HorizontalLayout { padding-left: 1px; padding-right: 1px;
                 Text { text: root.item.text; font-size: Theme.size-small; color: root.live ? Theme.ink : Theme.faint; vertical-alignment: center; }
@@ -716,7 +765,7 @@ component AlertChip inherits Rectangle {
             size: 22px; width: root.hot ? 22px : 0px; opacity: root.hot ? 1 : 0;
             animate width, opacity { duration: 150ms; easing: ease-out; }
             icon: @image-url("icons/x.svg"); tint: self.hovered ? Theme.danger : Theme.faint; hover-bg: Theme.danger.with-alpha(0.12);
-            label: @tr("{} 알림 삭제", root.item.text);
+            label: @tr("{} 알림 삭제", root.item.text); enabled: root.enabled;
             clicked => { Actions.alert("delete", root.meter.key, root.item.kind, root.item.value, 0); }
         } }
         // ×가 접혀 있을 때 오른쪽 여백을 양쪽과 맞춤
@@ -820,14 +869,14 @@ component PresetKey inherits ClickTarget {
 }
 
 // 계정 카드의 [만료 알림] 단추: 누르면 이 계정의 종류별 켜기·끄기와 알림 시점 팝업.
-// 전체 만료 알림이 꺼져 있으면 흐리게 보이고, 열면 꺼져 있다는 안내 (설정은 그대로 가능)
+// 전체 만료 알림이 꺼져 있으면 흐리게 보이고 누를 수 없음
 component ExpiryButton inherits ClickTarget {
     in property <Account> entry;
     in property <bool> global: true;
     private property <bool> live: root.entry.expiry-on && root.global;
     private property <string> dbg: Debug.open;
     changed dbg => { if root.dbg == "expiry:" + root.entry.id { pop.show(); } }
-    label: @tr("이 계정 만료 알림 설정");
+    label: @tr("이 계정 만료 알림 설정"); enabled: root.global;
     height: 30px; border-radius: 15px; border-width: 1px;
     border-color: root.focused ? Theme.accent : root.hovered ? Theme.line-hot : root.live ? Theme.line2 : Theme.line;
     background: !root.live ? transparent : root.hovered ? Theme.raised-hot : Theme.raised;
@@ -857,12 +906,6 @@ component ExpiryButton inherits ClickTarget {
                         Hint { text: @tr("{} · 끝나기 전에 한 번 알림", root.entry.title); wrap: no-wrap; overflow: elide; }
                     }
                     RoundIcon { size: 28px; radius: 8px; icon: @image-url("icons/x.svg"); tint: Theme.faint; label: @tr("닫기"); clicked => { pop.close(); } }
-                }
-                if !root.global: HorizontalLayout { padding-left: 16px; padding-right: 16px; padding-top: 6px; padding-bottom: 2px;
-                    Rectangle { border-radius: 8px; background: Theme.track;
-                        HorizontalLayout { padding: 8px; padding-left: 10px;
-                            Hint { text: @tr("전체 만료 알림이 꺼져 있어 지금은 알리지 않음"); wrap: word-wrap; } }
-                    }
                 }
                 VerticalLayout { padding-left: 16px; padding-right: 16px; padding-bottom: 8px;
                     for item[i] in root.entry.expiry: VerticalLayout {
@@ -1017,7 +1060,7 @@ component CompoundChip inherits ClickTarget {
 component MeterCard inherits Rectangle {
     in property <Meter> meter;
     in property <bool> folded; in property <bool> alerts-page;
-    // 전체 사용량 알림이 켜져 있는지 (꺼져 있으면 알림 줄과 눈금을 흐리게, 설정은 그대로 가능)
+    // 전체 사용량 알림이 켜져 있는지 (꺼져 있으면 알림 줄과 눈금을 흐리게, 누를 수 없음)
     in property <bool> alerts-live: true;
     // 접기 진행 (0 접힘 ~ 1 펼침). 계정 카드가 애니메이션해서 넘겨 줌
     in property <float> k: 1;
@@ -1138,7 +1181,7 @@ component MeterCard inherits Rectangle {
                 animate background { duration: 300ms; } }
             if root.k > 0.01 && root.meter.exact: Rectangle {
                 opacity: root.k * (root.alerts-live ? 1 : 0.45);
-                for t in root.meter.thresholds: Mark { at: t; meter: root.meter; track-width: track.width; }
+                for t in root.meter.thresholds: Mark { at: t; meter: root.meter; track-width: track.width; enabled: root.alerts-live; }
             }
         }
         // 리셋 정보와 알림 줄: 접으면 함께 줄어듦
@@ -1160,23 +1203,23 @@ component MeterCard inherits Rectangle {
                     for row in root.grid-rows: HorizontalLayout {
                         alignment: start; spacing: root.chip-gap;
                         if row == 0 && root.slots > 1: BellToggle {
-                            on: root.meter.alert-on;
+                            on: root.meter.alert-on; enabled: root.alerts-live;
                             label: root.meter.alert-on ? @tr("이 그래프 알림 모두 끄기") : @tr("이 그래프 알림 모두 켜기");
                             clicked => { Actions.meter("enabled", root.meter.key, !root.meter.alert-on ? 1 : 0, 0); }
                         }
                         for col in (row == 0 ? root.first-row : root.per-row): HorizontalLayout {
                             property <int> at: row == 0 ? col : root.first-row + (row - 1) * root.per-row + col;
-                            if self.at < root.meter.alerts.length: AlertChip { meter: root.meter; item: root.meter.alerts[parent.at]; }
-                            if root.add-in-grid && self.at == root.meter.alerts.length: AddAlert { meter: root.meter; }
+                            if self.at < root.meter.alerts.length: AlertChip { meter: root.meter; item: root.meter.alerts[parent.at]; enabled: root.alerts-live; }
+                            if root.add-in-grid && self.at == root.meter.alerts.length: AddAlert { meter: root.meter; enabled: root.alerts-live; }
                         }
                     }
                     // 복합 규칙은 길어서 한 줄에 하나씩, 그다음 [알림 추가]
                     for rule in root.meter.compound: HorizontalLayout { alignment: start;
-                        CompoundChip { key: root.meter.key; graph-on: root.meter.alert-on; rule: rule; room: root.chips-room; }
+                        CompoundChip { key: root.meter.key; enabled: root.alerts-live; graph-on: root.meter.alert-on; rule: rule; room: root.chips-room; }
                     }
-                    if !root.add-in-grid: HorizontalLayout { alignment: start; AddAlert { meter: root.meter; } }
+                    if !root.add-in-grid: HorizontalLayout { alignment: start; AddAlert { meter: root.meter; enabled: root.alerts-live; } }
                     for rule in root.meter.compound: VerticalLayout {
-                        if Actions.selected-rule-key == root.meter.key && Actions.selected-rule-id == rule.id: Panel {
+                        if root.alerts-live && Actions.selected-rule-key == root.meter.key && Actions.selected-rule-id == rule.id: Panel {
                             inset: 10px; gap: 8px;
                             if rule.conditions.length > 1: Hint {
                                 text: rule.logic == 0 ? @tr("모두 충족") : @tr("하나라도 충족"); color: Theme.accent;
@@ -1322,7 +1365,7 @@ export component AccountCard inherits Panel {
     // 카드 높이는 내용(접기 진행을 따르는 그래프 카드·아래쪽 줄)을 그대로 따라감. 줄 사이 간격은 각 줄이 위쪽에 가짐
     inset: Theme.pad; gap: 0px;
     in property <Account> entry; in property <bool> alerts-page;
-    // 전체 설정의 사용량·만료 알림이 켜져 있는지 (꺼져 있으면 그래프 알림 줄과 만료 알림 단추를 흐리게)
+    // 전체 설정의 사용량·만료 알림이 켜져 있는지 (꺼져 있으면 그래프 알림 줄과 만료 알림 단추 비활성화)
     in property <bool> usage-global: true; in property <bool> expiry-global: true;
     in property <bool> first; in property <bool> last; in property <int> position;
     in property <length> room;
@@ -1606,6 +1649,7 @@ export component Dropdown inherits ClickTarget {
 export component ColorInput inherits HorizontalLayout {
     in property <string> value;
     in property <color> color;
+    in property <bool> enabled: true;
     callback edited(string);
     private property <[{hex: string, c: color}]> presets: [
         { hex: "#FFFFFF", c: #FFFFFF }, { hex: "#000000", c: #000000 }, { hex: "#8E8E93", c: #8E8E93 }, { hex: "#D97757", c: #D97757 },
@@ -1620,7 +1664,7 @@ export component ColorInput inherits HorizontalLayout {
     }
     changed value => { input.text = root.value; }
     CenterItem { ClickTarget {
-        label: @tr("색 고르기"); width: 28px; height: 28px; border-radius: 14px;
+        label: @tr("색 고르기"); enabled: root.enabled; width: 28px; height: 28px; border-radius: 14px;
         border-width: 1px; border-color: self.focused ? Theme.accent : self.hovered ? Theme.line-hot : Theme.field-line;
         clicked => { palette.show(); }
         Rectangle { x: 4px; y: 4px; width: 20px; height: 20px; border-radius: 10px; background: root.color; border-width: 1px; border-color: Theme.line-hot; }
@@ -1644,7 +1688,7 @@ export component ColorInput inherits HorizontalLayout {
         border-color: input.has-focus ? Theme.accent : Theme.field-line; background: Theme.field;
         animate border-color { duration: 120ms; }
         input := TextInput { x: 10px; width: parent.width - 20px; height: 100%; vertical-alignment: center; single-line: true;
-            text: root.value; color: Theme.ink; font-size: Theme.size-body; accessible-label: @tr("색 (#RRGGBB)");
+            text: root.value; enabled: root.enabled; color: Theme.ink; font-size: Theme.size-body; accessible-label: @tr("색 (#RRGGBB)");
             accepted => { root.submit(); }
             changed has-focus => { if !self.has-focus { root.submit(); } }
         }
@@ -1655,6 +1699,7 @@ export component ColorInput inherits HorizontalLayout {
 export component AccountInk inherits HorizontalLayout {
     in property <Account> entry;
     in property <string> first-color;
+    in property <bool> enabled: true;
     private property <int> mode: root.entry.ink == "default" ? 0 : root.entry.ink == "plain" ? 1 : root.entry.ink == "brand" ? 2 : 3;
     height: 40px; spacing: Theme.gap-m;
     CenterItem { Image {
@@ -1664,10 +1709,10 @@ export component AccountInk inherits HorizontalLayout {
         colorize: root.entry.provider == "claude" ? #d97757 : root.entry.provider == "antigravity" ? #4285f4 : Theme.ink;
     } }
     Caption { text: root.entry.title; font-size: Theme.size-body; horizontal-stretch: 1; min-width: 0px; vertical-alignment: center; wrap: no-wrap; overflow: elide; }
-    if root.mode == 3: ColorInput { value: root.entry.ink; color: root.entry.ink-color;
+    if root.mode == 3: ColorInput { enabled: root.enabled; value: root.entry.ink; color: root.entry.ink-color;
         edited(v) => { Actions.account("accountInk", root.entry.id, v); } }
     CenterItem { Dropdown {
-        width: 124px; label: @tr("{} 글자 색", root.entry.title);
+        width: 124px; label: @tr("{} 글자 색", root.entry.title); enabled: root.enabled;
         model: [@tr("전체와 같게"), @tr("기본"), @tr("자동"), @tr("직접 입력")]; current: root.mode;
         selected(i) => { if i != root.mode { Actions.account("accountInk", root.entry.id, i == 0 ? "default" : i == 1 ? "plain" : i == 2 ? "brand" : root.first-color); } }
     } }

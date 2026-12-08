@@ -143,11 +143,12 @@ export component UiButton inherits ClickTarget {
 export component Segments inherits Rectangle {
     in property <[string]> options;
     in property <int> index;
+    in property <bool> enabled: true;
     callback selected(int);
     height: 36px; border-radius: 9px; border-width: 1px; border-color: Theme.line; background: Theme.segment;
     HorizontalLayout { padding: 3px; spacing: 2px;
         for title[i] in root.options: ClickTarget {
-            label: title; border-radius: 6px; border-width: self.focused ? 1px : 0px; border-color: Theme.accent;
+            label: title; enabled: root.enabled; border-radius: 6px; border-width: self.focused ? 1px : 0px; border-color: Theme.accent;
             background: i == root.index ? Theme.selected : self.hovered ? Theme.track : transparent;
             animate background { duration: 150ms; }
             clicked => { root.selected(i); }
@@ -167,8 +168,10 @@ export component Toggle inherits ClickTarget {
     accessible-role: checkbox; accessible-checkable: true; accessible-checked: checked;
     width: root.small ? 34px : 40px; height: root.small ? 18px : 22px;
     border-radius: self.height / 2; border-width: 1px;
-    border-color: root.checked || root.focused ? Theme.accent : Theme.faint;
-    background: root.checked ? Theme.accent : transparent;
+    // 누를 수 없으면 켜져 있어도 회색
+    private property <color> fill: root.enabled ? Theme.accent : Theme.faint;
+    border-color: root.checked || root.focused ? root.fill : Theme.faint;
+    background: root.checked ? root.fill : transparent;
     animate background { duration: 150ms; }
     Rectangle {
         width: root.height - 2 * root.pad; height: self.width; y: root.pad; x: root.checked ? root.width - self.width - root.pad : root.pad;

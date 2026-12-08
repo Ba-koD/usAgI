@@ -216,6 +216,8 @@ fn pointer_event(text: &str) -> Option<slint::platform::WindowEvent> {
         "move" => WindowEvent::PointerMoved { position },
         "up" => WindowEvent::PointerReleased { position, button },
         "exit" => WindowEvent::PointerExited,
+        "wheel-up" => WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 60.0 },
+        "wheel-down" => WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -60.0 },
         _ => return None,
     })
 }
@@ -262,7 +264,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                         view_state::apply(&view, &message);
                     } else if cfg!(debug_assertions) {
                         // 개발용 화면 캡처: "page:N" 페이지 전환, "sidebar" 사이드바 펼치기·접기, "confirm" 확인 창,
-                        // "pointer:<down|move|up|exit>:x:y" 실제 마우스를 쓰지 않는 왼쪽 단추 입력
+                        // "pointer:<down|move|up|exit|wheel-up|wheel-down>:x:y" 실제 마우스를 쓰지 않는 왼쪽 단추·휠 입력
                         match message.as_str().unwrap_or_default() {
                             "sidebar" => view.set_sidebar_flipped(!view.get_sidebar_flipped()),
                             // "open:<이름>": 조건부 팝업 열기 (add:<키>, add-reset:<키>, edit:<키>:<종류>:<값>, basis:<키>, providers)
