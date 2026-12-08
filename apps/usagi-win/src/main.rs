@@ -163,7 +163,7 @@ fn install_panic_log() {
     std::panic::set_hook(Box::new(usagi_core::event_log::record_panic));
 }
 
-/// 디자인 확인용: 예시 값으로 그린 위젯 미리 보기 자료(JSON) 출력. 인자: nobars · time · both · timefirst · brand · light · spent · bar=<px>
+/// 디자인 확인용: 예시 값으로 그린 위젯 미리 보기 자료(JSON) 출력. 인자: nobars · time · both · timefirst · brand · light · spent · loggedout · antigravity · bar=<px>
 fn widget_preview_json(flags: &[String]) {
     use usagi_core::engine::ProviderId;
     use widget::{Content, Row, Section, Show};
@@ -174,10 +174,10 @@ fn widget_preview_json(flags: &[String]) {
     let row = |key: &str, label: &str, ratio: f64, remaining: f64| {
         let (usage, left) = (usagi_core::texts::fmt_usage(ratio, false), usagi_core::texts::fmt_hm(remaining));
         let (value, second) = if time { (left, usage) } else { (usage, left) };
-        Row { key: key.into(), label: label.into(), value, ratio, left: false, percent: !time, second: both.then_some(second), short: None }
+        Row { key: key.into(), label: label.into(), value, ratio, known: true, left: false, percent: !time, second: both.then_some(second), short: None }
     };
     let ink = |id: ProviderId| has("brand").then(|| usagi_core::logos::brand_color(id)).flatten();
-    let content = Content {
+    let mut content = Content {
         show: if both { Show::Both { time_first: time } } else if time { Show::Time } else { Show::Percent },
         sections: vec![
             if has("loggedout") {
@@ -197,6 +197,11 @@ fn widget_preview_json(flags: &[String]) {
         rabbit: None,
         ink: if light { win::INK_ON_LIGHT } else { win::INK_ON_DARK },
     };
+    if has("antigravity") {
+        // 긴 라벨이 있는 계정
+        let rows = vec![row("5시간", "5시간", 0.41, 5000.0), row("주간", "주간", 0.26, 520000.0), row("Claude·GPT 5시간", "Claude·GPT 5시간", 0.68, 13000.0), row("Claude·GPT 주간", "Claude·GPT 주간", 0.36, 520000.0)];
+        content.sections.push(Section { id: ProviderId::Antigravity, key: "antigravity-1".into(), rows, note: None, ink: ink(ProviderId::Antigravity) });
+    }
     println!("{}", widget::preview_json(&content, !has("nobars"), bar_px, 1.0, light));
 }
 
@@ -204,7 +209,7 @@ fn widget_preview_json(flags: &[String]) {
 fn widget_preview(path: &str) {
     use usagi_core::engine::ProviderId;
     use widget::{Content, Row, Section, Show};
-    let row = |label: &str, ratio: f64| Row { key: label.into(), label: label.into(), value: usagi_core::texts::fmt_pct(ratio), ratio, left: false, percent: true, second: None, short: None };
+    let row = |label: &str, ratio: f64| Row { key: label.into(), label: label.into(), value: usagi_core::texts::fmt_pct(ratio), ratio, known: true, left: false, percent: true, second: None, short: None };
     let mut tiles = Vec::new();
     for (bg, ink) in [((32u8, 32u8, 32u8), win::INK_ON_DARK), ((238, 238, 238), win::INK_ON_LIGHT)] {
         for scale in [1.0f32, 1.5] {
@@ -230,8 +235,8 @@ fn widget_preview(path: &str) {
     // 퍼센트 → 남은 시간 전환 장면들 (어두운 배경, 150%)
     {
         let rows = |v: [&str; 2]| vec![
-            Row { key: "5시간".into(), label: "5시간".into(), value: v[0].into(), ratio: 0.15, left: false, percent: false, second: None, short: Some("2h13m".into()) },
-            Row { key: "주간".into(), label: "주간".into(), value: v[1].into(), ratio: 0.58, left: false, percent: false, second: None, short: Some("6d23h".into()) },
+            Row { key: "5시간".into(), label: "5시간".into(), value: v[0].into(), ratio: 0.15, known: true, left: false, percent: false, second: None, short: Some("2h13m".into()) },
+            Row { key: "주간".into(), label: "주간".into(), value: v[1].into(), ratio: 0.58, known: true, left: false, percent: false, second: None, short: Some("6d23h".into()) },
         ];
         let content = Content {
             show: Show::Time,
@@ -252,7 +257,7 @@ fn widget_preview(path: &str) {
     }
     // 막대 길이 설정: 가장 짧게(0) · 기본 · 중간 · 최대, 각각 남은 시간 / 퍼센트 (어두운 배경, 100%)
     {
-        let time = |v: &str, ratio: f64| Row { key: "5시간".into(), label: "5시간".into(), value: v.into(), ratio, left: false, percent: false, second: None, short: None };
+        let time = |v: &str, ratio: f64| Row { key: "5시간".into(), label: "5시간".into(), value: v.into(), ratio, known: true, left: false, percent: false, second: None, short: None };
         for bar in [None, Some(0.0f32), Some(160.0), Some(240.0)] {
             for time_mode in [true, false] {
                 let rows = if time_mode {
@@ -277,7 +282,7 @@ fn widget_preview(path: &str) {
                 let both = |label: &str, ratio: f64, time: &str, short: &str| {
                     let usage = usagi_core::texts::fmt_usage(ratio, false);
                     let (value, second) = if time_first { (time.to_string(), usage) } else { (usage, time.to_string()) };
-                    Row { key: label.into(), label: label.into(), value, ratio, left: false, percent: !time_first, second: Some(second), short: Some(short.into()) }
+                    Row { key: label.into(), label: label.into(), value, ratio, known: true, left: false, percent: !time_first, second: Some(second), short: Some(short.into()) }
                 };
                 let content = Content {
                     show: Show::Both { time_first },

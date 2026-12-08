@@ -66,6 +66,20 @@ pub fn ink_rgb(value: &str) -> Option<(u8, u8, u8)> {
     Some(((n >> 16) as u8, (n >> 8) as u8, n as u8))
 }
 
+/// 글자 색이 작업 표시줄·메뉴 막대 배경(밝으면 #EEEEEE, 어두우면 #202020)과 비슷해 잘 안 보이는지.
+/// 명암비(WCAG) 2.5 미만. 플랫폼 대표 색은 밝은 배경에서도 이보다 높음
+pub fn hard_to_see((r, g, b): (u8, u8, u8), light: bool) -> bool {
+    let luminance = |rgb: [u8; 3]| {
+        let [r, g, b] = rgb.map(|c| {
+            let c = c as f64 / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let (text, back) = (luminance([r, g, b]), luminance([if light { 0xEE } else { 0x20 }; 3]));
+    text.max(back) / text.min(back) < 2.5
+}
+
 /// 계정에 따로 정한 글자 색 (없으면 전체 설정을 따름)
 fn own_ink<'a>(state: &'a State, account_id: &str) -> Option<&'a str> {
     state.0.get("prefs")?.get("ink_accounts")?.get(account_id)?.as_str()

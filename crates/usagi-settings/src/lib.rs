@@ -14,11 +14,37 @@ fn send(message: Value) {
     let _ = writeln!(io::stdout().lock(), "{message}");
 }
 
+/// 칩을 줄마다 들어가는 만큼 놓을 때 각 줄이 시작하는 번호들, 마지막은 전체 개수 (첫 줄 폭 first, 다음 줄부터 room). 한 줄에 적어도 하나
+fn chip_rows(widths: &[f32], first: f32, room: f32, gap: f32) -> Vec<i32> {
+    let mut starts = vec![0];
+    let (mut used, mut limit) = (0.0, first);
+    for (i, w) in widths.iter().enumerate() {
+        if used > 0.0 && used + gap + w > limit {
+            starts.push(i as i32);
+            (used, limit) = (*w, room);
+        } else {
+            used += if used > 0.0 { gap + w } else { *w };
+        }
+    }
+    starts.push(widths.len() as i32);
+    starts
+}
+
 fn wire_actions(view: &SettingsView) {
     view.on_preview_visibility(|visible| send(json!({"cmd":"widgetPreview","visible":visible})));
     let actions = view.global::<Actions>();
     actions.on_has_threshold(|values, threshold| values.iter().any(|v| v == threshold));
     actions.on_hex(|text| usagi_core::ui::ink_value(&text).filter(|v| v.starts_with('#')).unwrap_or_default().into());
+    actions.on_hard_to_see(|color, light| usagi_core::ui::hard_to_see((color.red(), color.green(), color.blue()), light));
+    actions.on_chip_rows(|texts, count, widest, add, first, room, gap| {
+        // 칩 = 글자 + 아이콘·여백 44px. 글자 폭이 나중에 바뀌어도 다시 계산되게 추적하며 읽음
+        let text = |i| texts.row_data_tracked(i).filter(|w| *w > 0.0).unwrap_or(widest);
+        let mut widths: Vec<f32> = (0..count.max(0) as usize).map(|i| text(i) + 44.0).collect();
+        if add > 0.0 {
+            widths.push(add);
+        }
+        ModelRc::new(VecModel::from(chip_rows(&widths, first, room, gap)))
+    });
     actions.on_command(|cmd| send(json!({"cmd":cmd.as_str()})));
     actions.on_reset_page(|scope| send(json!({"cmd":"resetPrefs","scope":scope.as_str()})));
     actions.on_widget_bar_preview(|px, active| send(json!({"cmd":"widgetBarLength","value":active.then_some(px)})));

@@ -6,7 +6,7 @@
 
 use crate::settings::{self, SettingsWindow, WM_IPC};
 use crate::tray::{Tray, WM_TRAY};
-use crate::widget::{Content, Row, Section, Show, Side, Widget};
+use crate::widget::{Content, Row, Section, Show, Side, Squeeze, Widget};
 use crate::win::{self, wide, Rgb};
 use serde_json::json;
 use std::cell::RefCell;
@@ -104,6 +104,8 @@ struct App {
     last_widget: f64,
     /// 설정 창에 마지막으로 보낸 위젯 미리 보기 (같으면 다시 보내지 않음). 0 = 보낸 적 없음
     preview_sent: std::cell::Cell<u64>,
+    /// 설정 창에 마지막으로 보낸 위젯 자리 부족 상태
+    squeeze_sent: std::cell::Cell<(Squeeze, bool)>,
 }
 
 impl App {
@@ -196,11 +198,30 @@ impl App {
             Vec::new()
         };
         crate::uia::set_taskbars(lookup);
+        self.push_squeeze();
     }
 
     fn reposition_widgets(&mut self) {
         for w in &mut self.widgets {
             w.reposition();
+        }
+        self.push_squeeze();
+    }
+
+    /// 작업 표시줄 자리가 모자라 줄어든 정도 (여러 모니터면 가장 많이 줄어든 쪽), 일부 모니터만 그런지
+    fn squeeze(&self) -> (Squeeze, bool) {
+        let worst = self.widgets.iter().map(Widget::squeeze).max().unwrap_or_default();
+        (worst, self.widgets.iter().any(|w| w.squeeze() != worst))
+    }
+
+    /// 위젯 설정을 보는 동안 자리 부족 상태가 바뀌면 안내만 다시 보냄
+    fn push_squeeze(&self) {
+        let now = self.squeeze();
+        if now == self.squeeze_sent.get() || !self.ctl.wants_widget_preview() {
+            return;
+        }
+        if let (Some(settings), Some(preview)) = (&self.settings, self.widget_preview()) {
+            settings.push(json!({ "widgetPreviewOnly": preview }).to_string());
         }
     }
 
@@ -262,7 +283,7 @@ impl App {
                                 let short = (show != Show::Percent)
                                     .then(|| m.resets_at.filter(|&r| m.exact && r > now).map(|r| texts::fmt_hm_short(r - now)))
                                     .flatten();
-                                Row { key: m.label.clone(), label, value, ratio: if m.exact { m.ratio } else { 0.0 }, left, percent, second, short }
+                                Row { key: m.label.clone(), label, value, ratio: if m.exact { m.ratio } else { 0.0 }, known: m.exact, left, percent, second, short }
                             })
                             .collect();
                         Section { id: p.id, key: p.account_id.clone(), rows, note: None, ink }
@@ -273,9 +294,19 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// 설정 창에 보낼 위젯 미리 보기 그림과 실제 위젯의 자리 부족 상태
+    fn widget_preview(&self) -> Option<serde_json::Value> {
+        let mut preview = self.preview_image()?;
+        let (squeeze, some) = self.squeeze();
+        self.squeeze_sent.set((squeeze, some));
+        preview["squeeze"] = json!(squeeze as u8);
+        preview["squeezeSome"] = json!(some);
+        Some(preview)
+    }
+
     /// 설정 창에 보일 위젯 미리 보기: 지금 계정·값·설정대로 그린 그림을 작업 표시줄 색 위에 합성.
     /// 지난번에 보낸 것과 같으면 다시 보내지 않음 ({keep: true}), 보일 게 없으면 None
-    fn widget_preview(&self) -> Option<serde_json::Value> {
+    fn preview_image(&self) -> Option<serde_json::Value> {
         if !self.ctl.wants_widget_preview() {
             self.preview_sent.set(0);
             return None;
@@ -319,6 +350,7 @@ impl App {
             for w in self.widgets.iter_mut().filter(|w| w.enabled) {
                 w.update(content.clone());
             }
+            self.push_squeeze();
         }
         let frame_ms = if self.widgets.iter().any(|w| w.enabled && w.animating()) {
             FAST_FRAME_MS
@@ -933,6 +965,7 @@ pub fn run(start: Start) {
         widgets: Vec::new(),
         settings: None,
         preview_sent: std::cell::Cell::new(0),
+        squeeze_sent: std::cell::Cell::default(),
         // 테스트 빌드는 스스로 업데이트하지 않음
         ctl: Controller::new(engine, Platform { name: "windows", repo: crate::updater::REPO, managed_update: cfg!(feature = "mock").then_some("테스트 빌드") }),
         anim: Animator::new(seed),

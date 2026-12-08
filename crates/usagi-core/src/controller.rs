@@ -103,7 +103,8 @@ pub struct HostInfo {
     pub bar_range: Option<(f64, f64, f64)>,
     /// 작업 표시줄이 밝은지 (Windows 모드). 설정 창의 작업 표시줄 아이콘 색을 고름. 모르면 None
     pub taskbar_light: Option<bool>,
-    /// 위젯 미리 보기 (Windows가 지금 설정대로 그린 그림: {w, h, scale, light, rgba}). 바뀌지 않았으면 {keep: true}, 보일 게 없으면 None
+    /// 위젯 미리 보기 (Windows가 지금 설정대로 그린 그림: {w, h, scale, light, rgba}). 바뀌지 않았으면 {keep: true}, 보일 게 없으면 None.
+    /// squeeze: 실제 위젯이 작업 표시줄 자리가 모자라 줄어든 정도 (0 그대로, 1 막대 없음, 2 짧은 라벨, 3 숨김), squeezeSome: 일부 모니터만
     pub widget_preview: Option<Value>,
     /// 내려받기·임시 폴더에서 실행 중일 때 옮길 설치 위치 (Windows 설치형: %LOCALAPPDATA%\Programs\usAgI). 옮길 수 없으면 None
     pub install_dir: Option<String>,
@@ -2084,6 +2085,18 @@ mod tests {
         assert_eq!(c.settings_state(&host)["prefs"]["logo"], "ink");
         ipc(&mut c, json!({"cmd": "pref", "key": "logo", "value": "gold"}));
         assert_eq!(c.settings_state(&host)["prefs"]["logo"], "ink", "잘못된 값은 무시");
+    }
+
+    #[test]
+    fn faint_text_colors_are_flagged_but_platform_colors_are_not() {
+        use crate::ui::hard_to_see;
+        assert!(hard_to_see((0, 0, 0), false) && hard_to_see((0x50, 0x50, 0x50), false), "어두운 배경의 검은색·짙은 회색");
+        assert!(hard_to_see((255, 255, 255), true) && hard_to_see((0xFF, 0xD6, 0x0A), true), "밝은 배경의 흰색·노란색");
+        assert!(!hard_to_see((255, 255, 255), false) && !hard_to_see((0, 0, 0), true));
+        for id in [engine::ProviderId::Claude, engine::ProviderId::Antigravity] {
+            let color = crate::logos::brand_color(id).unwrap();
+            assert!(!hard_to_see(color, true) && !hard_to_see(color, false), "{id:?}");
+        }
     }
 
     #[test]

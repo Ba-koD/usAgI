@@ -604,8 +604,10 @@ pub fn location_note(state: &Value) -> String {
     )
 }
 
-/// Windows 호스트가 그려 보낸 위젯 그림. {keep}이면 그대로 두고, 없으면 비움.
+/// Windows 호스트가 그려 보낸 위젯 그림. {keep}이면 그대로 두고, 없으면 비움. squeeze는 실제 위젯이 자리가 모자라 줄어든 정도 (0~3)
 pub fn apply_widget_preview(view: &SettingsView, preview: &Value) {
+    view.set_widget_squeeze(preview["squeeze"].as_i64().unwrap_or(0) as i32);
+    view.set_widget_squeeze_some(preview["squeezeSome"].as_bool().unwrap_or(false));
     match preview {
         Value::Object(p) if p.contains_key("rgba") => {
             let (w, h) = (p["w"].as_u64().unwrap_or(0) as u32, p["h"].as_u64().unwrap_or(0) as u32);
@@ -635,6 +637,14 @@ pub fn apply_widget_preview(view: &SettingsView, preview: &Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn alert_chips_fill_each_row() {
+        assert_eq!(crate::chip_rows(&[], 100.0, 136.0, 6.0), [0, 0]);
+        assert_eq!(crate::chip_rows(&[70.0, 70.0, 100.0, 90.0], 150.0, 200.0, 6.0), [0, 2, 4]);
+        assert_eq!(crate::chip_rows(&[70.0, 70.0, 100.0, 90.0], 140.0, 180.0, 6.0), [0, 1, 3, 4]);
+        assert_eq!(crate::chip_rows(&[300.0, 300.0], 100.0, 100.0, 6.0), [0, 1, 2], "좁아도 한 줄에 하나씩");
+    }
 
     #[test]
     fn login_panel_names_the_provider_from_the_account_id() {

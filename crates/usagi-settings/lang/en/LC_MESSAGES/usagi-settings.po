@@ -1421,3 +1421,38 @@ msgstr "Starts usAgI when you log in to your Mac"
 msgctxt "MeterCard"
 msgid "알림 추가"
 msgstr "Add alert"
+
+#: ui/components.slint
+msgctxt "AccountInk"
+msgid "잘 안 보이는 색"
+msgstr "Hard to see"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "작업 표시줄과 색이 비슷해 잘 안 보임"
+msgstr "Too close to the taskbar color to see well"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "메뉴 막대와 색이 비슷해 잘 안 보임"
+msgstr "Too close to the menu bar color to see well"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "작업 표시줄 자리가 모자라 실제 위젯은 막대 없이 표시 중. 막대 길이나 그래프 수를 줄이면 막대 표시"
+msgstr "The taskbar is short on room, so the widget shows no bars. Shorter bars or fewer graphs bring them back"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "작업 표시줄 자리가 모자라 실제 위젯은 짧은 라벨과 값만 표시 중. 그래프 수를 줄이면 전체 표시"
+msgstr "The taskbar is short on room, so the widget shows short labels and values only. Fewer graphs bring the rest back"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "작업 표시줄 자리가 모자라 위젯이 숨겨진 상태. 그래프 수를 줄이면 표시"
+msgstr "The taskbar has no room, so the widget is hidden. Fewer graphs bring it back"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "일부 모니터: {}"
+msgstr "On some monitors: {}"
