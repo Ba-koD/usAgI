@@ -176,10 +176,30 @@ struct Ivars {
     repeat: Cell<Option<(CGPoint, Zone)>>,
     /// 크기 조절 마우스 모양을 보이는 중
     resizing: Cell<bool>,
+    /// 잠근 카드는 누르거나 마우스를 올려도 그대로
+    locked: Cell<bool>,
     act: Box<dyn Fn(Action)>,
 }
 
 impl Ivars {
+    fn new(act: impl Fn(Action) + 'static) -> Self {
+        Self {
+            drag: Cell::new(None),
+            paged: Cell::new(false),
+            busy: Cell::new(false),
+            turning: Cell::new(false),
+            card: Cell::new(CGRect::ZERO),
+            radius: Cell::new(RADIUS),
+            zones: RefCell::new(Vec::new()),
+            zone: Cell::new(Zone::Card),
+            over: Cell::new((None, false)),
+            repeat: Cell::new(None),
+            resizing: Cell::new(false),
+            locked: Cell::new(false),
+            act: Box::new(act),
+        }
+    }
+
     /// 계정을 넘긴 뒤 마우스가 그대로면 누른 자리
     fn repeated(&self) -> Option<Zone> {
         let now = NSEvent::mouseLocation();
@@ -210,7 +230,7 @@ impl Ivars {
 
     /// 마우스가 움직인 자리 (창 안 좌표), 카드를 벗어났으면 None
     fn hover(&self, at: Option<CGPoint>) {
-        if self.drag.get().is_some() {
+        if self.drag.get().is_some() || self.locked.get() {
             return;
         }
         // 창이 카드보다 클 때 카드 밖은 벗어난 것
@@ -253,7 +273,7 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            if self.ivars().busy.get() {
+            if self.ivars().busy.get() || self.ivars().locked.get() {
                 return;
             }
             let zone = self.ivars().zone_at(event.locationInWindow());
@@ -335,6 +355,8 @@ struct Card {
 pub struct ScreenWidget {
     panel: Retained<NSPanel>,
     view: Retained<CardView>,
+    /// 마우스가 카드 위에 있는지 알려 주는 영역 (잠그면 뗌)
+    area: Retained<NSTrackingArea>,
     /// 그려 둔 내용 (같으면 다시 그리지 않음)
     drawn: String,
     /// 그린 크기 (%)와, 모서리를 끄는 중이면 잡았을 때의 크기와 자리
@@ -345,7 +367,6 @@ pub struct ScreenWidget {
     narrow: Option<f64>,
     /// 아이콘 줄의 자리를 정해 둘 놓인 자리 (앱이 가져가 저장)
     pin: Option<Spot>,
-    locked: bool,
     paper: Paper,
     opacity: f64,
     /// 투명한 바탕에 마우스를 올리면 나타나는 테두리
@@ -383,20 +404,7 @@ impl ScreenWidget {
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(true);
-        let view = CardView::alloc(mtm).set_ivars(Ivars {
-            drag: Cell::new(None),
-            paged: Cell::new(false),
-            busy: Cell::new(false),
-            turning: Cell::new(false),
-            card: Cell::new(frame),
-            radius: Cell::new(RADIUS),
-            zones: RefCell::new(Vec::new()),
-            zone: Cell::new(Zone::Card),
-            over: Cell::new((None, false)),
-            repeat: Cell::new(None),
-            resizing: Cell::new(false),
-            act: Box::new(act),
-        });
+        let view = CardView::alloc(mtm).set_ivars(Ivars::new(act));
         let view: Retained<CardView> = unsafe { msg_send![super(view), initWithFrame: frame] };
         // 다른 앱이 앞에 있어도 마우스가 로고 위에 있는지 앎
         let options = NSTrackingAreaOptions::MouseMoved | NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect;
@@ -404,7 +412,7 @@ impl ScreenWidget {
         view.addTrackingArea(&area);
         panel.setContentView(Some(&view));
         allow_cursor_in_background();
-        Some(Self { panel, view, drawn: String::new(), percent: 100.0, pull: None, middle: 0.0, narrow: None, pin: None, locked: false, paper: Paper::plain(false), opacity: 1.0, edge: Fade::default(), account: None, turn: None, gear: Gear::default(), now: None, morph: None, fade: Fade::default(), under: None })
+        Some(Self { panel, view, area, drawn: String::new(), percent: 100.0, pull: None, middle: 0.0, narrow: None, pin: None, paper: Paper::plain(false), opacity: 1.0, edge: Fade::default(), account: None, turn: None, gear: Gear::default(), now: None, morph: None, fade: Fade::default(), under: None })
     }
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 끄는 동안에는 건드리지 않음 (놓을 때 다시 불림)
@@ -641,11 +649,17 @@ impl ScreenWidget {
 
     /// 잠그면 마우스가 카드를 지나 뒤에 있는 창으로 감. 잡고 있던 것과 마우스를 올린 모양도 되돌림
     fn lock(&mut self, on: bool) {
-        if std::mem::replace(&mut self.locked, on) == on {
+        let ivars = self.view.ivars();
+        if ivars.locked.replace(on) == on {
             return;
         }
         self.panel.setIgnoresMouseEvents(on);
-        let ivars = self.view.ivars();
+        // 마우스를 지나 보내는 창에도 올린 것은 계속 알려 줌
+        if on {
+            self.view.removeTrackingArea(&self.area);
+        } else {
+            self.view.addTrackingArea(&self.area);
+        }
         ivars.drag.set(None);
         ivars.repeat.set(None);
         ivars.over.set((None, false));
@@ -985,6 +999,21 @@ mod tests {
 
     fn face(c: &Content) -> Face {
         Face::new(c, 1.0, false, "", c.pages.as_ref().map(|p| p.current), None)
+    }
+
+    #[test]
+    fn a_locked_card_ignores_the_mouse_over_it() {
+        let hovers = Rc::new(Cell::new(0));
+        let count = hovers.clone();
+        let card = Ivars::new(move |_| count.set(count.get() + 1));
+        card.card.set(CGRect::new(CGPoint::ZERO, CGSize::new(200.0, 100.0)));
+        let middle = Some(CGPoint::new(100.0, 50.0));
+        card.locked.set(true);
+        card.hover(middle);
+        assert_eq!((hovers.get(), card.over.get()), (0, (None, false)));
+        card.locked.set(false);
+        card.hover(middle);
+        assert_eq!((hovers.get(), card.over.get()), (1, (None, true)));
     }
 
     #[test]
