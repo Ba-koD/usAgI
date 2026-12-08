@@ -970,8 +970,8 @@ mod tests {
             w.squeeze()
         };
         assert_eq!(at(900.0, true), Squeeze::None);
-        assert_eq!(at(300.0, true), Squeeze::NoBars);
-        assert_eq!(at(300.0, false), Squeeze::None, "막대를 꺼 두었으면 줄어든 것이 아님");
+        assert_eq!(at(336.0, true), Squeeze::NoBars);
+        assert_eq!(at(336.0, false), Squeeze::None, "막대를 꺼 두었으면 줄어든 것이 아님");
         assert_eq!(at(160.0, true), Squeeze::Hidden);
         w.enabled = false;
         w.reposition();
