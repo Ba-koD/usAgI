@@ -382,33 +382,31 @@ pub fn measured(text: &str, font: &NSFont, color: &NSColor) -> (Retained<NSAttri
     (s, w)
 }
 
-/// 하나씩 볼 때 계정 점 하나의 색: 가장 많이 쓴 그래프의 막대 색. 사용량을 모르면 글자색을 옅게
-pub fn dot_color(pages: &Pages, i: usize, ink: &Ink) -> Retained<NSColor> {
-    match pages.levels[i] {
-        Some(level) => {
-            let (r, g, b) = BAR_COLORS[level as usize];
-            NSColor::colorWithSRGBRed_green_blue_alpha(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0, 1.0)
-        }
-        None => ink.value.colorWithAlphaComponent(if i == pages.current { 0.8 } else { 0.35 }),
-    }
+/// 막대 색 단계의 색
+pub fn level_color(level: u8, alpha: f64) -> Retained<NSColor> {
+    let (r, g, b) = BAR_COLORS[level as usize];
+    NSColor::colorWithSRGBRed_green_blue_alpha(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0, alpha)
 }
 
 /// 계정마다: 로고, 그래프(라벨 · 막대 · 값). 계정 사이는 세로선
 /// - 1줄: 그래프를 옆으로 이어 붙임
 /// - 2줄부터: 그래프를 그만큼씩 위아래로 (값과 뒤의 값은 각각 오른쪽 맞춤)
-/// - 하나씩 보기: 맨 왼쪽에 계정 점을 위에서 아래로
+/// - 하나씩 보기: 맨 왼쪽에 계정 점을 위에서 아래로 (진하기 `dots`: 마우스를 올린 동안만 보임)
 ///
 /// `focus`는 테두리로 표시할 계정("계정")이나 그래프("계정:라벨"), `gear`는 톱니바퀴로 바뀌는 로고 (몇 번째로 보이는지, 바뀐 정도)
-fn layout(Content { parts, pages, .. }: &Content, dark: bool, ink: &Ink, focus: &str, gear: Option<(usize, f32)>) -> Layout {
+fn layout(Content { parts, pages, .. }: &Content, dark: bool, ink: &Ink, focus: &str, gear: Option<(usize, f32)>, dots: f32) -> Layout {
     let mut logos = Vec::new();
     let mid = HEIGHT / 2.0;
     let mut marks = Vec::new();
     let mut x = 0.0;
     if let Some(pages) = pages {
-        let dots = pages.dots(3.0, 7.0, 2.0, HEIGHT - 4.0);
-        let top = mid + dots.last().map_or(0.0, |d| d.0 + d.1) / 2.0;
-        for (i, (at, len)) in dots.into_iter().enumerate() {
-            marks.push(Mark::Dot(dot_color(pages, i, ink), CGRect::new(CGPoint::new(x, top - at - len), CGSize::new(3.0, len))));
+        let at = pages.dots(3.0, 7.0, 2.0, HEIGHT - 4.0);
+        let top = mid + at.last().map_or(0.0, |d| d.0 + d.1) / 2.0;
+        for (i, (at, len)) in at.into_iter().enumerate().filter(|_| dots > 0.0) {
+            let (level, alpha) = pages.dot(i);
+            let alpha = (alpha * dots) as f64;
+            let color = level.map_or_else(|| ink.value.colorWithAlphaComponent(alpha), |level| level_color(level, alpha));
+            marks.push(Mark::Dot(color, CGRect::new(CGPoint::new(x, top - at - len), CGSize::new(3.0, len))));
         }
         x += PAGES_W;
     }
@@ -537,8 +535,8 @@ fn around(from: f64, to: f64, mid: f64, height: f64) -> Mark {
 }
 
 /// 메뉴 막대 그림의 배치 (글자는 시스템 색)
-pub fn menubar(content: &Content, dark: bool, gear: Option<(usize, f32)>) -> Rc<Layout> {
-    Rc::new(layout(content, dark, &Ink::system(), "", gear))
+pub fn menubar(content: &Content, dark: bool, gear: Option<(usize, f32)>, dots: f32) -> Rc<Layout> {
+    Rc::new(layout(content, dark, &Ink::system(), "", gear, dots))
 }
 
 /// 메뉴 막대 위젯을 껐을 때: 토끼 아이콘만 (Windows 알림 영역 아이콘과 같은 역할)
@@ -642,7 +640,7 @@ fn rgba_bitmap(w: isize, h: isize, stride: isize) -> Option<Retained<NSBitmapIma
 
 pub fn preview(content: &Content, dark: bool, focus: &str) -> Option<Preview> {
     MainThreadMarker::new()?;
-    let layout = layout(content, dark, &Ink::fixed(dark), focus, None);
+    let layout = layout(content, dark, &Ink::fixed(dark), focus, None, 0.0);
     let size = CGSize::new((layout.width + 2.0 * STRIP_PAD).ceil(), STRIP_H);
     rasterize(size, Some(if dark { [32, 32, 32] } else { [238, 238, 238] }), || layout.draw(STRIP_PAD, (STRIP_H - HEIGHT) / 2.0))
 }
@@ -650,7 +648,7 @@ pub fn preview(content: &Content, dark: bool, focus: &str) -> Option<Preview> {
 /// 디자인 확인용: 계정 전환의 한 장면
 #[cfg(debug_assertions)]
 pub fn preview_turn(old: &Content, new: &Content, dark: bool, step: Step) -> Option<Preview> {
-    let [old, new] = [old, new].map(|c| Rc::new(layout(c, dark, &Ink::fixed(dark), "-", None)));
+    let [old, new] = [old, new].map(|c| Rc::new(layout(c, dark, &Ink::fixed(dark), "-", None, 1.0)));
     rasterize(CGSize::new(new.width, HEIGHT), Some([32, 32, 32]), || draw_turn(&old, &new, step, true))
 }
 

@@ -68,8 +68,10 @@ struct App {
     title_turn: Option<(std::rc::Rc<crate::title::Layout>, Instant, bool)>,
     /// 마우스를 올린 로고 → 톱니바퀴. 톱니바퀴가 아닌 자리를 누르면 그 근처(`title_rest`)에서는 바뀌지 않음
     title_gear: usagi_core::motion::Gear,
-    /// 마지막으로 그린 톱니바퀴
-    title_gear_drawn: Option<(usize, f32)>,
+    /// 마지막으로 그린 톱니바퀴와 계정 점
+    title_hover_drawn: (Option<(usize, f32)>, f32),
+    /// 하나씩 볼 때 마우스를 올린 동안만 보이는 계정 점
+    title_dots: usagi_core::motion::Fade,
     title_rest: Option<f64>,
     menu_sig: String,
     settings: Option<SettingsWindow>,
@@ -190,7 +192,8 @@ pub fn run() {
         title: None,
         title_turn: None,
         title_gear: Default::default(),
-        title_gear_drawn: None,
+        title_hover_drawn: Default::default(),
+        title_dots: Default::default(),
         title_rest: None,
         menu_sig: String::new(),
         settings: None,
@@ -507,14 +510,15 @@ impl App {
         let on = self.ctl.state().pref_bool("widget", true);
         let content = if on { self.content(Target::Bar, "") } else { crate::title::Content { parts: Vec::new(), pages: None, across: false } };
         self.title_gear.tick();
-        let gear = self.title_gear.shown();
+        self.title_dots.tick();
+        let hover = (self.title_gear.shown(), self.title_dots.level());
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         let shape = format!("{on}{}", content.shape());
         let sig = format!("{on}{}{dark}", content.sig());
         let fresh = sig != self.title_sig;
-        if fresh || gear != self.title_gear_drawn {
-            self.title_gear_drawn = gear;
-            let layout = if on { crate::title::menubar(&content, dark, gear) } else { crate::title::rabbit(dark) };
+        if fresh || hover != self.title_hover_drawn {
+            self.title_hover_drawn = hover;
+            let layout = if on { crate::title::menubar(&content, dark, hover.0, hover.1) } else { crate::title::rabbit(dark) };
             let account = content.pages.as_ref().and(content.parts.first()).map(|p| p.id.clone());
             if let Some((old, before, _)) = self.title.take().filter(|old| old.2 != shape) {
                 self.title_turn = Some((old, Instant::now(), before.is_some() && account.is_some() && before != account));
@@ -576,9 +580,9 @@ impl App {
 
     /// 움직이는 위젯의 다음 장면을 그림. 더 움직일 것이 없으면 false
     fn animate(&mut self) -> bool {
-        let moving = |app: &Self| (app.title_turn.is_some() || app.title_gear.moving(), app.screen.as_ref().is_some_and(ScreenWidget::animating));
+        let moving = |app: &Self| (app.title_turn.is_some() || app.title_gear.moving() || app.title_dots.moving(), app.screen.as_ref().is_some_and(ScreenWidget::animating));
         let (title, card) = moving(self);
-        if self.title_gear.moving() {
+        if self.title_gear.moving() || self.title_dots.moving() {
             self.refresh_title();
         }
         if title && self.title_turn.is_some() {
@@ -704,7 +708,7 @@ impl App {
         }
     }
 
-    /// 마우스를 올린 로고를 톱니바퀴로. 방금 누른 자리 근처에서는 그대로 (계정을 넘기면 로고가 마우스 밑으로 올 수 있음)
+    /// 마우스를 올린 로고를 톱니바퀴로 바꾸고 계정 점을 보임. 방금 누른 자리 근처에서는 그대로 (계정을 넘기면 로고가 마우스 밑으로 올 수 있음)
     fn on_hover(&mut self, x: Option<f64>) {
         if !self.title_rest.zip(x).is_some_and(|(rest, x)| (rest - x).abs() <= 8.0) {
             self.title_rest = None;
@@ -714,6 +718,7 @@ impl App {
             _ => None,
         };
         self.title_gear.hover(over);
+        self.title_dots.set(x.is_some() && self.paged());
     }
 
     // -------------------------------------------------------------- 설정 창

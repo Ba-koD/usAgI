@@ -2127,6 +2127,64 @@ component InkIcon inherits Rectangle {
     Image { width: 18px; height: 18px; source: @image-url("icons/color-line.svg"); colorize: Theme.sub; }
 }
 
+// 계정 보기 아이콘: 모두는 세 명, 하나씩은 양옆이 가운데로 들어가며 사라져 한 명
+export component PeopleIcon inherits Rectangle {
+    in property <bool> one;
+    in property <length> size: 18px;
+    private property <float> sides: root.one ? 0 : 1;
+    private property <length> inward: root.one ? root.size * 0.22 : 0px;
+    animate sides, inward { duration: 260ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    width: root.size; height: root.size;
+    Image { x: root.inward; y: 0; width: root.size; height: root.size; source: @image-url("icons/people-left.svg"); colorize: Theme.sub; opacity: root.sides; }
+    Image { x: -root.inward; y: 0; width: root.size; height: root.size; source: @image-url("icons/people-right.svg"); colorize: Theme.sub; opacity: root.sides; }
+    Image { x: 0; y: 0; width: root.size; height: root.size; source: @image-url("icons/people-front.svg"); colorize: Theme.sub; }
+}
+
+// 작업 표시줄 내 위치 아이콘: 막대 안의 위젯이 고른 쪽으로 옮겨 감
+export component SideIcon inherits Rectangle {
+    in property <bool> left;
+    in property <length> size: 18px;
+    private property <length> item-x: (root.left ? -0.155 : 0.155) * root.size;
+    animate item-x { duration: 260ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    width: root.size; height: root.size;
+    Image { x: 0; y: 0; width: root.size; height: root.size; source: @image-url("icons/side-bar.svg"); colorize: Theme.sub; }
+    Image { x: root.item-x; y: 0; width: root.size; height: root.size; source: @image-url("icons/side-item.svg"); colorize: Theme.sub; }
+}
+
+// 화면 테마 아이콘: 시스템은 반반, 라이트는 해, 다크는 달. 바꾸면 하나가 작아지며 사라지고 다른 하나가 커짐
+component ThemeLayer inherits Image {
+    in property <bool> on;
+    private property <float> k: root.on ? 1 : 0;
+    animate k { duration: 280ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    width: 18px * (0.4 + 0.6 * root.k); height: self.width; x: 9px - self.width / 2; y: 9px - self.height / 2;
+    opacity: root.k; colorize: Theme.sub;
+}
+export component ThemeIcon inherits Rectangle {
+    // 0 시스템 | 1 라이트 | 2 다크
+    in property <int> mode;
+    width: 18px; height: 18px;
+    ThemeLayer { on: root.mode == 0; source: @image-url("icons/theme-auto.svg"); }
+    ThemeLayer { on: root.mode == 1; source: @image-url("icons/sun.svg"); }
+    ThemeLayer { on: root.mode == 2; source: @image-url("icons/theme.svg"); }
+}
+
+// 줄 수 아이콘: 실제 줄 수만큼 선을 그림 (최대 6줄). 줄이 늘면 맨 아래 줄에서 갈라져 나옴
+component RowsIcon inherits Rectangle {
+    in property <int> rows;
+    private property <int> count: clamp(root.rows, 1, 6);
+    // 선 간격을 화면 픽셀에 맞춰 고르게
+    private property <length> dot: 1phx;
+    private property <length> gap: round((root.count <= 2 ? 6px : root.count == 3 ? 5px : root.count == 4 ? 4px : 3px) / root.dot) * root.dot;
+    private property <length> top: round((root.count - 1) / 2 * root.gap / root.dot) * root.dot;
+    width: 18px; height: 18px;
+    for i in 6: Image {
+        private property <length> at: min(i, root.count - 1) * root.gap - root.top;
+        private property <float> shown: i < root.count ? 1 : 0;
+        animate at, shown { duration: 260ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+        x: 0; y: self.at; width: 18px; height: 18px; source: @image-url("icons/row.svg"); colorize: Theme.sub; opacity: self.shown;
+    }
+}
+
 // 모양 설정 줄들: 표시 값, 글자 색, 막대 표시, 막대 길이, 줄 수. 위젯 전체·계정·그래프가 같은 줄을 씀
 component LookRows inherits VerticalLayout {
     // ""(위젯 전체) | 계정 | 그래프 키
@@ -2203,10 +2261,13 @@ component LookRows inherits VerticalLayout {
             Hint { color: Theme.warn; text: Widgets.squeeze-some ? @tr("일부 모니터: {}", root.squeeze-text) : root.squeeze-text; } }
     }
     if !root.single: Rule {}
-    if !root.single: SettingRow { icon: root.top ? @image-url("icons/rows.svg") : @image-url(""); title: @tr("줄 수");
-        subtitle: root.graphs > 0 && root.look.rows > root.graphs ? (root.top ? @tr("한 계정에 표시하는 그래프가 최대 {}개라 그만큼만 쌓음", root.graphs) : @tr("표시하는 그래프가 {}개라 그만큼만 쌓음", root.graphs))
-            : !root.top ? "" : Widgets.card ? @tr("계정마다 그래프를 위아래로 쌓고, 넘치면 옆 칸에 표시") : @tr("계정마다 그래프를 위아래로 쌓음. 3줄부터 글자가 작아짐");
-        RowsInput { rows: root.look.rows; enabled: root.enabled; edited(v) => { root.set("rows", "" + v); } }
+    if !root.single: HorizontalLayout { spacing: Theme.gap-l;
+        if root.top: CenterItem { RowsIcon { rows: root.look.rows; } }
+        SettingRow { title: @tr("줄 수");
+            subtitle: root.graphs > 0 && root.look.rows > root.graphs ? (root.top ? @tr("한 계정에 표시하는 그래프가 최대 {}개라 그만큼만 쌓음", root.graphs) : @tr("표시하는 그래프가 {}개라 그만큼만 쌓음", root.graphs))
+                : !root.top ? "" : Widgets.card ? @tr("계정마다 그래프를 위아래로 쌓고, 넘치면 옆 칸에 표시") : @tr("계정마다 그래프를 위아래로 쌓음. 3줄부터 글자가 작아짐");
+            RowsInput { rows: root.look.rows; enabled: root.enabled; edited(v) => { root.set("rows", "" + v); } }
+        }
     }
 }
 

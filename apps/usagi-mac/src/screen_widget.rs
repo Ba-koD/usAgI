@@ -6,7 +6,7 @@
 //! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정, 아래 아이콘을 클릭하면 그 계정 (로고는 제자리에서, 그래프는 옆으로 밀리며 바뀜). 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
 //! - 모든 데스크탑과 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위). 설정 창을 쓰는 동안만 설정 창 바로 뒤로
 
-use crate::title::{bar, dot_color, faded, faded_at, gear_turn, logo, measured, put, text_colors, Content, Ink, Item, Layout, Mark, Size};
+use crate::title::{bar, faded, faded_at, gear_turn, level_color, logo, measured, put, text_colors, Content, Ink, Item, Layout, Mark, Size};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
@@ -519,9 +519,9 @@ fn layout(Content { parts, pages, across }: &Content, zoom: f64, dark: bool, foc
                 if !shown.is_empty() {
                     put(&mut marks, measured(&shown, &font, &ink.value).0, &font, x + z(ICON + NAME_GAP), z(PAD_Y + ICON / 2.0));
                 }
-            } else if matches!(pages.levels[i], Some(1..)) {
+            } else if let Some(level @ 1..) = pages.levels[i] {
                 let dot = CGPoint::new(x + z(ICON - 2.0), z(PAD_Y + ICON - 3.0));
-                marks.push(Mark::Dot(dot_color(pages, i, &ink), CGRect::new(dot, CGSize::new(z(5.0), z(5.0)))));
+                marks.push(Mark::Dot(level_color(level, 1.0), CGRect::new(dot, CGSize::new(z(5.0), z(5.0)))));
             }
         }
         // 옆 아이콘과의 가운데까지

@@ -92,6 +92,14 @@ impl Pages {
             .collect()
     }
 
+    /// 점 하나의 색과 진하기: 글자색(None)으로 옅게, 지금 계정은 조금 진하게. 다른 계정이 위험 단계면 그 막대 색
+    pub fn dot(&self, i: usize) -> (Option<u8>, f32) {
+        match self.levels[i] {
+            Some(level @ 2..) if i != self.current => (Some(level), 1.0),
+            _ => (None, if i == self.current { 0.65 } else { 0.3 }),
+        }
+    }
+
     /// 화면 위젯 아래 아이콘 줄: 아이콘마다 시작 위치, 지금 계정 이름에 쓸 너비, 줄 전체 너비. 이름은 지금 아이콘 바로 뒤에 놓임.
     /// `name`(이름 글자 너비)이 `room`에 다 들어가지 않으면 줄이고, 아이콘만으로도 넘치면 간격을 좁힘
     pub fn icons(&self, icon: f64, gap: f64, name_gap: f64, name: f64, room: f64) -> (Vec<f64>, f64, f64) {
@@ -386,6 +394,13 @@ mod tests {
         assert_eq!(p.dots(4.0, 10.0, 3.0, 40.0), [(0.0, 4.0), (7.0, 10.0), (20.0, 4.0)]);
         let (start, len) = Pages { current: 0, name: String::new(), levels: vec![None; 12] }.dots(4.0, 10.0, 3.0, 40.0)[11];
         assert!((start + len - 40.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn dots_stay_gray_until_another_account_runs_low() {
+        let p = Pages { current: 0, name: String::new(), levels: vec![Some(2), Some(1), Some(2), None] };
+        assert_eq!([0, 1, 2, 3].map(|i| p.dot(i).0), [None, None, Some(2), None]);
+        assert!(p.dot(0).1 > p.dot(1).1);
     }
 
     #[test]

@@ -2,7 +2,7 @@ import { FocusOut, Motion, Theme, CenterItem, NavItem, UiButton, Segments, Toggl
 export { Motion } from "style.slint";
 import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import { RuleEditor } from "rule-editor.slint";
-import { Account, AccountCard, AlertCard, LookTabs, PlaceCard, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle } from "components.slint";
+import { Account, AccountCard, AlertCard, LookTabs, PlaceCard, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle, PeopleIcon, SideIcon, ThemeIcon } from "components.slint";
 export { Account, Look, MonitorPick, Shot, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Widgets } from "components.slint";
 
 export struct Preferences {
@@ -76,7 +76,7 @@ export component SettingsView inherits Window {
     changed preview-focus => { root.preview-target(root.previewed, root.preview-focus); }
     private property <int> jump: Widgets.jump;
     changed jump => { root.page = 1; }
-    changed page => { Reorder.reset(); scroll.content-y = 0px; }
+    changed page => { root.nav-move(); Reorder.reset(); scroll.content-y = 0px; }
     // 계정 순서 바꾸기: 끄는 중에 계정이 늘거나 줄면 처음부터 (계속 누르고 있으면 바뀐 목록 기준으로 다시 끌림)
     private property <int> account-count: root.accounts.length;
     changed account-count => { Reorder.reset(); }
@@ -151,9 +151,18 @@ export component SettingsView inherits Window {
     private property <length> pane-width: root.window-width - root.sidebar-space;
     private property <length> content-max: root.page == 0 ? 1040px : 780px;
     private property <length> gutter: max(root.small ? Theme.gap-l : 32px, (root.pane-width - root.content-max) / 2);
-    private property <length> nav-at: root.page * 42px;
-    private property <float> nav-titles: root.page >= 4 ? 2 : root.page >= 1 ? 1 : 0;
-    animate nav-at, nav-titles { duration: Motion.pressed ? 240ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    // 사이드바 구역: 0 사용량 | 1 설정(위젯·알림·일반) | 2 기타(정보). 고른 표시는 구역 안에서만 미끄러지고, 구역을 넘으면 제자리에서 사라지고 나타남
+    private property <int> nav-group: root.page >= 4 ? 2 : root.page >= 1 ? 1 : 0;
+    private property <int> nav-was: -1;
+    private property <bool> nav-slide;
+    private property <int> nav-item: 1;
+    private property <length> nav-at: root.nav-item * 42px;
+    animate nav-at { duration: Motion.pressed && root.nav-slide ? 240ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    function nav-move() {
+        root.nav-slide = root.nav-was == 1;
+        if root.nav-group == 1 { root.nav-item = root.page; }
+        root.nav-was = root.nav-group;
+    }
     private property <[image]> icons: [@image-url("icons/usage.svg"), @image-url("icons/widget.svg"), @image-url("icons/alerts.svg"), @image-url("icons/general.svg"), @image-url("icons/about.svg")];
     changed width => {
         root.window-width = root.width; root.narrow = root.width <= 820px; root.small = root.width <= 680px;
@@ -373,7 +382,9 @@ export component SettingsView inherits Window {
                                     cells: 3; stacked: root.small;
                                     note: root.prefs.bar-one ? @tr("클릭하면 다음 계정, 로고를 누르면 설정") : @tr("로고를 누르면 설정");
                                     titles: [@tr("모니터"), @tr("작업 표시줄 내 위치"), @tr("계정 보기")];
-                                    icons: [@image-url("icons/monitor.svg"), @image-url("icons/side.svg"), @image-url("icons/people.svg")];
+                                    icons: [@image-url("icons/monitor.svg"), @image-url(""), @image-url("")];
+                                    SideIcon { x: parent.at[1].x; y: parent.at[1].y - 28px; size: 16px; left: root.prefs.side == "left"; }
+                                    PeopleIcon { x: parent.at[2].x; y: parent.at[2].y - 28px; size: 16px; one: root.prefs.bar-one; }
                                     Dropdown { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; label: @tr("위젯을 표시할 모니터"); enabled: Widgets.live;
                                         popup-start: true; popup-width: min(420px, root.pane-width - 2 * root.gutter - 2 * Theme.gap-l);
                                         note: @tr("선택한 모니터가 없으면 주 모니터에 표시");
@@ -387,9 +398,12 @@ export component SettingsView inherits Window {
                                         selected(i) => { Actions.pref("widgetView", i == 1 ? "one" : "all"); } }
                                 }
                                 if !root.card && !root.windows: Group { title: @tr("배치"); dim: !Widgets.live;
-                                    SettingRow { icon: @image-url("icons/people.svg"); title: @tr("계정 보기"); subtitle: !Widgets.live ? @tr("꺼 두면 토끼 아이콘만 표시") : root.prefs.bar-one ? @tr("클릭하면 다음 계정, 로고를 누르면 설정, Option을 누르고 클릭하면 메뉴") : @tr("로고를 누르면 설정, 다른 곳을 클릭하면 메뉴");
-                                        Segments { enabled: Widgets.live; options: [@tr("모두"), @tr("하나씩")]; index: root.prefs.bar-one ? 1 : 0;
-                                            selected(i) => { Actions.pref("widgetView", i == 1 ? "one" : "all"); } } }
+                                    HorizontalLayout { spacing: Theme.gap-l;
+                                        CenterItem { PeopleIcon { one: root.prefs.bar-one; } }
+                                        SettingRow { title: @tr("계정 보기"); subtitle: !Widgets.live ? @tr("꺼 두면 토끼 아이콘만 표시") : root.prefs.bar-one ? @tr("클릭하면 다음 계정, 로고를 누르면 설정, Option을 누르고 클릭하면 메뉴") : @tr("로고를 누르면 설정, 다른 곳을 클릭하면 메뉴");
+                                            Segments { enabled: Widgets.live; options: [@tr("모두"), @tr("하나씩")]; index: root.prefs.bar-one ? 1 : 0;
+                                                selected(i) => { Actions.pref("widgetView", i == 1 ? "one" : "all"); } } }
+                                    }
                                 }
                                 if root.card: PlaceCard {
                                     dim: !Widgets.live;
@@ -397,7 +411,8 @@ export component SettingsView inherits Window {
                                     note: root.prefs.screen-one ? @tr("클릭하면 다음 계정, 아래 아이콘을 누르면 그 계정. 끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시")
                                         : @tr("끌어서 이동, 로고를 누르면 설정. 설정 창을 쓰는 동안에는 설정 창 뒤에 표시");
                                     titles: [@tr("크기"), @tr("불투명도"), @tr("위치"), @tr("계정 보기")];
-                                    icons: [@image-url("icons/resize.svg"), @image-url("icons/opacity.svg"), @image-url("icons/move.svg"), @image-url("icons/people.svg")];
+                                    icons: [@image-url("icons/resize.svg"), @image-url("icons/opacity.svg"), @image-url("icons/move.svg"), @image-url("")];
+                                    PeopleIcon { x: parent.at[3].x; y: parent.at[3].y - 28px; size: 16px; one: root.prefs.screen-one; }
                                     SliderInput { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; height: 36px; track: parent.at[0].w - 144px;
                                         label: @tr("크기"); unit: "%"; value: root.prefs.screen-size; minimum: 50; maximum: 200; enabled: Widgets.live;
                                         preview(v, active) => { Actions.draft(active ? "screenWidgetSize" : "", v); }
@@ -418,10 +433,13 @@ export component SettingsView inherits Window {
                             look: root.card ? root.prefs.screen-look : root.prefs.bar-look; most-graphs: root.card ? root.prefs.most-screen-graphs : root.prefs.most-graphs; }
                         if root.page == 3: Group {
                             title: @tr("화면");
-                            SettingRow { icon: @image-url("icons/theme.svg"); title: @tr("화면 테마"); subtitle: @tr("시스템을 선택하면 OS의 라이트·다크 설정을 따름");
-                                Segments { options: [@tr("시스템"), @tr("라이트"), @tr("다크")];
-                                    index: root.prefs.theme == "light" ? 1 : root.prefs.theme == "dark" ? 2 : 0;
-                                    selected(i) => { Actions.pref("theme", i == 1 ? "light" : i == 2 ? "dark" : "system"); } } }
+                            HorizontalLayout { spacing: Theme.gap-l;
+                                CenterItem { ThemeIcon { mode: root.prefs.theme == "light" ? 1 : root.prefs.theme == "dark" ? 2 : 0; } }
+                                SettingRow { title: @tr("화면 테마"); subtitle: @tr("시스템을 선택하면 OS의 라이트·다크 설정을 따름");
+                                    Segments { options: [@tr("시스템"), @tr("라이트"), @tr("다크")];
+                                        index: root.prefs.theme == "light" ? 1 : root.prefs.theme == "dark" ? 2 : 0;
+                                        selected(i) => { Actions.pref("theme", i == 1 ? "light" : i == 2 ? "dark" : "system"); } } }
+                            }
                             Rule {}
                             SettingRow { icon: @image-url("icons/globe.svg"); title: @tr("언어"); subtitle: @tr("시스템을 선택하면 OS 언어를 따름");
                                 Segments { options: [@tr("시스템"), "English", "한국어"];
@@ -560,11 +578,13 @@ export component SettingsView inherits Window {
                 if !self.has-hover && root.narrow && root.sidebar-flipped { root.sidebar-flipped = false; }
             }
             pointer-event(e) => { if e.kind == PointerEventKind.down { FocusOut.release(); } }
-            // 고른 페이지 표시: 항목 사이를 미끄러짐 (항목 높이 40px + 간격 2px, 구역 제목 높이는 사이드바 폭을 따름)
-            Rectangle {
-                x: 10px; width: parent.width - 20px; height: 40px; border-radius: 8px; background: Theme.soft;
-                y: Theme.gap-m + 40px + 2px + Theme.gap-s + 2px + root.nav-at + root.nav-titles * (12px + root.sidebar-progress * 22px);
-                Rectangle { x: 0; width: 3px; height: 18px; background: Theme.accent; border-radius: 2px; }
+            // 고른 페이지 표시: 구역마다 하나 (항목 높이 40px + 간격 2px, 구역 제목 높이는 사이드바 폭을 따름)
+            for group in 3: Rectangle {
+                private property <float> k: root.nav-group == group ? 1 : 0;
+                animate k { duration: Motion.pressed ? 200ms : 0ms; easing: ease-out; }
+                x: 10px; width: parent.width - 20px; height: 40px; border-radius: 8px; background: Theme.soft; opacity: self.k;
+                y: Theme.gap-m + 40px + 2px + Theme.gap-s + 2px + (group == 1 ? root.nav-at : group * 84px) + group * (12px + root.sidebar-progress * 22px);
+                Rectangle { x: 0; width: 3px; height: 18px * (0.3 + 0.7 * parent.k); background: Theme.accent; border-radius: 2px; }
             }
             VerticalLayout {
                 padding: 10px; padding-top: Theme.gap-m; spacing: 2px;

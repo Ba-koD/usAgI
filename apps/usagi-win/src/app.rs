@@ -721,7 +721,7 @@ impl App {
                 WM_MOUSEACTIVATE => Some(MA_NOACTIVATE as LRESULT),
                 WM_MOUSEMOVE | WM_MOUSELEAVE => {
                     let changed = w.hover((msg == WM_MOUSEMOVE).then_some(at));
-                    if w.on_gear() {
+                    if w.hovered() {
                         track_leave(hwnd);
                     }
                     if changed {

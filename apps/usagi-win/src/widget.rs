@@ -10,7 +10,7 @@
 //! - 자동 숨김으로 내려가 있거나 전체 화면 앱 중이면 숨김. 자리가 모자라면 좁은 모양 → 그래도 없으면 숨김.
 //! - 로고에 마우스를 올리면 톱니바퀴로 바뀌고, 누르면 설정 창. 우클릭: 퍼센트 ↔ 남은 시간 (둘 다 보는 중이면 순서 바꾸기). 포커스는 가져가지 않음.
 //! - 모두 볼 때는 어디든 더블클릭해도 설정 창.
-//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정 (위로 밀리며 바뀜). 왼쪽 점은 계정마다 가장 많이 쓴 그래프의 색.
+//! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정 (위로 밀리며 바뀜). 마우스를 올리면 왼쪽에 계정 점.
 
 use crate::win::{self, Align, FontSpec, Image, Rgb, TextRenderer};
 use std::collections::HashMap;
@@ -379,6 +379,8 @@ pub struct Widget {
     turn: Option<Turn>,
     fade: Fade,
     gear: Gear,
+    /// 하나씩 볼 때 마우스를 올린 동안만 보이는 계정 점
+    dots: Fade,
     /// 로고마다 누를 수 있는 가로 범위 (창 안 좌표)
     logo_at: Vec<(i32, i32)>,
     /// 마지막으로 누른 자리 (화면 좌표). 계정을 넘기면 로고가 마우스 밑으로 올 수 있어서, 여기서 벗어나야 톱니바퀴로 바뀜
@@ -430,6 +432,7 @@ impl Widget {
             fade: Fade::default(),
             turn: None,
             gear: Gear::default(),
+            dots: Fade::default(),
             logo_at: Vec::new(),
             rest: None,
             cols: Vec::new(),
@@ -523,7 +526,7 @@ impl Widget {
 
     /// 움직이는 중이면 true (그동안 앱이 틱을 촘촘하게)
     pub fn animating(&self) -> bool {
-        self.easing || self.switch.is_some() || self.turn.is_some() || self.gear.moving() || self.fade.moving()
+        self.easing || self.switch.is_some() || self.turn.is_some() || self.gear.moving() || self.dots.moving() || self.fade.moving()
     }
 
     /// 끈 위젯이 사라지는 중
@@ -544,12 +547,20 @@ impl Widget {
     /// 마우스가 움직인 자리 (창 안 좌표), 위젯을 벗어났으면 None. 다시 그려야 하면 true
     pub fn hover(&mut self, at: Option<(i32, i32)>) -> bool {
         let Some(place) = self.place else { return false };
+        let dots = at.is_some() && self.content.as_ref().is_some_and(|c| c.pages.is_some());
+        let changed = dots != self.dots.is_on();
+        self.dots.set(dots);
         let near = |(x, y): (i32, i32)| self.rest.is_some_and(|r| (place.x + x - r.0).abs().max((place.y + y - r.1).abs()) as f32 <= REST * place.scale);
         if !at.is_some_and(near) {
             self.rest = None;
         }
         let at = at.filter(|_| self.rest.is_none());
-        self.gear.hover(at.and_then(|(x, _)| self.logo_at.iter().position(|(from, to)| (*from..*to).contains(&x))))
+        self.gear.hover(at.and_then(|(x, _)| self.logo_at.iter().position(|(from, to)| (*from..*to).contains(&x)))) || changed
+    }
+
+    /// 마우스가 벗어나면 되돌릴 것이 있음
+    pub fn hovered(&self) -> bool {
+        self.gear.is_over() || self.dots.is_on()
     }
 
     /// 마우스를 올린 로고가 톱니바퀴로 바뀌어 있음
@@ -631,6 +642,7 @@ impl Widget {
         }
         (self.height, self.measured) = (height, measured);
         self.gear.tick();
+        self.dots.tick();
         self.fade.tick();
         if let Some((old, place)) = self.content.take().zip(self.place) {
             let account = |c: &Content| c.pages.as_ref().and(c.sections.first()).map(|s| s.key.clone());
@@ -869,7 +881,7 @@ impl Widget {
         let step = progress.map(|t| (t * 1000.0) as u32);
         let turn = self.turn.as_ref().and_then(|t| motion::turn(t.start));
         let opacity = (self.fade.level() * 255.0).round() as u8;
-        let step = (step, turn.map(|s| (s.into.1 * 1000.0) as u32), self.gear.shown().map(|(i, t)| (i, (t * 1000.0) as u32)));
+        let step = (step, turn.map(|s| (s.into.1 * 1000.0) as u32), self.gear.shown().map(|(i, t)| (i, (t * 1000.0) as u32)), (self.dots.level() * 1000.0) as u32);
         let col: Vec<i32> = self.cols.iter().flatten().map(|c| (c.value * 10.0) as i32).collect();
         let key = hash_of(&(format!("{:?}", content), place.w, place.h, place.fit, step, &col, opacity));
         if Some(key) == self.last_key {
@@ -968,10 +980,13 @@ impl Widget {
         let h = place.h;
         let mut x = place.dx as f32 / s + PAD + if content.rabbit.is_some() { RABBIT_W } else { 0.0 };
         if let Some(pages) = &content.pages {
-            let dots = pages.dots(4.0, 10.0, 3.0, h as f64 / s as f64 - 10.0);
+            let dots = pages.dots(3.0, 10.0, 4.0, h as f64 / s as f64 - 10.0);
             let total = dots.last().map_or(0.0, |d| d.0 + d.1) as f32;
-            for (i, (at, len)) in dots.into_iter().enumerate() {
-                draw_dot(&mut img, (px(x), h / 2 + px(at as f32 - total / 2.0)), (px(4.0), px(len as f32)), pages, i, content.ink);
+            for (i, (at, len)) in dots.into_iter().enumerate().filter(|_| self.dots.level() > 0.0) {
+                let ((level, alpha), w, len) = (pages.dot(i), px(3.0).max(2) as u32, px(len as f32).max(2) as u32);
+                let color = level.map_or(content.ink, |level| BAR_COLORS[level as usize]);
+                let mask = crate::screen_widget::rounded(w, len, w.min(len) as f32 / 2.0, 0.0);
+                img.blend_mask(px(x), h / 2 + px(at as f32 - total / 2.0), &mask, w, len, color, (alpha * self.dots.level() * 255.0) as u8);
             }
             x += PAGES_W;
         }
@@ -1150,16 +1165,6 @@ pub(crate) fn value_font(text: &str, px: i32) -> FontSpec {
     }
 }
 
-/// 하나씩 볼 때의 계정 점 하나. 지금 계정은 길게
-pub(crate) fn draw_dot(img: &mut Image, (x, y): (i32, i32), (w, h): (i32, i32), pages: &Pages, i: usize, ink: Rgb) {
-    let (w, h) = (w.max(2) as u32, h.max(2) as u32);
-    let (color, alpha) = match pages.levels[i] {
-        Some(level) => (BAR_COLORS[level as usize], 255),
-        None => (ink, if i == pages.current { 200 } else { 90 }),
-    };
-    img.blend_mask(x, y, &crate::screen_widget::rounded(w, h, w.min(h) as f32 / 2.0, 0.0), w, h, color, alpha);
-}
-
 /// 둥근 끝 막대 마스크 (w x h 캔버스에 왼쪽부터 fill_w 만큼)
 pub(crate) fn bar_mask(w: u32, h: u32, fill_w: u32) -> Vec<u8> {
     let Some(mut pm) = Pixmap::new(w.max(1), h.max(1)) else { return vec![0; (w * h) as usize] };
@@ -1277,6 +1282,28 @@ mod tests {
         w.press((20, 20));
         assert!(!w.hover(Some((23, 18))) && !w.on_gear());
         assert!(w.hover(Some((35, 20))) && w.on_gear(), "벗어났으면 톱니바퀴");
+    }
+
+    #[test]
+    fn account_dots_show_only_under_the_mouse() {
+        let mut w = Widget::new(std::ptr::null_mut(), std::ptr::null_mut(), false, true);
+        let place = Place { x: 100, y: 0, w: 300, h: 48, scale: 1.0, fit: Fit::Full, need: 300, dx: 0 };
+        w.place = Some(place);
+        let mut c = content(vec![vec![row("5시간", "2시간 13분", 0.5)]]);
+        w.content = Some(c.clone());
+        assert!(!w.hover(Some((90, 20))) && !w.hovered(), "모두 볼 때는 점 없음");
+        c.pages = Some(Pages { current: 0, name: String::new(), levels: vec![Some(1), Some(2)] });
+        w.content = Some(c.clone());
+        (w.labels, w.note_w, w.cols) = (w.measure_labels(&c, 1.0), w.measure_notes(&c, 1.0), w.measure_cols(&c, 1.0));
+        let plain = w.draw_layout(&c, &place, None).px;
+        assert!(w.hover(Some((90, 20))) && w.hovered() && w.animating() && !w.hover(Some((91, 20))));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        w.dots.tick();
+        assert!(!w.animating() && w.draw_layout(&c, &place, None).px != plain);
+        assert!(w.hover(None) && !w.hovered());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        w.dots.tick();
+        assert!(w.draw_layout(&c, &place, None).px == plain);
     }
 
     #[test]
