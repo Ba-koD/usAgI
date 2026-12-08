@@ -1,6 +1,6 @@
 //! 화면 위젯: 다른 창 위에 항상 떠 있는 사용량 카드 (Windows의 화면 위젯과 같은 모양).
 //!
-//! - 내용은 메뉴 막대와 같은 계정·그래프. 자리가 넉넉해서 라벨과 시간은 전체 이름으로
+//! - 메뉴 막대와 같은 사용량. 그래프·표시 값·글자 색·막대는 따로 정함 (usagi-core widget_graphs). 자리가 넉넉해서 라벨과 시간은 전체 이름으로
 //! - 끌어서 이동, 더블클릭: 설정 창, 우클릭: 메뉴. 포커스는 가져가지 않음
 //! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정. 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
 //! - 모든 데스크탑과 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위)
@@ -33,8 +33,13 @@ const SECOND_GAP: f64 = 7.0;
 /// 계정 사이 (가운데에 구분선)
 const SECTION_GAP: f64 = 13.0;
 const RADIUS: f64 = 10.0;
-/// 하나씩 볼 때 아래쪽 계정 점 줄
-const DOTS_H: f64 = 9.0;
+/// 하나씩 볼 때 아래쪽 계정 아이콘 줄 (위 여백 포함)
+const ICONS_H: f64 = 24.0;
+const ICON: f64 = 14.0;
+const ICON_GAP: f64 = 14.0;
+/// 지금 계정 바탕이 아이콘보다 넓은 만큼 (가로, 세로)
+const ICON_PAD: (f64, f64) = (6.0, 3.0);
+const NAME_GAP: f64 = 5.0;
 /// 메뉴 막대(24)와 Dock(20)보다 위, 메뉴(101)보다 아래 (NSStatusWindowLevel)
 const LEVEL: isize = 25;
 
@@ -244,7 +249,7 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
     let lines = parts.iter().map(|p| p.items.len().max(1));
     // 하나씩 볼 때는 가장 긴 계정에 맞춘 높이
     let (rows, rest) = match pages {
-        Some(_) => (lines.max().unwrap_or(1), DOTS_H),
+        Some(_) => (lines.max().unwrap_or(1), ICONS_H),
         None => (lines.sum(), (parts.len() - 1) as f64 * SECTION_GAP),
     };
     let card = CGSize::new((left + graphs.max(note_w) + z(PAD_X)).ceil(), z(2.0 * PAD_Y + rows as f64 * ROW_H + rest).ceil());
@@ -257,10 +262,35 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
         shown = &shown[pages.current..=pages.current];
         // 짧은 계정은 가운데에
         y -= z((rows - shown[0].items.len().max(1)) as f64 * ROW_H / 2.0).round();
-        let dots = pages.dots(z(5.0), z(14.0), z(5.0), right - z(PAD_X));
-        let start = (card.width - dots.last().map_or(0.0, |d| d.0 + d.1)) / 2.0;
-        for (i, (at, len)) in dots.into_iter().enumerate() {
-            marks.push(Mark::Dot(dot_color(pages, i, &ink), CGRect::new(CGPoint::new(start + at, z(PAD_Y)), CGSize::new(len, z(5.0)))));
+        // 계정 아이콘 줄: 지금 계정은 옅은 바탕 위에 진하게. 다른 계정은 옅게, 50% 이상 썼으면 막대 색 점
+        let font = NSFont::systemFontOfSize_weight(z(11.0), unsafe { NSFontWeightMedium });
+        let (at, name, total) = pages.icons(z(ICON), z(ICON_GAP), z(NAME_GAP), width(&pages.name, &font).ceil(), right - z(PAD_X));
+        for (i, part) in parts.iter().enumerate() {
+            let (x, current) = (((card.width - total) / 2.0 + at[i]).round(), i == pages.current);
+            let mut shown = String::new();
+            if current {
+                // 자리가 모자라면 끝을 줄임
+                let mut short = pages.name.clone();
+                shown = short.clone();
+                while !short.is_empty() && width(&shown, &font) > name + 0.5 {
+                    short.pop();
+                    shown = if short.is_empty() { String::new() } else { format!("{}…", short.trim_end()) };
+                }
+                let label = if shown.is_empty() { 0.0 } else { z(NAME_GAP) + width(&shown, &font) };
+                let back = CGPoint::new(x - z(ICON_PAD.0), z(PAD_Y - ICON_PAD.1));
+                marks.push(Mark::Dot(ink.value.colorWithAlphaComponent(0.13), CGRect::new(back, CGSize::new(z(ICON + 2.0 * ICON_PAD.0) + label, z(ICON + 2.0 * ICON_PAD.1)))));
+            }
+            if let Some(img) = logo(part.provider, dark, z(ICON), if current { 1.0 } else { 0.43 }) {
+                marks.push(Mark::Image(img, CGRect::new(CGPoint::new(x, z(PAD_Y)), CGSize::new(z(ICON), z(ICON)))));
+            }
+            if current {
+                if !shown.is_empty() {
+                    put(&mut marks, measured(&shown, &font, &ink.value).0, &font, x + z(ICON + NAME_GAP), z(PAD_Y + ICON / 2.0));
+                }
+            } else if matches!(pages.levels[i], Some(1..)) {
+                let dot = CGPoint::new(x + z(ICON - 2.0), z(PAD_Y + ICON - 3.0));
+                marks.push(Mark::Dot(dot_color(pages, i, &ink), CGRect::new(dot, CGSize::new(z(5.0), z(5.0)))));
+            }
         }
     }
     for (i, part) in shown.iter().enumerate() {
@@ -270,7 +300,7 @@ fn layout(Content { parts, pages }: &Content, zoom: f64, dark: bool) -> (Layout,
             y -= z(SECTION_GAP);
         }
         // 로고는 첫 줄에 맞춤
-        if let Some(img) = logo(part.provider, dark, z(LOGO)) {
+        if let Some(img) = logo(part.provider, dark, z(LOGO), 1.0) {
             marks.push(Mark::Image(img, CGRect::new(CGPoint::new(z(PAD_X), y - z(ROW_H + LOGO) / 2.0), CGSize::new(z(LOGO), z(LOGO)))));
         }
         if let Some(note) = &part.note {
@@ -310,9 +340,8 @@ fn draw(layout: &Layout, size: CGSize, zoom: f64, dark: bool) {
     layout.draw(0.0, 0.0);
 }
 
-/// 디자인 확인용: 창 없이 카드 그림
-#[cfg(debug_assertions)]
+/// 창 없이 카드 그림 (설정 창 미리 보기)
 pub fn preview(content: &Content, zoom: f64, dark: bool) -> Option<crate::title::Preview> {
     let (layout, size) = layout(content, zoom, dark);
-    crate::title::rasterize(size, [90, 120, 160], || draw(&layout, size, zoom, dark))
+    crate::title::rasterize(size, None, || draw(&layout, size, zoom, dark))
 }

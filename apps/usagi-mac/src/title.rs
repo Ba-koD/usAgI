@@ -1,4 +1,4 @@
-//! 메뉴 막대 그림: 계정마다 로고 옆에 그래프. 줄 수는 설정 → 메뉴 막대 → 모양에서 고름
+//! 메뉴 막대 그림: 계정마다 로고 옆에 그래프. 줄 수는 설정 → 위젯 → 메뉴 막대에서 고름
 //!
 //! ```text
 //! 2줄: [로고] 5h ▬▬ 53%  │  [로고] 5h ▬▬ 47%
@@ -207,13 +207,13 @@ fn image(pm: &Pixmap, w: f64, h: f64) -> Option<Retained<NSImage>> {
     Some(img)
 }
 
-/// 공급자 로고 (Claude는 브랜드 색, OpenAI는 메뉴 막대 글자색)
-pub fn logo(provider: ProviderId, dark: bool, pt: f64) -> Option<Retained<NSImage>> {
+/// 공급자 로고 (Claude는 브랜드 색, OpenAI는 메뉴 막대 글자색). `alpha`는 진한 정도
+pub fn logo(provider: ProviderId, dark: bool, pt: f64, alpha: f64) -> Option<Retained<NSImage>> {
     let px = (pt * SCALE).round() as u32;
     let mask = logos::render(provider, px);
     let (r, g, b) = logos::brand_color(provider).unwrap_or(if dark { (245, 245, 245) } else { (25, 25, 25) });
     let mut rgba = Vec::with_capacity((px * px * 4) as usize);
-    for &a in &mask {
+    for a in mask.into_iter().map(|a| (a as f64 * alpha) as u8) {
         let a32 = a as u32;
         rgba.extend_from_slice(&[(r as u32 * a32 / 255) as u8, (g as u32 * a32 / 255) as u8, (b as u32 * a32 / 255) as u8, a]);
     }
@@ -252,7 +252,7 @@ pub enum Mark {
     /// 글자: 기준선의 왼쪽 끝
     Text(Retained<NSAttributedString>, CGPoint),
     Image(Retained<NSImage>, CGRect),
-    /// 하나씩 볼 때의 계정 점 (끝이 둥근 막대)
+    /// 하나씩 볼 때의 계정 점과 지금 계정 바탕 (끝이 둥근 막대)
     Dot(Retained<NSColor>, CGRect),
     /// 계정 사이 세로선
     Rule(Retained<NSColor>, CGRect),
@@ -339,7 +339,7 @@ fn layout(Content { parts, pages }: &Content, rows: Rows, dark: bool, ink: &Ink)
             marks.push(Mark::Rule(ink.divider.clone(), CGRect::new(CGPoint::new(x, mid - RULE_H / 2.0), CGSize::new(1.0, RULE_H))));
             x += 1.0 + GAP_PART;
         }
-        if let Some(img) = logo(part.provider, dark, LOGO) {
+        if let Some(img) = logo(part.provider, dark, LOGO, 1.0) {
             marks.push(Mark::Image(img, CGRect::new(CGPoint::new(x, mid - LOGO / 2.0), CGSize::new(LOGO, LOGO))));
             x += LOGO + GAP_LOGO;
         }
@@ -486,11 +486,11 @@ pub fn preview(content: &Content, rows: Rows, dark: bool) -> Option<Preview> {
     MainThreadMarker::new()?;
     let layout = layout(content, rows, dark, &Ink::fixed(dark));
     let size = CGSize::new((layout.width + 2.0 * STRIP_PAD).ceil(), STRIP_H);
-    rasterize(size, if dark { [32, 32, 32] } else { [238, 238, 238] }, || layout.draw(STRIP_PAD, (STRIP_H - HEIGHT) / 2.0))
+    rasterize(size, Some(if dark { [32, 32, 32] } else { [238, 238, 238] }), || layout.draw(STRIP_PAD, (STRIP_H - HEIGHT) / 2.0))
 }
 
-/// `draw`가 그리는 것을 바탕색 `bg` 위에 얹은 비트맵 (2배율)
-pub fn rasterize(size: CGSize, bg: [u32; 3], draw: impl Fn()) -> Option<Preview> {
+/// `draw`가 그리는 것을 바탕색 `bg` 위에 얹은 비트맵 (2배율). 바탕색이 없으면 투명한 채로 (미리 곱한 알파)
+pub fn rasterize(size: CGSize, bg: Option<[u32; 3]>, draw: impl Fn()) -> Option<Preview> {
     let (w, h) = ((size.width * SCALE) as isize, (size.height * SCALE) as isize);
     let rep = rgba_bitmap(w, h, 0)?;
     rep.setSize(size);
@@ -511,6 +511,10 @@ pub fn rasterize(size: CGSize, bg: [u32; 3], draw: impl Fn()) -> Option<Preview>
     let mut rgba = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         let row = unsafe { std::slice::from_raw_parts(data.add(y * stride), w * 4) };
+        let Some(bg) = bg else {
+            rgba.extend_from_slice(row);
+            continue;
+        };
         for px in row.chunks_exact(4) {
             let inv = 255 - px[3] as u32;
             for c in 0..3 {

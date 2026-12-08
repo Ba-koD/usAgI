@@ -70,14 +70,14 @@ pub fn hard_to_see((r, g, b): (u8, u8, u8), light: bool) -> bool {
     text.max(back) / text.min(back) < 2.5
 }
 
-/// 계정에 따로 정한 글자 색 (없으면 전체 설정을 따름)
-fn own_ink<'a>(state: &'a State, account_id: &str) -> Option<&'a str> {
-    state.0.get("prefs")?.get("ink_accounts")?.get(account_id)?.as_str()
+/// 이 위젯에서 계정에 따로 정한 글자 색 (없으면 위젯 설정을 따름)
+fn own_ink<'a>(state: &'a State, target: Target, account_id: &str) -> Option<&'a str> {
+    state.0.get("prefs")?.get(target.keys().account_inks)?.get(account_id)?.as_str()
 }
 
-/// 이 계정의 위젯·메뉴 막대 글자 색: 계정 설정 → 전체 설정 → 기본
-pub fn text_ink(state: &State, account_id: &str) -> TextInk {
-    let value = own_ink(state, account_id).map_or_else(|| state.pref_str("menubarInk", "plain"), str::to_owned);
+/// 이 위젯에서 계정의 글자 색: 계정 설정 → 위젯 설정 → 기본
+pub fn text_ink(state: &State, target: Target, account_id: &str) -> TextInk {
+    let value = own_ink(state, target, account_id).map_or_else(|| state.pref_str(target.keys().ink, "plain"), str::to_owned);
     match ink_rgb(&value) {
         Some((r, g, b)) => TextInk::Custom(r, g, b),
         None if value == "brand" => TextInk::Brand,
@@ -189,8 +189,9 @@ pub fn accounts_json(state: &State, snap: Option<&Snapshot>, login_checking: boo
             json!({
                 "id": a.id, "provider": a.provider, "dir": a.dir, "label": a.label, "show": a.show,
                 "bar": bar, "screen": screen,
-                // 위젯·메뉴 막대 글자 색 ("default"면 전체 설정을 따름)
-                "ink": own_ink(state, &a.id).unwrap_or("default"),
+                // 위젯별 글자 색 ("default"면 위젯 설정을 따름)
+                "ink": own_ink(state, Target::Bar, &a.id).unwrap_or("default"),
+                "screenInk": own_ink(state, Target::Screen, &a.id).unwrap_or("default"),
                 "email": email, "plan": view.and_then(|v| v.plan.as_deref())
                     .map(|p| if a.is_antigravity() { p.trim().to_owned() } else { codex::plan_label(p) })
                     .filter(|p| !p.is_empty()), "dup": dup,
@@ -453,15 +454,16 @@ pub fn apply_meter_ipc(state: &mut State, cmd: &str, msg: &Value) -> bool {
                 }
             }
         }
-        // 계정별 위젯·메뉴 막대 글자 색. "default" = 전체 설정을 따라감, 잘못된 값은 무시
+        // 위젯 하나의 계정별 글자 색. "default" = 위젯 설정을 따라감, 잘못된 값은 무시
         "accountInk" => {
             let value = msg.get("value").and_then(|v| v.as_str()).unwrap_or("");
             let ink = ink_value(value);
+            let target = msg["target"].as_str().and_then(Target::of).unwrap_or(Target::Bar);
             if id.is_empty() || (ink.is_none() && value != "default") {
                 return true;
             }
             let prefs = state.0.entry("prefs").or_insert_with(|| json!({}));
-            if let Some(m) = prefs.as_object_mut().map(|p| p.entry("ink_accounts").or_insert_with(|| json!({}))).and_then(|m| m.as_object_mut()) {
+            if let Some(m) = prefs.as_object_mut().map(|p| p.entry(target.keys().account_inks).or_insert_with(|| json!({}))).and_then(|m| m.as_object_mut()) {
                 match ink {
                     Some(v) => {
                         m.insert(id, json!(v));
@@ -518,9 +520,6 @@ pub fn forget_account_settings(state: &mut State, a: &Account) {
     if let Some(prefs) = state.0.get_mut("prefs").and_then(|p| p.as_object_mut()) {
         if let Some(map) = prefs.get_mut("basis_meters").and_then(|v| v.as_object_mut()) {
             map.retain(|k, _| !k.starts_with(&prefix));
-        }
-        if let Some(map) = prefs.get_mut("ink_accounts").and_then(|v| v.as_object_mut()) {
-            map.remove(&a.id);
         }
         if let Some(list) = prefs.get_mut("collapsed").and_then(|v| v.as_array_mut()) {
             list.retain(|x| x.as_str() != Some(a.id.as_str()));

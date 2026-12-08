@@ -1,4 +1,4 @@
-use super::{Account, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Meter, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, UpdateInfo, Widgets};
+use super::{Account, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Look, Meter, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, Shot, UpdateInfo, Widgets};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use usagi_core::tr;
@@ -315,17 +315,20 @@ fn account(v: &Value, previous: Option<Account>) -> Account {
         show_widget: flag(v, "show"),
         bar,
         screen,
-        graph_note: graph_note(v, bar, screen).into(),
-        ink: text(v, "ink").into(),
-        ink_color: ink_color(text(v, "ink")),
+        bar_note: graph_note(v, bar).into(),
+        screen_note: graph_note(v, screen).into(),
+        bar_ink: text(v, "ink").into(),
+        bar_ink_color: ink_color(text(v, "ink")),
+        screen_ink: text(v, "screenInk").into(),
+        screen_ink_color: ink_color(text(v, "screenInk")),
         meters: rows(old_meters, meters),
         route_head: text(route, "head").into(),
         routes: rows(old_routes, route_lines),
     }
 }
 
-/// 위젯별 표시 표에서 계정 이름 아래 글자: 그래프 수와 뺀 정도 (하나뿐이면 그래프 이름)
-fn graph_note(v: &Value, bar: i32, screen: i32) -> String {
+/// 표시할 그래프 표에서 계정 이름 아래 글자: 그래프 수와 뺀 정도 (하나뿐이면 그래프 이름)
+fn graph_note(v: &Value, shown: i32) -> String {
     let meters = list(&v["meters"]);
     match (flag(v, "show"), meters) {
         (false, _) => tr!("모든 위젯에서 숨김", "Hidden from all widgets").into(),
@@ -333,9 +336,9 @@ fn graph_note(v: &Value, bar: i32, screen: i32) -> String {
         (_, [one]) => text(one, "label").into(),
         (_, all) => {
             let n = all.len();
-            let left_out = match bar + screen {
+            let left_out = match shown {
                 0 => tr!(" · 모두 제외", " · all left out"),
-                4 => "",
+                2 => "",
                 _ => tr!(" · 일부 제외", " · some left out"),
             };
             tr!(format!("그래프 {n}개{left_out}"), format!("{n} graphs{left_out}"))
@@ -461,13 +464,11 @@ pub fn apply(view: &SettingsView, state: &Value) {
         widget: flag(prefs, "widget"),
         screen_widget: flag(prefs, "screenWidget"),
         screen_size: text(prefs, "screenWidgetSize").into(),
-        bar_view: text(prefs, "widgetView").into(),
-        screen_view: text(prefs, "screenWidgetView").into(),
+        bar_look: look(&prefs["bar"]),
+        screen_look: look(&prefs["screen"]),
         screen_opacity: prefs["screenWidgetOpacity"].as_f64().unwrap_or(100.0).round() as i32,
         monitor_index,
         side: text(prefs, "side").into(),
-        mode: text(prefs, "mode").into(),
-        value_order: if text(prefs, "valueOrder") == "time" { "time" } else { "percent" }.into(),
         theme: match text(prefs, "theme") {
             "light" | "dark" => text(prefs, "theme"),
             _ => "system",
@@ -477,10 +478,7 @@ pub fn apply(view: &SettingsView, state: &Value) {
         bar_min: prefs["barMin"].as_f64().unwrap_or(20.0).round() as i32,
         bar_max: prefs["barMax"].as_f64().unwrap_or(240.0).round() as i32,
         bar_default: prefs["barDefault"].as_f64().unwrap_or(77.0).round() as i32,
-        bars: prefs["bars"].as_bool().unwrap_or(true),
         menubar_rows: if text(prefs, "menubarRows") == "one" { "one" } else { "two" }.into(),
-        menubar_ink: text(prefs, "menubarInk").into(),
-        ink_color: ink_color(text(prefs, "menubarInk")),
         locale: match text(prefs, "locale") {
             "ko" | "en" => text(prefs, "locale"),
             _ => "system",
@@ -637,7 +635,18 @@ pub fn location_note(state: &Value) -> String {
     )
 }
 
-/// Windows 호스트가 그려 보낸 위젯 그림. {keep}이면 그대로 두고, 없으면 비움. squeeze는 실제 위젯이 자리가 모자라 줄어든 정도 (0~3)
+fn look(v: &Value) -> Look {
+    Look {
+        mode: text(v, "mode").into(),
+        order: text(v, "order").into(),
+        ink: text(v, "ink").into(),
+        ink_color: ink_color(text(v, "ink")),
+        bars: v["bars"].as_bool().unwrap_or(true),
+        view: text(v, "view").into(),
+    }
+}
+
+/// 본체가 그려 보낸 위젯 그림 (target: 작업 표시줄 위젯·메뉴 막대 "bar", 화면 위젯 "screen"). {keep}이면 그대로 두고, 없으면 비움. squeeze는 실제 위젯이 자리가 모자라 줄어든 정도 (0~3)
 pub fn apply_widget_preview(view: &SettingsView, preview: &Value) {
     view.set_widget_squeeze(preview["squeeze"].as_i64().unwrap_or(0) as i32);
     view.set_widget_squeeze_some(preview["squeezeSome"].as_bool().unwrap_or(false));
@@ -646,21 +655,19 @@ pub fn apply_widget_preview(view: &SettingsView, preview: &Value) {
             let (w, h) = (p["w"].as_u64().unwrap_or(0) as u32, p["h"].as_u64().unwrap_or(0) as u32);
             let scale = p["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0) as f32;
             let bytes = p["rgba"].as_str().and_then(usagi_core::b64::decode).unwrap_or_default();
-            let ok = w > 0 && h > 0 && bytes.len() == (w * h * 4) as usize;
-            if ok {
+            let mut shot = Shot { light: flag(preview, "light"), ..Shot::default() };
+            if w > 0 && h > 0 && bytes.len() == (w * h * 4) as usize {
                 let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&bytes, w, h);
-                view.set_widget_preview(slint::Image::from_rgba8_premultiplied(buffer));
-                view.set_preview_width(w as f32 / scale);
-                view.set_preview_height(h as f32 / scale);
-                view.set_preview_light(p["light"].as_bool().unwrap_or(false));
+                (shot.source, shot.has) = (slint::Image::from_rgba8_premultiplied(buffer), true);
+                (shot.width, shot.height) = (w as f32 / scale, h as f32 / scale);
             }
-            view.set_has_preview(ok);
+            if text(preview, "target") == "screen" { view.set_card_shot(shot) } else { view.set_bar_shot(shot) }
         }
         Value::Object(_) => {}
         _ => {
-            if view.get_has_preview() {
-                view.set_widget_preview(slint::Image::default());
-                view.set_has_preview(false);
+            if view.get_bar_shot().has || view.get_card_shot().has {
+                view.set_bar_shot(Shot::default());
+                view.set_card_shot(Shot::default());
             }
         }
     }

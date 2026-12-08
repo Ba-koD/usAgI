@@ -7,7 +7,7 @@
 //!   │ [OpenAI] 5시간 ▬▬▭▭   47%  │
 //!   ╰────────────────────────────╯
 //!
-//! - 내용은 작업 표시줄 위젯과 같음 (계정·그래프·표시 값·글자 색·막대 표시)
+//! - 작업 표시줄 위젯과 같은 사용량. 그래프·표시 값·글자 색·막대는 따로 정함 (usagi-core widget_graphs)
 //! - 끌어서 이동, 더블클릭: 설정 창, 우클릭: 메뉴. 포커스는 가져가지 않음
 //! - 하나씩 보기: 한 계정만 보이고 클릭하면 다음 계정. 카드 크기는 가장 큰 계정에 맞춰 그대로라 이어서 눌러도 뒤의 창이 눌리지 않음
 //! - 전체 화면 앱 위에도 보임 (끄기 전까지 항상 위)
@@ -36,8 +36,14 @@ const VALUE_GAP: f32 = 12.0;
 /// 계정 사이 (가운데에 구분선)
 const SECTION_GAP: f32 = 13.0;
 const RADIUS: f32 = 10.0;
-/// 하나씩 볼 때 아래쪽 계정 점 줄
-const DOTS_H: f32 = 9.0;
+/// 하나씩 볼 때 아래쪽 계정 아이콘 줄 (위 여백 포함)
+const ICONS_H: f32 = 24.0;
+const ICON: f32 = 14.0;
+const ICON_GAP: f32 = 14.0;
+/// 지금 계정 바탕이 아이콘보다 넓은 만큼 (가로, 세로)
+const ICON_PAD: (f32, f32) = (6.0, 3.0);
+const NAME_GAP: f32 = 5.0;
+const NAME_PX: f32 = 11.0;
 const LABEL: FontSpec = FontSpec { px: 12, weight: 700, face: "Malgun Gothic" };
 
 /// 끌기 시작할 때의 마우스와 창 위치
@@ -73,7 +79,7 @@ impl ScreenWidget {
 
     /// 내용·설정·모니터 구성에 맞춰 그리고 놓음. 바뀐 것이 없으면 아무것도 하지 않음.
     /// 끄는 동안에는 건드리지 않음 (놓을 때 다시 불림)
-    pub fn update(&mut self, content: &Content, state: &State, opacity: f64, light: bool) {
+    pub fn update(&mut self, content: &Content, state: &State, bars: bool, opacity: f64, light: bool) {
         if self.drag.is_some() {
             return;
         }
@@ -81,7 +87,7 @@ impl ScreenWidget {
         if content.sections.is_empty() {
             return self.hide();
         }
-        let (bars, zoom, opacity) = (state.pref_bool("bars", true), screen_widget::zoom(state) as f32, (opacity / 100.0 * 255.0).round() as u8);
+        let (zoom, opacity) = (screen_widget::zoom(state) as f32, (opacity / 100.0 * 255.0).round() as u8);
         let mut h = DefaultHasher::new();
         (format!("{content:?}"), bars, (zoom * 100.0) as u32, opacity, light, usagi_core::i18n::is_en()).hash(&mut h);
         let key = h.finish();
@@ -195,8 +201,8 @@ impl Layout {
             label + px(LABEL_GAP) + if bars { px(BAR_W) + px(VALUE_GAP) } else { 0 } + first + if second > 0 { px(SECOND_GAP) + second } else { 0 }
         };
         let lines = content.sections.iter().map(|s| s.rows.len().max(1));
-        let (rows, gaps, dots) = match content.pages {
-            Some(_) => (lines.max().unwrap_or(1), 0, px(DOTS_H)),
+        let (rows, gaps, icons) = match content.pages {
+            Some(_) => (lines.max().unwrap_or(1), 0, px(ICONS_H)),
             None => (lines.sum(), content.sections.len().saturating_sub(1) as i32, 0),
         };
         Layout {
@@ -206,7 +212,7 @@ impl Layout {
             second,
             rows,
             w: 2 * px(PAD_X) + px(LOGO) + px(LOGO_GAP) + graphs.max(note),
-            h: 2 * px(PAD_Y) + rows as i32 * px(ROW_H) + gaps * px(SECTION_GAP) + dots,
+            h: 2 * px(PAD_Y) + rows as i32 * px(ROW_H) + gaps * px(SECTION_GAP) + icons,
         }
     }
 }
@@ -236,6 +242,17 @@ pub(crate) fn rounded(w: u32, h: u32, radius: f32, inset: f32) -> Vec<u8> {
     pm.data().chunks_exact(4).map(|p| p[3]).collect()
 }
 
+/// `width`에 들어가게 끝을 줄인 글자
+fn fit(text: &mut TextRenderer, full: &str, font: FontSpec, width: i32) -> String {
+    let mut short = full.to_string();
+    let mut shown = short.clone();
+    while !short.is_empty() && text.measure(&shown, font).0 > width {
+        short.pop();
+        shown = format!("{}…", short.trim_end());
+    }
+    if short.is_empty() { short } else { shown }
+}
+
 fn draw(text: &mut TextRenderer, content: &Content, l: &Layout, light: bool) -> Image {
     let px = |v: f32| (v * l.scale).round() as i32;
     let (w, h) = (l.w as u32, l.h as u32);
@@ -255,10 +272,27 @@ fn draw(text: &mut TextRenderer, content: &Content, l: &Layout, light: bool) -> 
         shown = &shown[pages.current..=pages.current];
         // 짧은 계정은 가운데에
         y += (l.rows - shown[0].rows.len().max(1)) as i32 * px(ROW_H) / 2;
-        let dots = pages.dots(5.0, 14.0, 5.0, (l.w as f32 / l.scale - 2.0 * PAD_X) as f64);
-        let total = dots.last().map_or(0.0, |d| d.0 + d.1) as f32;
-        for (i, (at, len)) in dots.into_iter().enumerate() {
-            widget::draw_dot(&mut img, (l.w / 2 + px(at as f32 - total / 2.0), l.h - px(PAD_Y) - px(5.0)), (px(len as f32), px(5.0)), pages, i, content.ink);
+        // 계정 아이콘 줄: 지금 계정은 옅은 바탕 위에 진하게. 다른 계정은 옅게, 50% 이상 썼으면 막대 색 점
+        let font = FontSpec { px: px(NAME_PX), ..LABEL };
+        let wanted = text.measure(&pages.name, font).0 as f32 / l.scale;
+        let room = l.w as f32 / l.scale - 2.0 * PAD_X;
+        let (at, name, total) = pages.icons(ICON as f64, ICON_GAP as f64, NAME_GAP as f64, wanted as f64, room as f64);
+        let (icon, top) = (px(ICON) as u32, l.h - px(PAD_Y) - px(ICON));
+        for (i, sec) in content.sections.iter().enumerate() {
+            let (x, current) = (l.w / 2 + px((at[i] - total / 2.0) as f32), i == pages.current);
+            let name = if current { fit(text, &pages.name, font, px(name as f32) + 1) } else { String::new() };
+            if current {
+                let label = if name.is_empty() { 0 } else { px(NAME_GAP) + text.measure(&name, font).0 };
+                let (w, h) = ((px(2.0 * ICON_PAD.0) + icon as i32 + label) as u32, px(2.0 * ICON_PAD.1) as u32 + icon);
+                img.blend_mask(x - px(ICON_PAD.0), top - px(ICON_PAD.1), &rounded(w, h, 6.0 * l.scale, 0.0), w, h, content.ink, 34);
+            }
+            img.blend_mask(x, top, &logos::render(sec.id, icon), icon, icon, logos::brand_color(sec.id).unwrap_or(content.ink), if current { 255 } else { 110 });
+            if current {
+                text.draw(&mut img, x + icon as i32 + px(NAME_GAP), top + icon as i32 / 2, &name, font, content.ink, 235, Align::Left);
+            } else if let Some(level @ 1..) = pages.levels[i] {
+                let dot = px(5.0).max(3) as u32;
+                img.blend_mask(x + icon as i32 - px(2.0), top - px(2.0), &rounded(dot, dot, dot as f32 / 2.0, 0.0), dot, dot, BAR_COLORS[level as usize], 255);
+            }
         }
     }
     for (i, sec) in shown.iter().enumerate() {
@@ -302,7 +336,7 @@ fn draw(text: &mut TextRenderer, content: &Content, l: &Layout, light: bool) -> 
     img
 }
 
-/// 디자인 확인용: 창 없이 카드 그림
+/// 창 없이 카드 그림 (설정 창 미리 보기)
 pub fn preview(content: &Content, bars: bool, scale: f32, light: bool) -> Image {
     let mut text = TextRenderer::new();
     let layout = Layout::new(&mut text, content, bars, scale);
@@ -337,7 +371,7 @@ mod tests {
     fn card_size_stays_put_while_turning_accounts() {
         let paged = |current| {
             let mut c = content("5분", 3, Some("로그인 필요"));
-            c.pages = Some(usagi_core::widget_graphs::Pages { current, levels: vec![Some(0), Some(2)] });
+            c.pages = Some(usagi_core::widget_graphs::Pages { current, name: "아주 긴 계정 이름도 카드 너비는 그대로".into(), levels: vec![Some(0), Some(2)] });
             let img = preview(&c, true, 1.0, false);
             (img.w, img.h)
         };

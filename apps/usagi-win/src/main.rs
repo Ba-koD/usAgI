@@ -164,7 +164,7 @@ fn install_panic_log() {
     std::panic::set_hook(Box::new(usagi_core::event_log::record_panic));
 }
 
-/// 디자인 확인용: 예시 값으로 그린 위젯 미리 보기 자료(JSON) 출력. 인자: nobars · time · both · timefirst · brand · light · spent · loggedout · antigravity · bar=<px> · screen(화면 위젯) · page=<계정 번호>(하나씩 보기) · scale=<배율>
+/// 디자인 확인용: 예시 값으로 그린 위젯 미리 보기 자료(JSON) 출력. 인자: nobars · time · both · timefirst · brand · light · spent · loggedout · antigravity · bar=<px> · screen(화면 위젯) · page=<계정 번호>(하나씩 보기) · named(계정 이름) · scale=<배율>
 fn widget_preview_json(flags: &[String]) {
     use usagi_core::engine::ProviderId;
     use widget::{Content, Row, Section, Show};
@@ -205,7 +205,7 @@ fn widget_preview_json(flags: &[String]) {
     }
     // 하나씩 보기: page=<지금 계정 번호>
     if let Some(current) = flags.iter().find_map(|a| a.strip_prefix("page=")).and_then(|v| v.parse::<usize>().ok()).filter(|p| *p < content.sections.len()) {
-        content.pages = Some(usagi_core::widget_graphs::Pages { current, levels: content.sections.iter().map(Section::level).collect() });
+        content.pages = Some(usagi_core::widget_graphs::Pages { current, name: if has("named") { "업무용 계정".into() } else { String::new() }, levels: content.sections.iter().map(Section::level).collect() });
         if !has("screen") {
             content.sections = vec![content.sections.swap_remove(current)];
         }

@@ -14,6 +14,7 @@ use crate::connection::{Connection, Destination};
 use crate::engine::{self, Engine, Notices, Snapshot};
 use crate::login::{self, LoginSession};
 use crate::update::{self, Release};
+use crate::widget_graphs::Target;
 use crate::{texts, time, ui};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -146,7 +147,8 @@ pub struct Controller {
     next_update_check: f64,
     next_rule_check: Option<f64>,
     settings_open: bool,
-    widget_preview_open: bool,
+    /// 설정 창이 미리 보기를 보여 주는 위젯
+    preview_target: Option<Target>,
     widget_bar_draft: Option<f64>,
     /// 화면 위젯 불투명도 슬라이더를 끄는 동안의 값 (%, 저장 전)
     screen_opacity_draft: Option<f64>,
@@ -180,7 +182,7 @@ impl Controller {
             next_update_check: time::now() + UPDATE_FIRST_SECS,
             next_rule_check: None,
             settings_open: false,
-            widget_preview_open: false,
+            preview_target: None,
             widget_bar_draft: None,
             screen_opacity_draft: None,
         }
@@ -216,24 +218,29 @@ impl Controller {
         c
     }
 
-    /// 위젯·메뉴 막대 값: 남은 시간으로 보기
-    pub fn time_mode(&self) -> bool {
-        self.value_mode() == "time"
+    /// 위젯 값: 남은 시간으로 보기
+    pub fn time_mode(&self, target: Target) -> bool {
+        self.value_mode(target) == "time"
     }
 
-    /// 위젯·메뉴 막대 값: 퍼센트와 남은 시간을 나란히
-    pub fn both_mode(&self) -> bool {
-        self.value_mode() == "both"
+    /// 위젯 값: 퍼센트와 남은 시간을 나란히
+    pub fn both_mode(&self, target: Target) -> bool {
+        self.value_mode(target) == "both"
     }
 
     /// 둘 다 볼 때 남은 시간을 앞에 (기본은 퍼센트가 앞)
-    pub fn time_first(&self) -> bool {
-        self.notices.state.pref_str("valueOrder", "percent") == "time"
+    pub fn time_first(&self, target: Target) -> bool {
+        self.notices.state.pref_str(target.keys().order, "percent") == "time"
+    }
+
+    /// 위젯에 막대를 그릴지 (끄면 라벨과 값만)
+    pub fn bars(&self, target: Target) -> bool {
+        self.notices.state.pref_bool(target.keys().bars, true)
     }
 
     /// 표시 값: "percent" | "time" | "both"
-    fn value_mode(&self) -> &'static str {
-        match self.notices.state.pref_str("mode", "percent").as_str() {
+    fn value_mode(&self, target: Target) -> &'static str {
+        match self.notices.state.pref_str(target.keys().mode, "percent").as_str() {
             "time" => "time",
             "both" => "both",
             _ => "percent",
@@ -406,8 +413,9 @@ impl Controller {
         self.engine.check_logins();
     }
 
-    pub fn wants_widget_preview(&self) -> bool {
-        self.widget_preview_open
+    /// 설정 창이 미리 보기를 보여 주는 위젯
+    pub fn preview_target(&self) -> Option<Target> {
+        self.preview_target
     }
 
     pub fn widget_bar_px(&self) -> Option<f64> {
@@ -434,7 +442,7 @@ impl Controller {
     /// 설정 창을 닫음 → 받아 둔 업데이트가 있으면 이제 적용
     pub fn settings_closed(&mut self) -> Vec<Effect> {
         self.settings_open = false;
-        self.widget_preview_open = false;
+        self.preview_target = None;
         let mut effects = self.preview_widget_bar_length(None);
         effects.extend(self.preview_screen_opacity(None));
         effects.extend(self.apply_staged_when_ready(false));
@@ -448,19 +456,19 @@ impl Controller {
         self.engine.check_logins();
     }
 
-    /// 퍼센트 ↔ 남은 시간 (위젯·메뉴 막대 항목 우클릭, 메뉴 막대 메뉴). 둘 다 보는 중이면 둘의 순서를 바꿈
-    pub fn toggle_mode(&mut self) -> Vec<Effect> {
-        if self.both_mode() {
-            let first = if self.time_first() { "percent" } else { "time" };
-            return self.set_pref("valueOrder", json!(first));
+    /// 퍼센트 ↔ 남은 시간 (작업 표시줄 위젯·메뉴 막대 항목 우클릭, 메뉴). 둘 다 보는 중이면 둘의 순서를 바꿈
+    pub fn toggle_mode(&mut self, target: Target) -> Vec<Effect> {
+        if self.both_mode(target) {
+            let first = if self.time_first(target) { "percent" } else { "time" };
+            return self.set_pref(target.keys().order, json!(first));
         }
-        let next = if self.time_mode() { "percent" } else { "time" };
-        self.set_pref("mode", json!(next))
+        let next = if self.time_mode(target) { "percent" } else { "time" };
+        self.set_pref(target.keys().mode, json!(next))
     }
 
     /// [`Self::toggle_mode`] 메뉴 항목의 글자
-    pub fn toggle_mode_label(&self) -> &'static str {
-        match (self.both_mode(), self.time_first(), self.time_mode()) {
+    pub fn toggle_mode_label(&self, target: Target) -> &'static str {
+        match (self.both_mode(target), self.time_first(target), self.time_mode(target)) {
             (true, true, _) => crate::tr!("퍼센트를 앞에 보기", "Show percent first"),
             (true, false, _) => crate::tr!("남은 시간을 앞에 보기", "Show remaining time first"),
             (false, _, true) => crate::tr!("퍼센트로 보기", "Show percent"),
@@ -491,9 +499,9 @@ impl Controller {
                 "widget": st.pref_bool("widget", true),
                 "side": st.pref_str("side", "right"),
                 "monitor": st.pref_str("monitor", "primary"),
-                "mode": self.value_mode(),
-                // 둘 다 볼 때 앞에 둘 값 ("percent" | "time")
-                "valueOrder": if self.time_first() { "time" } else { "percent" },
+                // 위젯마다 따로 두는 모양 (키는 widget_graphs::Keys)
+                "bar": self.look_json(Target::Bar),
+                "screen": self.look_json(Target::Screen),
                 "theme": st.pref_str("theme", "system"),
                 "logo": st.pref_str("logo", "auto"),
                 "locale": st.pref_str("locale", "system"),
@@ -502,18 +510,12 @@ impl Controller {
                 "barMin": host.bar_range.map(|r| r.0),
                 "barDefault": host.bar_range.map(|r| r.1),
                 "barMax": host.bar_range.map(|r| r.2),
-                // 위젯에 막대를 그릴지 (끄면 라벨과 값만)
-                "bars": st.pref_bool("bars", true),
                 // 다른 창 위에 떠 있는 화면 위젯
                 "screenWidget": crate::screen_widget::enabled(st),
                 "screenWidgetSize": st.pref_str("screenWidgetSize", "medium"),
-                // 계정 보기: "all" 모두 | "one" 하나씩
-                "widgetView": st.pref_str("widgetView", "all"),
-                "screenWidgetView": st.pref_str("screenWidgetView", "all"),
                 "screenWidgetOpacity": crate::screen_widget::opacity_percent(st.pref_f64("screenWidgetOpacity").unwrap_or(100.0)),
                 // macOS 메뉴 막대 줄 수 ("one" | "two")
                 "menubarRows": st.pref_str("menubarRows", "two"),
-                "menubarInk": st.pref_str("menubarInk", "plain"),
                 "basis": st.pref_str("basis", "used"),
                 "refresh": engine::refresh_minutes(st),
                 "rabbit": st.pref_bool("rabbit", true),
@@ -542,6 +544,17 @@ impl Controller {
                 "id": connection.account_id.as_deref().unwrap_or(connection.provider),
                 "message": connection.message(),
             })).unwrap_or_else(|| ui::login_session_json(self.login.as_ref())),
+        })
+    }
+
+    fn look_json(&self, target: Target) -> Value {
+        let (st, keys) = (self.state(), target.keys());
+        json!({
+            "mode": self.value_mode(target),
+            "order": if self.time_first(target) { "time" } else { "percent" },
+            "ink": st.pref_str(keys.ink, "plain"),
+            "bars": self.bars(target),
+            "view": st.pref_str(keys.view, "all"),
         })
     }
 
@@ -579,21 +592,18 @@ impl Controller {
         let Ok(msg) = serde_json::from_str::<Value>(raw) else { return Vec::new() };
         let cmd = msg.get("cmd").and_then(|c| c.as_str()).unwrap_or("").to_string();
         if cmd == "widgetPreview" {
-            self.widget_preview_open = msg["visible"].as_bool().unwrap_or(false);
-            let mut effects = Vec::new();
-            if !self.widget_preview_open {
-                effects.extend(self.preview_widget_bar_length(None));
-                effects.extend(self.preview_screen_opacity(None));
-            }
+            self.preview_target = msg["target"].as_str().and_then(Target::of);
+            let mut effects = self.preview_widget_bar_length(None);
+            effects.extend(self.preview_screen_opacity(None));
             effects.push(Effect::Push);
             return effects;
         }
         if cmd == "screenWidgetOpacity" {
-            let value = msg["value"].as_f64().filter(|_| self.widget_preview_open);
+            let value = msg["value"].as_f64().filter(|_| self.preview_target == Some(Target::Screen));
             return self.preview_screen_opacity(value);
         }
         if cmd == "widgetBarLength" {
-            if self.platform.name == "windows" && self.widget_preview_open {
+            if self.platform.name == "windows" && self.preview_target == Some(Target::Bar) {
                 match msg.get("value") {
                     Some(Value::Null) => return self.preview_widget_bar_length(None),
                     Some(value) => {
@@ -795,7 +805,7 @@ impl Controller {
     }
 
     /// 하나씩 보는 위젯을 다음 계정으로. `ids`는 이 위젯에 표시하는 계정. 넘길 계정이 없으면 빈 목록
-    pub fn next_account(&mut self, target: crate::widget_graphs::Target, ids: &[String]) -> Vec<Effect> {
+    pub fn next_account(&mut self, target: Target, ids: &[String]) -> Vec<Effect> {
         let previous = self.notices.state.clone();
         if !crate::widget_graphs::turn(&mut self.notices.state, target, ids) {
             return Vec::new();
@@ -874,12 +884,12 @@ impl Controller {
                 }
                 return vec![Effect::Push];
             }
-            "mode" => {
+            "mode" | "screenWidgetMode" => {
                 if let Some(v) = one_of(&value, &["percent", "time", "both"]) {
                     st.set_pref(key, v);
                 }
             }
-            "valueOrder" => {
+            "valueOrder" | "screenWidgetOrder" => {
                 if let Some(v) = one_of(&value, &["percent", "time"]) {
                     st.set_pref(key, v);
                 }
@@ -889,8 +899,8 @@ impl Controller {
                     st.set_pref(key, v);
                 }
             }
-            // 위젯·메뉴 막대 글자 색: 기본 / AI 플랫폼 대표 색 / 직접 입력한 색
-            "menubarInk" => {
+            // 위젯 글자 색: 기본 / AI 플랫폼 대표 색 / 직접 입력한 색
+            "menubarInk" | "screenWidgetInk" => {
                 if let Some(v) = value.as_str().and_then(ui::ink_value) {
                     st.set_pref(key, json!(v));
                 }
@@ -906,7 +916,7 @@ impl Controller {
                     st.set_pref(key, json!(v.clamp(1.0, 99.0)));
                 }
             }
-            "notify" | "autoUpdate" | "rabbit" | "usageNotify" | "expiryNotify" => {
+            "notify" | "autoUpdate" | "rabbit" | "usageNotify" | "expiryNotify" | "screenWidgetBars" => {
                 if let Some(v) = value.as_bool() {
                     st.set_pref(key, json!(v));
                 }
@@ -1438,13 +1448,15 @@ impl Controller {
     }
 
     /// 한 페이지 설정만 기본값으로. 계정·로그인, 다른 페이지 설정, 시작 시 실행(시스템 등록)은 그대로
-    /// - widget: 위젯 표시·위치·모니터·표시 값·막대 길이, 화면 위젯
+    /// - bar, screen: 그 위젯의 그래프·모양·위치. 켜고 끈 상태는 그대로
     /// - alerts: 알림 켜기·끄기, 사용량·만료 알림(계정별 만료 설정 포함), 그래프별 알림 기준
     /// - general: 화면 테마·언어·로고 색·갱신 주기
     pub fn reset_scope(&mut self, scope: &str) -> Vec<Effect> {
         let previous = self.notices.state.clone();
+        let widget = Target::of(scope);
         let keys: &[&str] = match scope {
-            "widget" => &["widget", "side", "monitor", "mode", "valueOrder", "barPx", "bars", "menubarRows", "menubarInk", "ink_accounts", "widget_meters", "screen_meters", "screenWidget", "screenWidgetSize", "screenWidgetOpacity", "screenWidgetAt", "widgetView", "widgetAccount", "screenWidgetView", "screenWidgetAccount"],
+            "bar" => &["side", "monitor", "barPx", "menubarRows"],
+            "screen" => &["screenWidgetSize", "screenWidgetOpacity", "screenWidgetAt"],
             // 예전 한도·로그인·리필권 알림 설정도 함께 (만료 알림 기본값이 그 값을 따르지 않게)
             "alerts" => &["notify", "usageNotify", "expiryNotify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
             "general" => &["theme", "locale", "logo", "refresh_minutes", "poll"],
@@ -1456,6 +1468,9 @@ impl Controller {
                 prefs.remove(*key);
             }
         }
+        if let Some(target) = widget {
+            crate::widget_graphs::reset(st, target);
+        }
         if scope == "alerts" {
             st.0.remove("alerts");
             st.0.remove("refill_rules");
@@ -1463,7 +1478,7 @@ impl Controller {
         }
         if !self.save_settings(previous) { return vec![Effect::Push]; }
         let mut fx = match scope {
-            "widget" => {
+            _ if widget.is_some() => {
                 self.widget_bar_draft = None;
                 self.screen_opacity_draft = None;
                 vec![Effect::PlatformPref("widget".into())]
@@ -1829,14 +1844,13 @@ mod tests {
     #[test]
     fn widget_preview_is_requested_only_while_page_is_open() {
         let mut c = ctl("windows", None);
-        assert!(!c.wants_widget_preview());
-        ipc(&mut c, json!({"cmd":"widgetPreview","visible":true}));
-        assert!(c.wants_widget_preview());
-        ipc(&mut c, json!({"cmd":"widgetPreview","visible":false}));
-        assert!(!c.wants_widget_preview());
-        ipc(&mut c, json!({"cmd":"widgetPreview","visible":true}));
+        assert_eq!(c.preview_target(), None);
+        for (sent, target) in [("bar", Some(Target::Bar)), ("screen", Some(Target::Screen)), ("", None), ("bar", Some(Target::Bar))] {
+            ipc(&mut c, json!({"cmd":"widgetPreview","target":sent}));
+            assert_eq!(c.preview_target(), target);
+        }
         c.settings_closed();
-        assert!(!c.wants_widget_preview());
+        assert_eq!(c.preview_target(), None);
     }
 
     fn rel(v: &str) -> Release {
@@ -1969,9 +1983,9 @@ mod tests {
         let mut c = ctl("windows", None);
         let fx = ipc(&mut c, json!({"cmd": "pref", "key": "mode", "value": "time"}));
         assert!(fx.contains(&Effect::Redraw) && fx.contains(&Effect::Push));
-        assert!(c.time_mode());
+        assert!(c.time_mode(Target::Bar));
         ipc(&mut c, json!({"cmd": "pref", "key": "mode", "value": "bogus"}));
-        assert!(c.time_mode(), "잘못된 값은 무시");
+        assert!(c.time_mode(Target::Bar), "잘못된 값은 무시");
         ipc(&mut c, json!({"cmd": "pref", "key": "refresh", "value": 2}));
         assert_eq!(c.state().pref_f64("refresh_minutes"), Some(2.0), "직접 입력한 분은 그대로");
         ipc(&mut c, json!({"cmd": "pref", "key": "refresh", "value": 7.4}));
@@ -2013,12 +2027,15 @@ mod tests {
         let shown = |c: &Controller| c.settings_state(&HostInfo::default())["accounts"][0]["screen"].clone();
         assert_eq!(shown(&c), 0);
         c.notices.state.0.insert("alerts".into(), json!({"claude-1:5시간": {"on": true, "at": [80]}}));
-        // 위젯: 표시 값·막대 길이·표시할 그래프만
-        let fx = ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "widget"}));
+        // 작업 표시줄 위젯: 표시 값·막대 길이만. 화면 위젯과 켜고 끈 상태는 그대로
+        c.set_pref("widget", json!(false));
+        let fx = ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "bar"}));
         assert!(fx.contains(&Effect::PlatformPref("widget".into())) && fx.contains(&Effect::Push));
-        assert!(!c.time_mode());
+        assert!(!c.time_mode(Target::Bar) && !c.state().pref_bool("widget", true));
         assert_eq!(c.state().pref_f64("barPx"), None);
-        assert_eq!(shown(&c), 2, "모든 위젯에 다시 표시");
+        assert_eq!(shown(&c), 0, "화면 위젯에서 뺀 계정은 그대로");
+        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "screen"}));
+        assert_eq!(shown(&c), 2, "다시 표시");
         assert_eq!(c.state().pref_str("theme", "system"), "dark", "일반 설정은 그대로");
         assert!(c.state().0.get("alerts").is_some(), "알림 기준은 그대로");
         // 알림: 알림 켜기·끄기와 그래프별 기준
@@ -2044,7 +2061,7 @@ mod tests {
         c.notices.state.0.insert("alerts".into(), json!({"claude-1:5시간": {"on": true, "at": [80]}}));
         let fx = ipc(&mut c, json!({"cmd": "resetSettings"}));
         assert!(fx.contains(&Effect::PlatformPref("widget".into())) && fx.contains(&Effect::Push));
-        assert!(!c.time_mode());
+        assert!(!c.time_mode(Target::Bar));
         assert_eq!(c.state().pref_f64("barPx"), None);
         assert!(c.state().0.get("alerts").is_none());
         assert_eq!(accounts::load(c.state()).len(), before, "계정은 그대로");
@@ -2110,7 +2127,7 @@ mod tests {
         ipc(&mut c, json!({"cmd": "pref", "key": "menubarRows", "value": "three"}));
         assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], "one", "잘못된 값은 무시");
         // 메뉴 막대 페이지 초기화로 되돌아옴
-        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "widget"}));
+        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "bar"}));
         assert_eq!(c.settings_state(&host)["prefs"]["menubarRows"], "two");
     }
 
@@ -2118,14 +2135,14 @@ mod tests {
     fn widget_bars_can_be_turned_off() {
         let mut c = ctl("windows", None);
         let host = HostInfo { widget_preview: Some(json!({"keep": true})), ..HostInfo::default() };
-        assert_eq!(c.settings_state(&host)["prefs"]["bars"], true, "기본은 막대 표시");
+        assert_eq!(c.settings_state(&host)["prefs"]["bar"]["bars"], true, "기본은 막대 표시");
         assert_eq!(c.settings_state(&host)["widgetPreview"]["keep"], true, "미리 보기는 그대로 전달");
         let fx = ipc(&mut c, json!({"cmd": "pref", "key": "bars", "value": false}));
         assert!(fx.contains(&Effect::PlatformPref("bars".into())) && fx.contains(&Effect::Push));
-        assert_eq!(c.settings_state(&host)["prefs"]["bars"], false);
+        assert_eq!(c.settings_state(&host)["prefs"]["bar"]["bars"], false);
         // 위젯 페이지 초기화로 되돌아옴
-        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "widget"}));
-        assert_eq!(c.settings_state(&host)["prefs"]["bars"], true);
+        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "bar"}));
+        assert_eq!(c.settings_state(&host)["prefs"]["bar"]["bars"], true);
     }
 
     #[test]
@@ -2146,7 +2163,7 @@ mod tests {
     fn bar_length_drag_applies_before_commit_and_clears_when_settings_close() {
         let mut c = ctl("windows", None);
         c.settings_opened();
-        ipc(&mut c, json!({"cmd":"widgetPreview","visible":true}));
+        ipc(&mut c, json!({"cmd":"widgetPreview","target":"bar"}));
         let drag = json!({"cmd":"widgetBarLength","value":140});
         assert_eq!(ipc(&mut c, drag.clone()), vec![Effect::WidgetBarLength]);
         assert_eq!(c.widget_bar_px(), Some(140.0));
@@ -2192,27 +2209,33 @@ mod tests {
         use crate::ui::{text_ink, TextInk};
         let mut c = ctl("mac", None);
         let host = HostInfo::default();
-        assert_eq!(c.settings_state(&host)["prefs"]["menubarInk"], "plain");
-        assert_eq!(text_ink(c.state(), "claude-1"), TextInk::Plain, "기본은 메뉴 막대 밝기를 따름");
+        assert_eq!(c.settings_state(&host)["prefs"]["bar"]["ink"], "plain");
+        assert_eq!(text_ink(c.state(), Target::Bar, "claude-1"), TextInk::Plain, "기본은 메뉴 막대 밝기를 따름");
         let fx = ipc(&mut c, json!({"cmd": "pref", "key": "menubarInk", "value": "brand"}));
         assert!(fx.contains(&Effect::Redraw), "메뉴 막대에 바로 적용");
-        assert_eq!(text_ink(c.state(), "claude-1"), TextInk::Brand);
+        assert_eq!(text_ink(c.state(), Target::Bar, "claude-1"), TextInk::Brand);
         // 계정에 따로 정한 색이 먼저
         ipc(&mut c, json!({"cmd": "accountInk", "id": "claude-1", "value": "f80"}));
-        assert_eq!(text_ink(c.state(), "claude-1"), TextInk::Custom(0xFF, 0x88, 0x00));
-        assert_eq!(text_ink(c.state(), "codex-1"), TextInk::Brand);
+        assert_eq!(text_ink(c.state(), Target::Bar, "claude-1"), TextInk::Custom(0xFF, 0x88, 0x00));
+        assert_eq!(text_ink(c.state(), Target::Bar, "codex-1"), TextInk::Brand);
         for bad in ["gold", "#12345", "#GGGGGG", ""] {
             ipc(&mut c, json!({"cmd": "accountInk", "id": "claude-1", "value": bad}));
             ipc(&mut c, json!({"cmd": "pref", "key": "menubarInk", "value": bad}));
         }
-        assert_eq!(text_ink(c.state(), "claude-1"), TextInk::Custom(0xFF, 0x88, 0x00), "잘못된 값은 무시");
-        assert_eq!(text_ink(c.state(), "codex-1"), TextInk::Brand);
+        assert_eq!(text_ink(c.state(), Target::Bar, "claude-1"), TextInk::Custom(0xFF, 0x88, 0x00), "잘못된 값은 무시");
+        assert_eq!(text_ink(c.state(), Target::Bar, "codex-1"), TextInk::Brand);
         ipc(&mut c, json!({"cmd": "accountInk", "id": "claude-1", "value": "default"}));
-        assert_eq!(text_ink(c.state(), "claude-1"), TextInk::Brand, "전체 설정을 따라감");
+        assert_eq!(text_ink(c.state(), Target::Bar, "claude-1"), TextInk::Brand, "전체 설정을 따라감");
         ipc(&mut c, json!({"cmd": "accountInk", "id": "codex-1", "value": "plain"}));
-        assert_eq!(text_ink(c.state(), "codex-1"), TextInk::Plain);
-        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "widget"}));
-        assert_eq!(text_ink(c.state(), "claude-1"), TextInk::Plain);
+        assert_eq!(text_ink(c.state(), Target::Bar, "codex-1"), TextInk::Plain);
+        // 화면 위젯은 따로
+        assert_eq!(text_ink(c.state(), Target::Screen, "codex-1"), TextInk::Plain);
+        ipc(&mut c, json!({"cmd": "accountInk", "id": "codex-1", "target": "screen", "value": "brand"}));
+        ipc(&mut c, json!({"cmd": "pref", "key": "screenWidgetInk", "value": "#102030"}));
+        assert_eq!((text_ink(c.state(), Target::Screen, "codex-1"), text_ink(c.state(), Target::Screen, "claude-1")), (TextInk::Brand, TextInk::Custom(0x10, 0x20, 0x30)));
+        assert_eq!((text_ink(c.state(), Target::Bar, "codex-1"), text_ink(c.state(), Target::Bar, "claude-1")), (TextInk::Plain, TextInk::Brand));
+        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "bar"}));
+        assert_eq!(text_ink(c.state(), Target::Bar, "claude-1"), TextInk::Plain);
         assert!(c.state().0["prefs"].get("ink_accounts").is_none());
     }
 
@@ -2234,8 +2257,9 @@ mod tests {
         assert!(fx.contains(&Effect::PlatformPref("screenWidget".into())), "창이 처음 위치로 옮기게 알림");
         assert!(c.state().0["prefs"].get("screenWidgetAt").is_none());
         c.move_screen_widget(&crate::screen_widget::Spot { screen: "A".into(), right: true, bottom: false, dx: 1.0, dy: 2.0 });
-        c.reset_scope("widget");
-        assert!(!crate::screen_widget::enabled(c.state()));
+        c.reset_scope("screen");
+        assert!(crate::screen_widget::enabled(c.state()), "켠 상태는 그대로");
+        assert_eq!(c.settings_state(&host)["prefs"]["screenWidgetSize"], "medium");
         assert!(c.state().0["prefs"].get("screenWidgetAt").is_none());
     }
 
@@ -2244,7 +2268,7 @@ mod tests {
         let mut c = ctl("mac", None);
         let drag = |v: Value| json!({"cmd": "screenWidgetOpacity", "value": v});
         assert!(ipc(&mut c, drag(json!(40))).is_empty(), "위젯 페이지가 열려 있을 때만");
-        ipc(&mut c, json!({"cmd": "widgetPreview", "visible": true}));
+        ipc(&mut c, json!({"cmd": "widgetPreview", "target": "screen"}));
         assert_eq!(ipc(&mut c, drag(json!(40))), vec![Effect::Redraw]);
         assert!(ipc(&mut c, drag(json!(40))).is_empty(), "같은 값은 다시 그리지 않음");
         assert_eq!((c.screen_widget_opacity(), c.state().pref_f64("screenWidgetOpacity")), (40.0, None));
@@ -2261,10 +2285,12 @@ mod tests {
     #[test]
     fn toggle_mode_flips() {
         let mut c = ctl("mac", None);
-        c.toggle_mode();
-        assert!(c.time_mode());
-        c.toggle_mode();
-        assert!(!c.time_mode());
+        for target in Target::BOTH {
+            c.toggle_mode(target);
+            assert_eq!(Target::BOTH.map(|t| c.time_mode(t)), Target::BOTH.map(|t| t == target), "그 위젯만");
+            c.toggle_mode(target);
+            assert!(!c.time_mode(target));
+        }
     }
 
     #[test]
@@ -2272,15 +2298,18 @@ mod tests {
         for platform in ["mac", "windows"] {
             let host = HostInfo::default();
             let mut c = ctl(platform, None);
-            ipc(&mut c, json!({"cmd": "pref", "key": "mode", "value": "both"}));
-            assert!(c.both_mode() && !c.time_mode() && !c.time_first(), "기본은 퍼센트가 앞");
-            c.toggle_mode();
-            assert!(c.both_mode() && c.time_first(), "둘 다 보는 중에는 순서만 바꿈");
-            assert_eq!(c.settings_state(&host)["prefs"]["valueOrder"], "time");
-            ipc(&mut c, json!({"cmd": "pref", "key": "valueOrder", "value": "bogus"}));
-            assert!(c.time_first(), "잘못된 값은 무시");
-            ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "widget"}));
-            assert!(!c.both_mode() && !c.time_first());
+            for target in Target::BOTH {
+                let keys = target.keys();
+                ipc(&mut c, json!({"cmd": "pref", "key": keys.mode, "value": "both"}));
+                assert!(c.both_mode(target) && !c.time_mode(target) && !c.time_first(target), "기본은 퍼센트가 앞");
+                c.toggle_mode(target);
+                assert!(c.both_mode(target) && c.time_first(target), "둘 다 보는 중에는 순서만 바꿈");
+                assert_eq!(c.settings_state(&host)["prefs"][keys.name]["order"], "time");
+                ipc(&mut c, json!({"cmd": "pref", "key": keys.order, "value": "bogus"}));
+                assert!(c.time_first(target), "잘못된 값은 무시");
+                ipc(&mut c, json!({"cmd": "resetPrefs", "scope": keys.name}));
+                assert!(!c.both_mode(target) && !c.time_first(target));
+            }
         }
     }
 

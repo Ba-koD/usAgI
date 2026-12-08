@@ -115,10 +115,10 @@ struct App {
 impl App {
     // -------------------------------------------------------------- 설정값
 
-    fn show(&self) -> Show {
-        if self.ctl.both_mode() {
-            Show::Both { time_first: self.ctl.time_first() }
-        } else if self.ctl.time_mode() {
+    fn show(&self, target: Target) -> Show {
+        if self.ctl.both_mode(target) {
+            Show::Both { time_first: self.ctl.time_first(target) }
+        } else if self.ctl.time_mode(target) {
             Show::Time
         } else {
             Show::Percent
@@ -182,7 +182,7 @@ impl App {
         }
         let (on, side) = (self.widget_on(), self.side());
         let bar = self.ctl.widget_bar_px().map(|v| v as f32);
-        let bars = self.ctl.state().pref_bool("bars", true);
+        let bars = self.ctl.bars(Target::Bar);
         for w in &mut self.widgets {
             w.enabled = on;
             w.side = side;
@@ -233,7 +233,7 @@ impl App {
     /// 위젯 설정을 보는 동안 자리 부족 상태가 바뀌면 안내만 다시 보냄
     fn push_squeeze(&self) {
         let now = self.squeeze();
-        if now == self.squeeze_sent.get() || !self.ctl.wants_widget_preview() {
+        if now == self.squeeze_sent.get() || self.ctl.preview_target() != Some(Target::Bar) {
             return;
         }
         if let (Some(settings), Some(preview)) = (&self.settings, self.widget_preview()) {
@@ -263,7 +263,7 @@ impl App {
                     .filter(|p| account_shown(self.ctl.state(), target, &p.account_id, p.meters.iter().map(|m| m.label.as_str())) != Shown::None)
                     .map(|p| {
                         // 글자 색. Codex 대표 색은 흑백 로고라 작업 표시줄 밝기에 맞춘 색 (기본과 같음)
-                        let ink = match usagi_core::ui::text_ink(self.ctl.state(), &p.account_id) {
+                        let ink = match usagi_core::ui::text_ink(self.ctl.state(), target, &p.account_id) {
                             TextInk::Plain => None,
                             TextInk::Brand => usagi_core::logos::brand_color(p.id),
                             TextInk::Custom(r, g, b) => Some((r, g, b)),
@@ -282,7 +282,7 @@ impl App {
                             .filter(|m| graph_shown(self.ctl.state(), target, &usagi_core::engine::alert_key(&p.account_id, &m.label)))
                             .map(|m| {
                                 let left = self.meter_left(&usagi_core::engine::alert_key(&p.account_id, &m.label));
-                                let show = self.show();
+                                let show = self.show(target);
                                 let percent = m.exact && matches!(show, Show::Percent | Show::Both { time_first: false });
                                 let usage = texts::fmt_usage(m.ratio, left);
                                 // 값을 모르면 "–" 하나만
@@ -304,7 +304,7 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// 위젯 하나에 보일 내용 (하나씩 볼 때의 지금 계정과 계정 점 포함)
+    /// 위젯 하나에 보일 내용 (하나씩 볼 때의 계정 목록 포함)
     fn widget_content(&self, target: Target, now: f64) -> Content {
         let mut sections = self.widget_sections(target, now);
         let accounts: Vec<_> = sections.iter().map(|s| (s.key.as_str(), s.level())).collect();
@@ -312,7 +312,7 @@ impl App {
         if let (Target::Bar, Some(pages)) = (target, &pages) {
             sections = vec![sections.swap_remove(pages.current)];
         }
-        Content { sections, pages, rabbit: None, ink: self.ink, show: self.show() }
+        Content { sections, pages, rabbit: None, ink: self.ink, show: self.show(target) }
     }
 
     /// 하나씩 보는 위젯을 다음 계정으로. 넘길 계정이 없으면 false
@@ -334,28 +334,34 @@ impl App {
         Some(preview)
     }
 
-    /// 설정 창에 보일 위젯 미리 보기: 지금 계정·값·설정대로 그린 그림을 작업 표시줄 색 위에 합성.
+    /// 설정 창에서 보고 있는 위젯의 미리 보기: 지금 계정·값·설정대로 그린 그림.
     /// 지난번에 보낸 것과 같으면 다시 보내지 않음 ({keep: true}), 보일 게 없으면 None
     fn preview_image(&self) -> Option<serde_json::Value> {
-        if !self.ctl.wants_widget_preview() {
+        let Some(target) = self.ctl.preview_target() else {
             self.preview_sent.set(0);
             return None;
-        }
-        let content = self.widget_content(Target::Bar, time::now());
+        };
+        let content = self.widget_content(target, time::now());
         if content.sections.is_empty() {
             self.preview_sent.set(0);
             return None;
         }
-        let bars = self.ctl.state().pref_bool("bars", true);
+        let bars = self.ctl.bars(target);
         let bar_px = self.ctl.widget_bar_px().map(|v| v as f32);
+        let zoom = usagi_core::screen_widget::zoom(self.ctl.state()) as f32;
         let scale = win::taskbar_dpi() as f32 / 96.0;
         let light = win::taskbar_is_light();
-        let key = hash_of(&(format!("{content:?}"), bars, bar_px.map(|v| v as i32), light, (scale * 100.0) as i32)) | 1;
+        let key = hash_of(&(format!("{target:?}{zoom}{content:?}"), bars, bar_px.map(|v| v as i32), light, (scale * 100.0) as i32)) | 1;
         if self.preview_sent.get() == key {
             return Some(json!({ "keep": true }));
         }
         self.preview_sent.set(key);
-        Some(crate::widget::preview_json(&content, bars, bar_px, scale, light))
+        let mut preview = match target {
+            Target::Bar => crate::widget::preview_json(&content, bars, bar_px, scale, light),
+            Target::Screen => crate::widget::image_json(&crate::screen_widget::preview(&content, bars, scale * zoom, light), scale, light),
+        };
+        preview["target"] = json!(target.keys().name);
+        Some(preview)
     }
 
     fn frame(&mut self) {
@@ -383,7 +389,7 @@ impl App {
                 }
             }
             if let (Some(w), Some(content)) = (&mut self.screen, card) {
-                w.update(&content, self.ctl.state(), self.ctl.screen_widget_opacity(), win::taskbar_is_light());
+                w.update(&content, self.ctl.state(), self.ctl.bars(Target::Screen), self.ctl.screen_widget_opacity(), win::taskbar_is_light());
             }
             self.push_squeeze();
         }
@@ -615,15 +621,16 @@ impl App {
 
     // -------------------------------------------------------------- 트레이 메뉴
 
-    /// 누를 때마다 새로 만듦 (언어를 바꿔도 다음에 열 때 바로 반영). 화면 위젯을 우클릭해도 같은 메뉴
-    fn tray_menu(&mut self) {
+    /// 누를 때마다 새로 만듦 (언어를 바꿔도 다음에 열 때 바로 반영). 화면 위젯을 우클릭해도 같은 메뉴.
+    /// `target`은 표시 값을 바꿀 위젯
+    fn tray_menu(&mut self, target: Target) {
         let items = [
             (1u32, usagi_core::tr!("설정 열기", "Open settings")),
             (2, usagi_core::tr!("지금 새로고침", "Refresh now")),
             (0, ""),
             (4, usagi_core::tr!("작업 표시줄 위젯", "Taskbar widget")),
             (5, usagi_core::tr!("화면 위젯", "On-screen widget")),
-            (6, self.ctl.toggle_mode_label()),
+            (6, self.ctl.toggle_mode_label(target)),
             (0, ""),
             (3, usagi_core::tr!("usAgI 종료", "Quit usAgI")),
         ];
@@ -655,7 +662,7 @@ impl App {
                 self.run(fx);
             }
             6 => {
-                let fx = self.ctl.toggle_mode();
+                let fx = self.ctl.toggle_mode(target);
                 self.run(fx);
             }
             5 => {
@@ -689,7 +696,7 @@ impl App {
             // 하나씩 볼 때 빠르게 두 번 누른 것은 두 번 넘기기
             WM_LBUTTONDBLCLK if w.paged => w.drag_start(),
             WM_LBUTTONDBLCLK => self.open_settings(),
-            WM_RBUTTONUP => self.tray_menu(),
+            WM_RBUTTONUP => self.tray_menu(Target::Screen),
             WM_RBUTTONDOWN | WM_CONTEXTMENU => {}
             _ => return None,
         }
@@ -712,7 +719,7 @@ impl App {
                 }
                 WM_RBUTTONUP => {
                     // 퍼센트 ↔ 남은 시간, 둘 다 보는 중이면 순서 바꾸기
-                    let fx = self.ctl.toggle_mode();
+                    let fx = self.ctl.toggle_mode(Target::Bar);
                     self.run(fx);
                     Some(0)
                 }
@@ -792,7 +799,11 @@ impl App {
             WM_TRAY => {
                 // NOTIFYICON_VERSION_4: LOWORD(lParam) = 이벤트
                 match (lp & 0xFFFF) as u32 {
-                    WM_CONTEXTMENU => self.tray_menu(),
+                    // 작업 표시줄 위젯이 꺼져 있고 화면 위젯만 켜져 있으면 화면 위젯의 표시 값
+                    WM_CONTEXTMENU => {
+                        let only_screen = !self.widget_on() && self.screen.is_some();
+                        self.tray_menu(if only_screen { Target::Screen } else { Target::Bar });
+                    }
                     WM_LBUTTONDBLCLK => self.open_settings(),
                     _ => {}
                 }

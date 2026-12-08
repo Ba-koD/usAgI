@@ -1,9 +1,10 @@
-//! 위젯마다 표시할 그래프. 기본은 모든 계정과 그래프를 모든 위젯에 표시하고, 뺀 것만 저장.
-//! 계정을 하나씩 볼 때의 지금 계정도 위젯마다 따로 기억함.
+//! 위젯마다 따로 두는 설정: 표시할 그래프, 모양(표시 값·글자 색·막대), 하나씩 볼 때의 지금 계정.
+//! 그래프는 기본으로 모든 계정과 그래프를 모든 위젯에 표시하고, 뺀 것만 저장.
 //! 저장 키는 그래프("계정:라벨") 또는 계정 전체("계정:"). 계정 전체를 빼면 나중에 생긴 그래프도 빠짐.
 
+use crate::accounts;
 use crate::config::State;
-use crate::engine::alert_key;
+use crate::engine::{alert_key, ProviderId};
 use serde_json::{json, Map, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,38 +23,53 @@ pub enum Shown {
     All,
 }
 
+/// 위젯마다 따로 두는 설정의 저장 키
+pub struct Keys {
+    /// 설정 화면과 주고받는 이름
+    pub name: &'static str,
+    /// 표시 값: "percent" | "time" | "both"
+    pub mode: &'static str,
+    /// 둘 다 볼 때 앞에 둘 값: "percent" | "time"
+    pub order: &'static str,
+    /// 글자 색: "plain" | "brand" | "#RRGGBB"
+    pub ink: &'static str,
+    /// 전체와 다르게 정한 계정별 글자 색
+    pub account_inks: &'static str,
+    /// 막대를 그릴지
+    pub bars: &'static str,
+    /// 계정 보기: "all" 모두 | "one" 하나씩
+    pub view: &'static str,
+    /// 하나씩 볼 때의 지금 계정
+    account: &'static str,
+    /// 표시할 그래프
+    graphs: &'static str,
+}
+
+const BAR: Keys = Keys { name: "bar", mode: "mode", order: "valueOrder", ink: "menubarInk", account_inks: "ink_accounts", bars: "bars", view: "widgetView", account: "widgetAccount", graphs: "widget_meters" };
+const SCREEN: Keys = Keys { name: "screen", mode: "screenWidgetMode", order: "screenWidgetOrder", ink: "screenWidgetInk", account_inks: "screen_ink_accounts", bars: "screenWidgetBars", view: "screenWidgetView", account: "screenWidgetAccount", graphs: "screen_meters" };
+
 impl Target {
     pub const BOTH: [Target; 2] = [Target::Bar, Target::Screen];
 
-    fn field(self) -> &'static str {
+    pub fn keys(self) -> &'static Keys {
         match self {
-            Target::Bar => "widget_meters",
-            Target::Screen => "screen_meters",
+            Target::Bar => &BAR,
+            Target::Screen => &SCREEN,
         }
     }
 
-    /// 보기 설정 ("all" 모두 | "one" 하나씩)
-    pub fn view_pref(self) -> &'static str {
-        match self {
-            Target::Bar => "widgetView",
-            Target::Screen => "screenWidgetView",
-        }
-    }
-
-    /// 하나씩 볼 때의 지금 계정
-    fn account_pref(self) -> &'static str {
-        match self {
-            Target::Bar => "widgetAccount",
-            Target::Screen => "screenWidgetAccount",
-        }
+    pub(crate) fn of(name: &str) -> Option<Target> {
+        Target::BOTH.into_iter().find(|t| t.keys().name == name)
     }
 }
 
-/// 하나씩 볼 때의 계정 점
+/// 하나씩 볼 때의 계정 목록
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pages {
     /// 지금 보이는 계정
     pub current: usize,
+    /// 지금 계정 이름 (같은 플랫폼 계정이 여럿일 때만. 하나뿐이면 아이콘으로 구분됨)
+    pub name: String,
     /// 계정마다 가장 많이 쓴 그래프의 색 단계 (texts::level). 사용량을 모르면 None
     pub levels: Vec<Option<u8>>,
 }
@@ -73,31 +89,59 @@ impl Pages {
             })
             .collect()
     }
+
+    /// 화면 위젯 아래 아이콘 줄: 아이콘마다 시작 위치, 지금 계정 이름에 쓸 너비, 줄 전체 너비. 이름은 지금 아이콘 바로 뒤에 놓임.
+    /// `name`(이름 글자 너비)이 `room`에 다 들어가지 않으면 줄이고, 아이콘만으로도 넘치면 간격을 좁힘
+    pub fn icons(&self, icon: f64, gap: f64, name_gap: f64, name: f64, room: f64) -> (Vec<f64>, f64, f64) {
+        let others = (self.levels.len() - 1) as f64;
+        let gap = gap.min((room - icon * (others + 1.0)) / others);
+        let icons = icon * (others + 1.0) + gap * others;
+        let left = room - icons - name_gap;
+        // 두 글자도 안 들어가면 이름을 뺌
+        let name = if left < 2.0 * icon { 0.0 } else { name.min(left) };
+        let label = if name > 0.0 { name_gap + name } else { 0.0 };
+        let at = (0..self.levels.len()).map(|i| i as f64 * (icon + gap) + if i > self.current { label } else { 0.0 }).collect();
+        (at, name, icons + label)
+    }
 }
 
-/// 하나씩 보는 중이고 넘길 계정이 있으면 계정 점. `accounts`는 이 위젯에 표시하는 (계정, 색 단계).
+/// 같은 플랫폼 계정이 여럿일 때 지금 계정을 구분할 이름: 붙인 이름, 없으면 플랫폼 이름과 순번
+fn account_name(state: &State, ids: &[&str], current: usize) -> String {
+    let list = accounts::load(state);
+    let find = |id: &str| list.iter().find(|a| a.id == id);
+    let Some(account) = find(ids[current]) else { return String::new() };
+    let same = |ids: &[&str]| ids.iter().filter(|id| find(id).is_some_and(|a| a.provider == account.provider)).count();
+    match account.label.trim() {
+        _ if same(ids) < 2 => String::new(),
+        "" => format!("{} {}", ProviderId::of(&account.provider).map_or("", ProviderId::name), same(&ids[..=current])),
+        label => label.into(),
+    }
+}
+
+/// 하나씩 보는 중이고 넘길 계정이 있으면 계정 목록. `accounts`는 이 위젯에 표시하는 (계정, 색 단계).
 /// 보던 계정이 빠졌으면 첫 계정부터
 pub fn pages(state: &State, target: Target, accounts: &[(&str, Option<u8>)]) -> Option<Pages> {
-    if accounts.len() < 2 || state.pref_str(target.view_pref(), "all") != "one" {
+    if accounts.len() < 2 || state.pref_str(target.keys().view, "all") != "one" {
         return None;
     }
-    let id = state.pref_str(target.account_pref(), "");
+    let id = state.pref_str(target.keys().account, "");
     let current = accounts.iter().position(|(a, _)| *a == id).unwrap_or(0);
-    Some(Pages { current, levels: accounts.iter().map(|a| a.1).collect() })
+    let ids: Vec<&str> = accounts.iter().map(|a| a.0).collect();
+    Some(Pages { current, name: account_name(state, &ids, current), levels: accounts.iter().map(|a| a.1).collect() })
 }
 
 /// 다음 계정으로 (마지막이면 처음으로). 넘길 계정이 없으면 false
 pub(crate) fn turn(state: &mut State, target: Target, ids: &[String]) -> bool {
     let accounts: Vec<_> = ids.iter().map(|id| (id.as_str(), None)).collect();
     let Some(pages) = pages(state, target, &accounts) else { return false };
-    state.set_pref(target.account_pref(), json!(ids[(pages.current + 1) % ids.len()]));
+    state.set_pref(target.keys().account, json!(ids[(pages.current + 1) % ids.len()]));
     true
 }
 
 /// 저장된 목록. 위젯별로 나눈 적이 없으면 화면 위젯도 작업 표시줄·메뉴 막대와 같음
 fn saved(state: &State, target: Target) -> Option<&Map<String, Value>> {
     let prefs = state.0.get("prefs")?;
-    prefs.get(target.field()).or_else(|| prefs.get(Target::Bar.field()))?.as_object()
+    prefs.get(target.keys().graphs).or_else(|| prefs.get(BAR.graphs))?.as_object()
 }
 
 fn account_key(key: &str) -> &str {
@@ -133,26 +177,37 @@ fn set_account(map: &mut Map<String, Value>, account: &str, on: bool) {
 pub fn apply(state: &mut State, msg: &Value) {
     let (Some(key), Some(on)) = (msg["key"].as_str().filter(|k| k.contains(':')), msg["value"].as_bool()) else { return };
     let account = account_key(key);
-    let targets = match msg["target"].as_str() {
-        Some("bar") => &Target::BOTH[..1],
-        Some("screen") => &Target::BOTH[1..],
-        _ => &Target::BOTH[..],
-    };
+    let only = msg["target"].as_str().and_then(Target::of);
     let graphs: Vec<&str> = msg["graphs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let mut maps = Target::BOTH.map(|target| saved(state, target).cloned().unwrap_or_default());
-    for &target in targets {
-        let map = &mut maps[target as usize];
+    split_graphs(state);
+    for target in Target::BOTH.into_iter().filter(|t| only.is_none_or(|only| only == *t)) {
         let whole = key == account
             || (graphs.contains(&key) && graphs.iter().all(|g| *g == key || graph_shown(state, target, g) == on));
+        let Some(map) = state.0["prefs"][target.keys().graphs].as_object_mut() else { continue };
         if whole {
             set_account(map, account, on);
         } else {
             map.insert(key.into(), json!(on));
         }
     }
-    if let Some(prefs) = state.0.entry("prefs").or_insert_with(|| json!({})).as_object_mut() {
-        for (target, map) in Target::BOTH.into_iter().zip(maps) {
-            prefs.insert(target.field().into(), Value::Object(map));
+}
+
+/// 같이 쓰던 목록을 위젯마다 나눠 저장 (한쪽을 바꿔도 다른 쪽은 그대로)
+fn split_graphs(state: &mut State) {
+    let maps = Target::BOTH.map(|target| saved(state, target).cloned().unwrap_or_default());
+    for (target, map) in Target::BOTH.into_iter().zip(maps) {
+        state.set_pref(target.keys().graphs, Value::Object(map));
+    }
+}
+
+/// 위젯 하나의 그래프와 모양을 기본값으로
+pub(crate) fn reset(state: &mut State, target: Target) {
+    split_graphs(state);
+    let keys = target.keys();
+    state.set_pref(keys.graphs, json!({}));
+    if let Some(prefs) = state.0.get_mut("prefs").and_then(Value::as_object_mut) {
+        for key in [keys.mode, keys.order, keys.ink, keys.account_inks, keys.bars, keys.view, keys.account] {
+            prefs.remove(key);
         }
     }
 }
@@ -160,9 +215,13 @@ pub fn apply(state: &mut State, msg: &Value) {
 /// 제거한 계정의 설정 정리
 pub fn forget(state: &mut State, id: &str) {
     let account = alert_key(id, "");
-    for target in Target::BOTH {
-        if let Some(map) = state.0.get_mut("prefs").and_then(|p| p.get_mut(target.field())).and_then(Value::as_object_mut) {
+    for keys in Target::BOTH.map(Target::keys) {
+        let Some(prefs) = state.0.get_mut("prefs") else { return };
+        if let Some(map) = prefs.get_mut(keys.graphs).and_then(Value::as_object_mut) {
             map.retain(|k, _| !k.starts_with(&account));
+        }
+        if let Some(map) = prefs.get_mut(keys.account_inks).and_then(Value::as_object_mut) {
+            map.remove(id);
         }
     }
 }
@@ -223,10 +282,43 @@ mod tests {
 
     #[test]
     fn dots_shrink_to_fit() {
-        let p = Pages { current: 1, levels: vec![None; 3] };
+        let p = Pages { current: 1, name: String::new(), levels: vec![None; 3] };
         assert_eq!(p.dots(4.0, 10.0, 3.0, 40.0), [(0.0, 4.0), (7.0, 10.0), (20.0, 4.0)]);
-        let (start, len) = Pages { current: 0, levels: vec![None; 12] }.dots(4.0, 10.0, 3.0, 40.0)[11];
+        let (start, len) = Pages { current: 0, name: String::new(), levels: vec![None; 12] }.dots(4.0, 10.0, 3.0, 40.0)[11];
         assert!((start + len - 40.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn icons_make_room_for_the_name_then_shrink() {
+        let row = |n, name| Pages { current: 1, name: String::new(), levels: vec![None; n] }.icons(14.0, 10.0, 5.0, name, 200.0);
+        assert_eq!(row(3, 40.0), (vec![0.0, 24.0, 93.0], 40.0, 107.0), "지금 계정 뒤는 이름만큼 밀림");
+        assert_eq!(row(3, 300.0).1, 200.0 - 62.0 - 5.0, "긴 이름은 남는 자리만큼");
+        assert_eq!(row(8, 40.0), ((0..8).map(|i| i as f64 * 24.0).collect(), 0.0, 182.0), "자리가 없으면 아이콘만");
+        assert!((row(20, 40.0).2 - 200.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn accounts_of_the_same_platform_have_names() {
+        let mut s = state(json!({"screenWidgetView": "one"}));
+        let account = |id: &str, provider: &str, label: &str| json!({"id": id, "provider": provider, "dir": "x", "label": label});
+        s.0.insert("accounts".into(), json!([account("a", "claude", ""), account("b", "claude", "업무"), account("c", "claude", ""), account("d", "codex", "")]));
+        let ids = ["a", "b", "c", "d"].map(String::from);
+        let accounts: Vec<_> = ids.iter().map(|id| (id.as_str(), None)).collect();
+        for name in ["Claude 1", "업무", "Claude 3", ""] {
+            assert_eq!(pages(&s, Target::Screen, &accounts).unwrap().name, name);
+            turn(&mut s, Target::Screen, &ids);
+        }
+    }
+
+    #[test]
+    fn resetting_one_widget_leaves_the_other_alone() {
+        let mut s = state(json!({"widget_meters": {"claude-1:5시간": false}, "mode": "time", "screenWidgetMode": "both", "screenWidgetInk": "brand"}));
+        reset(&mut s, Target::Bar);
+        assert_eq!((shown(&s, GRAPHS[0]), s.pref_str("mode", "percent"), s.pref_str("screenWidgetMode", "percent")), ([true, false], "percent".into(), "both".into()));
+        s.set_pref("mode", json!("time"));
+        reset(&mut s, Target::Screen);
+        assert_eq!((shown(&s, GRAPHS[0]), s.pref_str("mode", "percent"), s.pref_str("screenWidgetMode", "percent")), ([true, true], "time".into(), "percent".into()));
+        assert_eq!(s.pref_str("screenWidgetInk", "plain"), "plain");
     }
 
     #[test]

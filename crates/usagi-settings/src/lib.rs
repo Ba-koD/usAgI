@@ -31,7 +31,7 @@ fn chip_rows(widths: &[f32], first: f32, room: f32, gap: f32) -> Vec<i32> {
 }
 
 fn wire_actions(view: &SettingsView) {
-    view.on_preview_visibility(|visible| send(json!({"cmd":"widgetPreview","visible":visible})));
+    view.on_preview_target(|target| send(json!({"cmd":"widgetPreview","target":target.as_str()})));
     let actions = view.global::<Actions>();
     actions.on_has_threshold(|values, threshold| values.iter().any(|v| v == threshold));
     actions.on_hex(|text| usagi_core::ui::ink_value(&text).filter(|v| v.starts_with('#')).unwrap_or_default().into());
@@ -59,7 +59,8 @@ fn wire_actions(view: &SettingsView) {
                 .upgrade()
                 .and_then(|v| v.get_monitor_ids().row_data(value.parse().ok()?))
                 .map(|id| json!(id.as_str())),
-            "side" | "mode" | "valueOrder" | "basis" | "theme" | "logo" | "locale" | "menubarRows" | "menubarInk" | "screenWidgetSize" | "widgetView" | "screenWidgetView" => Some(json!(value.as_str())),
+            "side" | "mode" | "valueOrder" | "basis" | "theme" | "logo" | "locale" | "menubarRows" | "menubarInk" | "widgetView"
+            | "screenWidgetSize" | "screenWidgetMode" | "screenWidgetOrder" | "screenWidgetInk" | "screenWidgetView" => Some(json!(value.as_str())),
             // 화면 위젯을 처음 위치로
             "screenWidgetAt" => Some(Value::Null),
             // 막대 길이(px). "default"면 기본으로
@@ -77,7 +78,8 @@ fn wire_actions(view: &SettingsView) {
             "addNew" => json!({"cmd":cmd,"provider":id,"preferExisting":value=="preferExisting"}),
             "openUsage" | "openGuide" => json!({"cmd":cmd,"provider":id}),
             "loginCode" => json!({"cmd":cmd,"code":value}),
-            "accountInk" => json!({"cmd":cmd,"id":id,"value":value}),
+            "accountInk" => json!({"cmd":cmd,"id":id,"target":"bar","value":value}),
+            "screenAccountInk" => json!({"cmd":"accountInk","id":id,"target":"screen","value":value}),
             "label" => json!({"cmd":"account","id":id,"field":cmd,"value":value}),
             "show" => json!({"cmd":"account","id":id,"field":cmd,"value":value=="true"}),
             "collapse" => json!({"cmd":cmd,"id":id,"value":value=="true"}),

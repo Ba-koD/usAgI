@@ -49,6 +49,8 @@ struct App {
     tray: Option<TrayIcon>,
     /// 메뉴 막대 항목을 누르면 여는 메뉴 (tray-icon에 넘기지 않고 직접 띄움: popup.rs)
     menu: Menu,
+    /// 화면 위젯을 우클릭하면 여는 메뉴 (표시 값은 화면 위젯 것을 바꿈)
+    card_menu: Menu,
     /// 사용량·계정·로그인·업데이트·설정 화면 처리 (Windows와 같은 usagi-core 코드)
     ctl: Controller,
     /// 다른 창 위에 떠 있는 카드 (켰을 때만)
@@ -155,6 +157,7 @@ pub fn run() {
         ctl: Controller::new(engine, Platform { name: "mac", repo: crate::updater::REPO, managed_update }),
         // 언어는 Controller::new가 정함 → 그다음에 만듦
         menu: base_menu(),
+        card_menu: base_menu(),
         screen: None,
         title_sig: String::new(),
         menu_sig: String::new(),
@@ -213,7 +216,7 @@ pub fn run() {
                 Action::Click => {
                     app.next_account(Target::Screen);
                 }
-                Action::Menu => crate::popup::show_at_mouse(&app.menu),
+                Action::Menu => crate::popup::show_at_mouse(&app.card_menu),
                 Action::OpenSettings => app.open_settings(),
             },
             // 실행 중에 Finder·Launchpad에서 다시 열면 설정 창 (Windows에서 한 번 더 실행할 때와 같음)
@@ -278,6 +281,7 @@ impl App {
                     self.menu_sig.clear();
                     if self.ctl.snap.is_none() {
                         self.menu = base_menu();
+                        self.card_menu = base_menu();
                     }
                 }
                 // 위젯 위치·모니터·중요 알림은 Windows 전용
@@ -332,26 +336,23 @@ impl App {
 
     // -------------------------------------------------------------- 메뉴 막대·메뉴
 
-    /// 메뉴 막대 줄 수 (설정 → 메뉴 막대 → 모양)
+    /// 메뉴 막대 줄 수 (설정 → 위젯 → 메뉴 막대)
     fn rows(&self) -> crate::title::Rows {
         crate::title::Rows::from_pref(&self.ctl.state().pref_str("menubarRows", "two"))
     }
 
-    fn time_mode(&self) -> bool {
-        self.ctl.time_mode()
-    }
-
     /// 그래프 값과, 둘 다 볼 때 뒤에 붙는 값. 남은 시간은 메뉴 막대에서 짧게(2h13m), 화면 위젯에서 전체(2시간 13분)
-    fn values(&self, acc: &str, m: &Meter, long: bool, now: f64) -> (String, Option<String>) {
+    fn values(&self, target: Target, acc: &str, m: &Meter, now: f64) -> (String, Option<String>) {
+        let long = target == Target::Screen;
         if !m.exact {
             return ("–".into(), None);
         }
         let time = || m.resets_at.filter(|&r| r > now).map(|r| if long { texts::fmt_hm(r - now) } else { texts::fmt_hm_short(r - now) }).unwrap_or_else(|| "–".into());
         let percent = || texts::fmt_usage(m.ratio, ui::meter_left(self.ctl.state(), &alert_key(acc, &m.label)));
-        match (self.ctl.both_mode(), self.ctl.time_first()) {
+        match (self.ctl.both_mode(target), self.ctl.time_first(target)) {
             (true, true) => (time(), Some(percent())),
             (true, false) => (percent(), Some(time())),
-            _ if self.time_mode() => (time(), None),
+            _ if self.ctl.time_mode(target) => (time(), None),
             _ => (percent(), None),
         }
     }
@@ -362,7 +363,7 @@ impl App {
         let long = target == Target::Screen;
         let Some(snap) = &self.ctl.snap else { return Vec::new() };
         let state = self.ctl.state();
-        let bars = state.pref_bool("bars", true);
+        let bars = self.ctl.bars(target);
         let mut parts = Vec::new();
         for acc in accounts::load(state).iter().filter(|a| a.show) {
             let Some(v) = view(snap, acc) else { continue };
@@ -371,7 +372,7 @@ impl App {
                 continue;
             }
             // Codex 대표 색은 흑백 로고라 메뉴 막대 밝기에 맞춘 색 (기본과 같음)
-            let ink = match ui::text_ink(state, &acc.id) {
+            let ink = match ui::text_ink(state, target, &acc.id) {
                 ui::TextInk::Plain => None,
                 ui::TextInk::Brand => usagi_core::logos::brand_color(v.id),
                 ui::TextInk::Custom(r, g, b) => Some((r, g, b)),
@@ -393,13 +394,13 @@ impl App {
                     let left = ui::meter_left(state, &alert_key(&acc.id, &m.label));
                     // 남은 양 기준이면 줄어드는 막대 (색은 사용량 기준 그대로, Windows 위젯과 같음)
                     let fill = if !m.exact { 0.0 } else if left { (1.0 - m.ratio).max(0.0) } else { m.ratio };
-                    let (value, second) = self.values(&acc.id, m, long, now);
+                    let (value, second) = self.values(target, &acc.id, m, now);
                     crate::title::Item {
                         label: if long { texts::widget_row_label(v.id, &m.label) } else { crate::title::short_label(&m.label) },
                         bar: bars.then_some(crate::title::Bar { fill, level: texts::level(m.ratio) }),
                         value,
                         second,
-                        time_first: if self.ctl.both_mode() { self.ctl.time_first() } else { self.time_mode() },
+                        time_first: if self.ctl.both_mode(target) { self.ctl.time_first(target) } else { self.ctl.time_mode(target) },
                     }
                 })
                 .collect();
@@ -410,7 +411,7 @@ impl App {
         parts
     }
 
-    /// 메뉴 막대나 화면 위젯에 보일 내용 (하나씩 볼 때의 지금 계정과 계정 점 포함)
+    /// 메뉴 막대나 화면 위젯에 보일 내용 (하나씩 볼 때의 계정 목록 포함)
     fn content(&self, target: Target) -> crate::title::Content {
         let mut parts = self.title_parts(target, time::now());
         let accounts: Vec<_> = parts.iter().map(|p| (p.id.as_str(), p.level)).collect();
@@ -460,23 +461,30 @@ impl App {
         }
 
         // ---- 메뉴: 명령만 (사용량은 메뉴 막대와 설정 창에서 봄)
-        let mode = self.ctl.toggle_mode_label();
+        let modes = Target::BOTH.map(|target| self.ctl.toggle_mode_label(target));
         let screen_on = usagi_core::screen_widget::enabled(self.ctl.state());
         // 언어도 넣어 둠: 바뀌면 항목 글자를 새 언어로 다시 만듦
-        let sig = format!("{mode}{screen_on}{}", usagi_core::i18n::lang().code());
+        let sig = format!("{modes:?}{screen_on}{}", usagi_core::i18n::lang().code());
         if sig == self.menu_sig {
             return;
         }
         self.menu_sig = sig;
+        self.menu = self.full_menu(Target::Bar);
+        self.card_menu = self.full_menu(Target::Screen);
+    }
+
+    /// `target`은 표시 값을 바꿀 위젯
+    fn full_menu(&self, target: Target) -> Menu {
+        let screen_on = usagi_core::screen_widget::enabled(self.ctl.state());
         let menu = Menu::new();
         let _ = menu.append(&MenuItem::with_id("settings", usagi_core::tr!("설정 열기…", "Open settings…"), true, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id("refresh", usagi_core::tr!("지금 새로고침", "Refresh now"), true, None));
-        let _ = menu.append(&MenuItem::with_id("mode", mode, true, None));
+        let _ = menu.append(&MenuItem::with_id(target.keys().mode, self.ctl.toggle_mode_label(target), true, None));
         let _ = menu.append(&CheckMenuItem::with_id("screenWidget", usagi_core::tr!("화면 위젯", "On-screen widget"), true, screen_on, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id("quit", usagi_core::tr!("usAgI 종료", "Quit usAgI"), true, None));
-        self.menu = menu;
+        menu
     }
 
     /// 화면 위젯을 설정대로 켜고 끄고, 내용과 자리를 맞춤
@@ -500,14 +508,14 @@ impl App {
 
     /// 메뉴 누름
     fn on_menu(&mut self, id: &str) {
+        if let Some(target) = Target::BOTH.into_iter().find(|t| t.keys().mode == id) {
+            let fx = self.ctl.toggle_mode(target);
+            return self.run(fx);
+        }
         match id {
             "quit" => self.exit = true,
             "settings" => self.open_settings(),
             "refresh" => self.ctl.refresh_all(),
-            "mode" => {
-                let fx = self.ctl.toggle_mode();
-                self.run(fx);
-            }
             "screenWidget" => {
                 let on = usagi_core::screen_widget::enabled(self.ctl.state());
                 let fx = self.ctl.set_pref("screenWidget", serde_json::json!(!on));
@@ -525,7 +533,7 @@ impl App {
         if self.next_account(Target::Bar) {
             return;
         }
-        let fx = self.ctl.toggle_mode();
+        let fx = self.ctl.toggle_mode(Target::Bar);
         self.run(fx);
     }
 
@@ -552,30 +560,37 @@ impl App {
         }
     }
 
-    /// macOS에서 읽는 값: 로그인할 때 실행, 메뉴 막대 미리 보기 (위젯 모니터·중요 알림은 없음)
+    /// macOS에서 읽는 값: 로그인할 때 실행, 위젯 미리 보기 (위젯 모니터·중요 알림은 없음)
     fn host_info(&self) -> HostInfo {
-        HostInfo { autostart: autostart_enabled(), widget_preview: self.menubar_preview(), ..HostInfo::default() }
+        HostInfo { autostart: autostart_enabled(), widget_preview: self.widget_preview(), ..HostInfo::default() }
     }
 
-    /// 설정 창 미리 보기: 지금 메뉴 막대 글자를 그림으로 (바뀌지 않았으면 그대로 두라는 표시만)
-    fn menubar_preview(&self) -> Option<serde_json::Value> {
+    /// 설정 창에서 보고 있는 메뉴 막대나 화면 위젯의 미리 보기 그림 (바뀌지 않았으면 그대로 두라는 표시만)
+    fn widget_preview(&self) -> Option<serde_json::Value> {
         use std::hash::{DefaultHasher, Hash, Hasher};
-        if !self.ctl.wants_widget_preview() {
+        let Some(target) = self.ctl.preview_target() else {
+            self.preview_sent.set(0);
+            return None;
+        };
+        let content = self.content(target);
+        if target == Target::Screen && content.parts.is_empty() {
             self.preview_sent.set(0);
             return None;
         }
-        let content = self.content(Target::Bar);
-        let rows = self.rows();
+        let (rows, zoom) = (self.rows(), usagi_core::screen_widget::zoom(self.ctl.state()));
         let dark = self.tray.as_ref().is_some_and(crate::title::is_dark);
         let mut h = DefaultHasher::new();
-        (content.sig(), rows, dark, usagi_core::i18n::lang().code()).hash(&mut h);
+        (target.keys().name, zoom.to_bits(), content.sig(), rows, dark, usagi_core::i18n::lang().code()).hash(&mut h);
         let key = h.finish() | 1;
         if self.preview_sent.get() == key {
             return Some(serde_json::json!({ "keep": true }));
         }
-        let p = crate::title::preview(&content, rows, dark)?;
+        let p = match target {
+            Target::Bar => crate::title::preview(&content, rows, dark)?,
+            Target::Screen => crate::screen_widget::preview(&content, zoom, dark)?,
+        };
         self.preview_sent.set(key);
-        Some(serde_json::json!({ "w": p.w, "h": p.h, "scale": p.scale, "light": !dark, "rgba": b64::encode(&p.rgba) }))
+        Some(serde_json::json!({ "target": target.keys().name, "w": p.w, "h": p.h, "scale": p.scale, "light": !dark, "rgba": b64::encode(&p.rgba) }))
     }
 
     fn push_settings(&self) {
@@ -625,7 +640,7 @@ pub fn notify(title: &str, msg: &str) {
     }
 }
 
-/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, one, screen, page=<계정 번호>)
+/// 디자인 확인용: 예시 값으로 메뉴 막대 미리 보기를 PNG로 (인자: 저장 경로, light, nobars, spent, time, both, timefirst, brand, loggedout, antigravity, one, screen, page=<계정 번호>, named)
 #[cfg(debug_assertions)]
 pub fn write_menubar_preview(args: &[String]) {
     use crate::title::{Bar, Item, Part};
@@ -661,7 +676,7 @@ pub fn write_menubar_preview(args: &[String]) {
     // 하나씩 보기: page=<지금 계정 번호>
     let mut content = crate::title::Content { parts, pages: None };
     if let Some(current) = args.iter().find_map(|a| a.strip_prefix("page=")).and_then(|v| v.parse::<usize>().ok()).filter(|p| *p < content.parts.len()) {
-        content.pages = Some(widget_graphs::Pages { current, levels: content.parts.iter().map(|p| p.level).collect() });
+        content.pages = Some(widget_graphs::Pages { current, name: if has("named") { "업무용 계정".into() } else { String::new() }, levels: content.parts.iter().map(|p| p.level).collect() });
         if !has("screen") {
             content.parts = vec![content.parts.swap_remove(current)];
         }
@@ -672,8 +687,12 @@ pub fn write_menubar_preview(args: &[String]) {
         return;
     };
     let mut px = p.rgba.clone();
+    // 화면 위젯 모서리 밖은 투명함: 바탕색 위에
     for c in px.chunks_exact_mut(4) {
-        c[3] = 255;
+        let inv = 255 - c[3] as u32;
+        for (c, bg) in c.iter_mut().zip([90, 120, 160, 255]) {
+            *c = (*c as u32 + bg * inv / 255).min(255) as u8;
+        }
     }
     match tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(p.w, p.h).unwrap()).map(|pm| pm.save_png(&path)) {
         Some(Ok(())) => println!("{path} {}x{}", p.w, p.h),

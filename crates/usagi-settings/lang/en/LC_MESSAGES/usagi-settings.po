@@ -242,91 +242,6 @@ msgctxt "SettingsView"
 msgid "오른쪽"
 msgstr "Right"
 
-#: ui/settings.slint:268
-msgctxt "SettingsView"
-msgid "표시 값"
-msgstr "Shown value"
-
-#: ui/settings.slint:268
-msgctxt "SettingsView"
-msgid "메뉴 막대 항목을 우클릭해도 전환 가능"
-msgstr "Can also be switched by right-clicking the menu bar item"
-
-#: ui/settings.slint:269
-msgctxt "SettingsView"
-msgid "퍼센트"
-msgstr "Percent"
-
-#: ui/settings.slint:269
-msgctxt "SettingsView"
-msgid "남은 시간"
-msgstr "Time left"
-
-#: ui/settings.slint:345
-msgctxt "SettingsView"
-msgid "둘 다"
-msgstr "Both"
-
-#: ui/settings.slint:344
-msgctxt "SettingsView"
-msgid "퍼센트와 시간을 나란히 표시"
-msgstr "Shows percent and time side by side"
-
-#: ui/settings.slint:348
-msgctxt "SettingsView"
-msgid "순서"
-msgstr "Order"
-
-#: ui/settings.slint:348
-msgctxt "SettingsView"
-msgid "앞의 값을 크게 표시. 우클릭해도 전환 가능"
-msgstr "The first value is larger. Right-clicking also switches"
-
-#: ui/settings.slint:349
-msgctxt "SettingsView"
-msgid "퍼센트 먼저"
-msgstr "Percent first"
-
-#: ui/settings.slint:349
-msgctxt "SettingsView"
-msgid "시간 먼저"
-msgstr "Time first"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
-msgid "글자 색"
-msgstr "Text color"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
-msgid "메뉴 막대 밝기에 맞춘 흰색·검은색"
-msgstr "White or black to match the menu bar"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
-msgid "작업 표시줄 밝기에 맞춘 흰색·검은색"
-msgstr "White or black to match the taskbar"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
-msgid "AI 플랫폼 대표 색. Codex는 흰색·검은색"
-msgstr "Brand color of each AI platform. Codex stays white or black"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
-msgid "밝기가 바뀌어도 고른 색 유지"
-msgstr "Same color on light and dark"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
-msgid "기본"
-msgstr "Default"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
-msgid "색"
-msgstr "Color"
-
 #: ui/settings.slint
 msgctxt "SettingsView"
 msgid "계정별 글자 색"
@@ -346,11 +261,6 @@ msgstr "Color (#RRGGBB)"
 msgctxt "AccountInk"
 msgid "{} 글자 색"
 msgstr "{} text color"
-
-#: ui/components.slint
-msgctxt "AccountInk"
-msgid "전체와 같게"
-msgstr "Overall"
 
 #: ui/components.slint
 msgctxt "AccountInk"
@@ -386,16 +296,6 @@ msgstr "1 row"
 msgctxt "SettingsView"
 msgid "2줄"
 msgstr "2 rows"
-
-#: ui/settings.slint:273
-msgctxt "SettingsView"
-msgid "막대 표시"
-msgstr "Show bars"
-
-#: ui/settings.slint:273
-msgctxt "SettingsView"
-msgid "끄면 라벨과 값만 표시"
-msgstr "When off, only labels and values are shown"
 
 #: ui/settings.slint:278
 msgctxt "SettingsView"
@@ -1364,16 +1264,6 @@ msgstr "Hard to see"
 
 #: ui/settings.slint
 msgctxt "SettingsView"
-msgid "작업 표시줄과 색이 비슷해 잘 안 보임"
-msgstr "Too close to the taskbar color to see well"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
-msgid "메뉴 막대와 색이 비슷해 잘 안 보임"
-msgstr "Too close to the menu bar color to see well"
-
-#: ui/settings.slint
-msgctxt "SettingsView"
 msgid "작업 표시줄 자리가 모자라 실제 위젯은 막대 없이 표시 중. 막대 길이나 그래프 수를 줄이면 막대 표시"
 msgstr "The taskbar is short on room, so the widget shows no bars. Shorter bars or fewer graphs bring them back"
 
@@ -1437,18 +1327,6 @@ msgid "다른 창 위에 항상 표시"
 msgstr "Always on top"
 
 msgctxt "SettingsView"
-msgid "작업 표시줄 위젯 미리 보기"
-msgstr "Taskbar widget preview"
-
-msgctxt "SettingsView"
-msgid "메뉴 막대 미리 보기"
-msgstr "Menu bar preview"
-
-msgctxt "SettingsView"
-msgid "공통 모양"
-msgstr "Shared appearance"
-
-msgctxt "SettingsView"
 msgid "남은 시간이 보일 때 적용 · 기본 {}px"
 msgstr "Length when showing time left · default {}px"
 
@@ -1459,18 +1337,6 @@ msgstr "Reset position"
 msgctxt "SettingsView"
 msgid "끌어서 이동. 더블클릭하면 설정, 우클릭하면 메뉴"
 msgstr "Drag to move. Double-click for settings, right-click for the menu"
-
-msgctxt "SettingsView"
-msgid "작업 표시줄과 다른 창 위에 사용량 표시"
-msgstr "Usage on the taskbar and on top of other windows"
-
-msgctxt "SettingsView"
-msgid "메뉴 막대와 다른 창 위에 사용량 표시"
-msgstr "Usage in the menu bar and on top of other windows"
-
-msgctxt "SettingsView"
-msgid "작업 표시줄 위젯을 우클릭해도 전환 가능"
-msgstr "Right-clicking the taskbar widget also switches"
 
 msgctxt "MeterCard"
 msgid "화면만"
@@ -1493,14 +1359,6 @@ msgid "{} 그래프 펼치기"
 msgstr "Expand {} graphs"
 
 msgctxt "GraphPicks"
-msgid "{} {} 표시"
-msgstr "Show {} in {}"
-
-msgctxt "GraphPicks"
-msgid "{} 화면 위젯 표시"
-msgstr "Show {} in the on-screen widget"
-
-msgctxt "GraphPicks"
 msgid "다시 표시"
 msgstr "Show again"
 
@@ -1513,53 +1371,169 @@ msgid "표시할 그래프"
 msgstr "Graphs to show"
 
 msgctxt "SettingsView"
-msgid "새 계정과 그래프는 모든 위젯에 자동 표시"
-msgstr "New accounts and graphs appear in every widget"
-
-msgctxt "SettingsView"
 msgid "작업 표시줄"
 msgstr "Taskbar"
 
 msgctxt "SettingsView"
-msgid "작업 표시줄 위젯, 화면 위젯, 표시할 그래프, 모양, 글자 색을 기본값으로 되돌림"
-msgstr "Resets the taskbar widget, on-screen widget, graphs to show, appearance and text colors to defaults"
+msgid "끌어서 이동. 우클릭하면 메뉴"
+msgstr "Drag to move. Right-click for the menu"
 
-msgctxt "SettingsView"
-msgid "메뉴 막대, 화면 위젯, 표시할 그래프, 모양, 글자 색을 기본값으로 되돌림"
-msgstr "Resets the menu bar, on-screen widget, graphs to show, appearance and text colors to defaults"
+msgctxt "CardPreview"
+msgid "위젯에 표시할 사용량 없음"
+msgstr "No usage to show in the widget"
 
-msgctxt "SettingsView"
+msgctxt "AccountInk"
+msgid "위젯과 같게"
+msgstr "Same as widget"
+
+msgctxt "WidgetLook"
+msgid "모양"
+msgstr "Appearance"
+
+msgctxt "WidgetLook"
 msgid "계정 보기"
 msgstr "Accounts"
 
-msgctxt "SettingsView"
-msgid "모두"
-msgstr "All"
-
-msgctxt "SettingsView"
-msgid "하나씩"
-msgstr "One at a time"
-
-msgctxt "SettingsView"
+msgctxt "WidgetLook"
 msgid "모든 계정을 함께 표시"
 msgstr "Shows every account together"
 
-msgctxt "SettingsView"
+msgctxt "WidgetLook"
+msgid "클릭하면 다음 계정. 아래 아이콘으로 지금 계정 표시"
+msgstr "Click for the next account. Icons at the bottom show which one"
+
+msgctxt "WidgetLook"
 msgid "클릭하면 다음 계정. 점은 계정별 사용량 색"
 msgstr "Click for the next account. Dots show each account's usage color"
 
-msgctxt "SettingsView"
+msgctxt "WidgetLook"
 msgid "우클릭하면 다음 계정. 점은 계정별 사용량 색"
 msgstr "Right-click for the next account. Dots show each account's usage color"
 
-msgctxt "SettingsView"
+msgctxt "WidgetLook"
+msgid "모두"
+msgstr "All"
+
+msgctxt "WidgetLook"
+msgid "하나씩"
+msgstr "One at a time"
+
+msgctxt "WidgetLook"
+msgid "표시 값"
+msgstr "Shown value"
+
+msgctxt "WidgetLook"
+msgid "퍼센트와 시간을 나란히 표시"
+msgstr "Shows percent and time side by side"
+
+msgctxt "WidgetLook"
 msgid "메뉴에서도 전환 가능"
 msgstr "The menu also switches"
 
-msgctxt "SettingsView"
+msgctxt "WidgetLook"
+msgid "작업 표시줄 위젯을 우클릭해도 전환 가능"
+msgstr "Right-clicking the taskbar widget also switches"
+
+msgctxt "WidgetLook"
+msgid "메뉴 막대 항목을 우클릭해도 전환 가능"
+msgstr "Can also be switched by right-clicking the menu bar item"
+
+msgctxt "WidgetLook"
+msgid "퍼센트"
+msgstr "Percent"
+
+msgctxt "WidgetLook"
+msgid "남은 시간"
+msgstr "Time left"
+
+msgctxt "WidgetLook"
+msgid "둘 다"
+msgstr "Both"
+
+msgctxt "WidgetLook"
+msgid "순서"
+msgstr "Order"
+
+msgctxt "WidgetLook"
+msgid "앞의 값을 크게 표시. 우클릭해도 전환 가능"
+msgstr "The first value is larger. Right-clicking also switches"
+
+msgctxt "WidgetLook"
 msgid "앞의 값을 크게 표시. 메뉴에서도 전환 가능"
 msgstr "The first value is larger. The menu also switches"
 
+msgctxt "WidgetLook"
+msgid "퍼센트 먼저"
+msgstr "Percent first"
+
+msgctxt "WidgetLook"
+msgid "시간 먼저"
+msgstr "Time first"
+
+msgctxt "WidgetLook"
+msgid "글자 색"
+msgstr "Text color"
+
+msgctxt "WidgetLook"
+msgid "위젯 바탕 밝기에 맞춘 흰색·검은색"
+msgstr "White or black to match the widget background"
+
+msgctxt "WidgetLook"
+msgid "AI 플랫폼 대표 색. Codex는 흰색·검은색"
+msgstr "Brand color of each AI platform. Codex stays white or black"
+
+msgctxt "WidgetLook"
+msgid "밝기가 바뀌어도 고른 색 유지"
+msgstr "Same color on light and dark"
+
+msgctxt "WidgetLook"
+msgid "기본"
+msgstr "Default"
+
+msgctxt "WidgetLook"
+msgid "자동"
+msgstr "Auto"
+
+msgctxt "WidgetLook"
+msgid "직접 입력"
+msgstr "Custom"
+
+msgctxt "WidgetLook"
+msgid "색"
+msgstr "Color"
+
+msgctxt "WidgetLook"
+msgid "위젯 바탕과 색이 비슷해 잘 안 보임"
+msgstr "Hard to see against the widget background"
+
+msgctxt "WidgetLook"
+msgid "막대 표시"
+msgstr "Show bars"
+
+msgctxt "WidgetLook"
+msgid "끄면 라벨과 값만 표시"
+msgstr "When off, only labels and values are shown"
+
+msgctxt "GraphPicks"
+msgid "{} 표시"
+msgstr "Show {}"
+
 msgctxt "SettingsView"
-msgid "끌어서 이동. 우클릭하면 메뉴"
-msgstr "Drag to move. Right-click for the menu"
+msgid "화면 위쪽 메뉴 막대에 표시"
+msgstr "In the menu bar at the top of the screen"
+
+msgctxt "SettingsView"
+msgid "표시할 그래프, 모양, 배치, 글자 색을 기본값으로 되돌림. 켜기·끄기와 다른 위젯 설정은 유지"
+msgstr "Resets graphs to show, appearance, layout and text colors to defaults. Keeps the on/off switch and the other widget's settings"
+
+msgctxt "SettingsView"
+msgid "{} 미리 보기"
+msgstr "{} preview"
+
+msgctxt "SettingsView"
+msgid "새 계정과 그래프는 자동으로 표시"
+msgstr "New accounts and graphs appear automatically"
+
+msgctxt "SettingsView"
+msgid "배치"
+msgstr "Layout"

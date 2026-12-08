@@ -995,7 +995,7 @@ mod tests {
     #[test]
     fn dots_take_the_same_room_whichever_account_is_shown() {
         let one = |pages| preview(&Content { pages, ..content(vec![vec![row("5시간", "2시간 13분", 0.5)]]) }, 1.0, 48, 0).w as f32;
-        let paged = |current| one(Some(Pages { current, levels: vec![Some(0), None, Some(2)] }));
+        let paged = |current| one(Some(Pages { current, name: String::new(), levels: vec![Some(0), None, Some(2)] }));
         assert_eq!((paged(0) - one(None), paged(2)), (PAGES_W, paged(0)));
     }
 
