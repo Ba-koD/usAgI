@@ -1,7 +1,53 @@
 # usAgI 개발 문서
 
-사용량을 어디서 받는지, 업데이트와 보안 처리, 빌드와 릴리스 방법, 코드 구조.
-프로그램 소개와 설치는 [README](../README.md) 참고.
+코드 구조와 빌드, 사용량을 어디서 받는지, 업데이트와 보안 처리, 리소스 측정과 릴리스 방법.
+프로그램 소개와 설치는 [README](../README.md), 사용법은 [사용 안내](GUIDE.md) 참고.
+
+[구조](#구조) · [빌드](#빌드) · [사용량 출처](#사용량-출처) · [로그](#로그) · [업데이트](#업데이트) · [보안](#보안) · [리소스 측정](#리소스-측정) · [릴리스 만들기](#릴리스-만들기)
+
+## 구조
+
+```
+crates/usagi-core       공통 로직 (사용량 읽기, 계정, 알림 판단, 문구, 상태 표시줄 명령)
+                        + 설정 화면 컨트롤러(controller.rs): 화면 상태와 모든 명령 처리
+                        + 업데이트 확인·받기·서명 검증(update), OS 프록시를 따르는 HTTPS(net)
+crates/usagi-settings   Windows·macOS 공용 Slint 설정 화면과 호스트 통신
+apps/usagi-win          Windows 앱 (작업 표시줄 위젯, 화면 위젯, 알림 영역, 받은 exe 바꾸기)
+apps/usagi-mac          macOS 앱 (메뉴 막대 로고 + 사용량 막대, 화면 위젯, 앱 자체 알림, 받은 .app 바꾸기)
+tools/usagi-sign        릴리스 서명 도구 (키 만들기, 서명, 확인)
+scripts                 포터블 패키지 · macOS 앱 묶기 · 설치 · 릴리스 · 서명 · 리소스 측정 스크립트
+packaging               업데이트 서명 공개 키, Homebrew Cask 틀
+```
+
+- 설정 화면: `crates/usagi-settings/ui/settings.slint`와 공용 컴포넌트
+- 명령 처리: 화면에서 온 명령은 모두 `usagi-core`의 `Controller`가 처리
+- 플랫폼 앱: 컨트롤러가 돌려준 일(`Effect`: 주소 열기, 알림, 시작 시 실행, 위젯·메뉴 막대 다시 그리기, 업데이트 받기·적용)만 실행
+- 화면 위젯: 설정과 자리 계산은 `usagi-core`의 `screen_widget.rs`, 창과 그림은 두 앱의 `screen_widget.rs`
+- Linux 추가 시 플랫폼 앱 부분만 구현
+
+## 빌드
+
+```powershell
+cargo test -p usagi-core
+cargo test -p usagi-core real_release -- --ignored  # 실제 GitHub 릴리스로 확인·받기·서명 검증 (네트워크)
+cargo build -p usagi-win -p usagi-settings  # 개발용(디버그), 두 파일을 같은 폴더에서 실행
+scripts\package-portable.ps1              # 로컬 포터블 묶음 dist\usAgI-portable-x.y.z.zip
+```
+
+Windows 배포용 `dist/release/usagi.exe`는 포터블 패키지 스크립트가 설정 실행 파일을 압축해 내장함. 릴리스 프로필로 빌드한 `usagi.exe`는 옆의 `usagi-settings.exe`를 실행하지 않으므로 패키지 스크립트로 묶어서 확인. macOS는 `bash scripts/package-mac.sh`가 본체와 설정 실행 파일을 같은 앱에 넣고 `dist/release/usAgI-mac.zip`을 생성함.
+
+빌드 프로필 (`Cargo.toml`)
+- `release`: 로컬 개발용. thin LTO라 다시 빌드가 빠름
+- 디버그 빌드와 `release` 빌드는 개발 빌드: 데이터 폴더(`usAgI-dev`), 로그인할 때 실행 등록 이름, 중복 실행 잠금이 실제 앱과 달라 함께 실행 가능하고, Claude Code 상태 표시줄은 바꾸지 않음 (Windows는 시작 메뉴·알림 등록도 하지 않고 설치 위치도 `usAgI-dev`). `dist`·`settings-release`는 `usagi-core`의 `debug-assertions`를 꺼서 실제 앱으로 빌드
+- `dist`: 배포용 본체. fat LTO + `codegen-units = 1`로 가장 작게 (패키지 스크립트·CI가 사용)
+- `settings-release`: 설정 창. 크기 우선(`opt-level = "z"`), 코드는 16개로 나눠 병렬 생성하고 링크 때 fat LTO로 다시 최적화
+
+테스트 빌드
+- 포터블 사본(exe 옆 `data\usagi.portable`)은 데이터 폴더마다 따로 실행되므로, 설치형을 그대로 둔 채 옆에서 띄워 확인 가능. data 폴더는 이 사용자만 쓸 수 있는 NTFS 폴더여야 함 (보안 참고)
+- `cargo build --release -p usagi-win --features mock`: 가짜 사용량만 보내는 화면 확인용 빌드 (CLI·네트워크·로그 읽기 없음, 자동 실행·알림 등록·업데이트·설치 위치로 옮기기는 건드리지 않음, 포터블 data 폴더가 있어야 실행. 옆의 `usagi-settings.exe` 사용)
+- `cargo build --release -p usagi-mac -p usagi-settings --features usagi-mac/mock`: 같은 화면 확인용 macOS 빌드. `<이름>.app` 옆 `<이름>.data` 폴더에 `usagi.portable`이 있어야 실행
+
+`USAGI_UPDATE_REPO=owner/name`을 지정하고 빌드하면 그 저장소에서 업데이트 수신 (릴리스 빌드는 자동 지정).
 
 ## 사용량 출처
 
@@ -11,6 +57,7 @@
 |---|---|---|
 | Claude | 파일 로그인으로 HTTPS 사용량 조회 또는 Claude Code의 `/usage`, 상태 표시줄 연결(사용 중 실시간) | 토큰 0, 5시간 창을 열지 않음 |
 | ChatGPT (Codex) | 파일 로그인으로 HTTPS 사용량 조회 또는 `codex app-server`의 `account/rateLimits/read`, `account/read` | 토큰 0 |
+| Antigravity | 실행 중인 Antigravity 앱이나 agy CLI의 로컬 서버, 없으면 `agy usage` | 모델 호출 없음 |
 
 - 요금제 표시: Claude는 Claude Code 프로필의 `organizationRateLimitTier`(예: Max 5x), ChatGPT는 Codex의 요금제 ID(prolite/pro/promax → Pro 100/200/500)
 - 로그인: 공식 `claude auth login`과 `codex login`이 처리. 세션이 만료되면 계정 카드의 **다시 로그인**으로 다시 연결
@@ -19,18 +66,38 @@
 - Claude Code 파일 로그인은 `user:profile` 권한이 있는 액세스 토큰으로 `api.anthropic.com`의 OAuth 사용량 응답을 한 번 읽음
 - 유효한 Claude 파일 세션이 있으면 시작과 설정창 열기 시 로그인 상태를 로컬에서 확인. 서버가 세션을 거부하면 CLI로 전환하고, 요청 제한 응답의 대기 시간 동안 사용량 갱신을 보류
 - OS 보안 저장소, 만료된 파일 로그인, 별도 백엔드 설정은 CLI 경로로 처리
-- HTTP 429는 계정별로 대기 시각을 저장. `Retry-After`를 최대 1시간까지 적용하고 유효한 값이 없으면 5분 대기
 - Codex 대체 프로필은 이메일과 ChatGPT 워크스페이스 ID가 모두 일치할 때 사용
 - Codex에서 기록된 연결 시각이 있으면 그 이후 시작된 세션의 로그만 사용. 세션 헤더로 시작 시각을 확인하고 현재 로그가 바뀌면 전체 탐색 사이에 그 파일만 다시 읽음
 - Claude 대체 프로필은 계정·조직을 조회 전후에 확인. 파일 로그인 경로는 확인한 액세스 토큰으로 요청하고, 대체 폴더의 로컬 기록은 합치지 않음
 
+### Antigravity
+
+- Google 로그인 토큰은 읽지 않음 (Antigravity 로그인을 다른 도구에서 쓰는 것은 Google 약관 위반)
+- 로컬 서버: localhost로만 연결. 포트와 CSRF 키는 `~/.gemini/antigravity/daemon/hub_*.json`
+- agy CLI: 떠 있는 서버가 없을 때만 실행 (한 번에 약 5초, 프로세스 약 170 MB). 1.5.23부터 `agy usage --output-format json`, 그 전 버전은 `agy -p /usage` (최소 1.1.11)
+- 한도는 모델 그룹마다 5시간·주간
+- 두 경로 모두 실패하면 **연결 오류**, 앱이나 CLI가 로그아웃 상태라고 답하면 **로그인 필요**
+
+### 요청 제한
+
+- HTTP 429는 계정별로 대기 시각을 저장. 첫 대기는 `Retry-After`(최대 1시간), 유효한 값이 없으면 5분. 제한이 이어지면 10분 → 20분 → 40분 → 60분
+- 기다리는 것은 사용량 API뿐이고 다른 경로로 계속 확인. Claude는 Claude Code가 최근에 받아 둔 값과 공식 CLI `/usage`, Codex는 공식 CLI(app-server). 받은 시각이 확인된 값만 표시
+- Claude CLI도 요청 제한으로 새 값을 받지 못하면 같은 방식으로 대기
+- Claude 사용량 서버는 로그인마다 요청 수를 제한 (문서화되지 않음). 2026년 12월 측정: 1분 주기는 10분마다 제한, 3분 주기는 제한 없음
+- 그래서 앱을 다시 시작해도 갱신 주기 안에 받은 값이 있으면 바로 다시 묻지 않고, 사용 크레딧·쿠폰은 다시 시작과 상관없이 1시간에 한 번만 조회
+
+## 로그
+
+설정 폴더의 `usagi.log` (`usagi-core`의 `event_log.rs`).
+
+- 기록: 시각, 계정 번호(`claude-1` 등), 요청 이름, HTTP 상태, 대기 시간, 걸린 시간
+- 기록하지 않음: 이메일, 이름, 조직 ID, 토큰, 파일 경로, 주소(URL), 서버 응답 내용, CLI 출력, 오류 문구
+- 앱 패닉: 위치(크레이트 안 파일·줄)와 경로·주소·이메일을 가린 문구 한 줄
+- 512KB를 넘으면 `usagi.log.1`로 옮겨 두 파일까지만 보관
+
 ## 업데이트
 
-설정 → 정보에서 **업데이트 확인**, **지금 업데이트**, **자동 업데이트**(기본 켜짐) 선택.
-
-- **업데이트 확인**: 확인만 함. 새 버전이 있으면 **지금 업데이트** 단추를 띄움 (자동 업데이트가 켜져 있어도 받지 않음)
-- **지금 업데이트**: 받고 검증한 뒤 바로 설치하고 다시 시작 (설정 창이 열려 있어도 기다리지 않음). 미리 받아 둔 버전이면 바로 설치
-- **자동 업데이트**: 백그라운드 확인에서 새 버전을 미리 받아 두고, 설정 창이 열려 있으면 닫을 때 설치
+단추와 자동 업데이트의 동작은 [사용 안내](GUIDE.md#업데이트) 참고. 받고 설치하는 순서:
 
 1. GitHub 최신 릴리스 확인
 2. 새 버전이면 이 저장소의 릴리스 파일 내려받기 (Windows `usagi.exe`, macOS `usAgI-mac.zip`)
@@ -77,7 +144,7 @@ minisign -Vm usagi.exe -p packaging/usagi-update.pub
 
 - **로그인·토큰**: 공식 CLI가 관리. 직접 조회는 액세스 토큰을 메모리에서 읽어 해당 제공자의 고정 HTTPS 주소로 보냄. 토큰 파일 쓰기와 갱신은 CLI가 담당
 - **프로필 폴더**: usAgI가 계정마다 만드는 폴더는 이 사용자만 접근 (Windows는 상속 권한 차단, macOS는 0700)
-- **네트워크**: Claude·Codex 사용량 조회, GitHub 업데이트 확인·내려받기
+- **네트워크**: Claude·Codex 사용량 조회, GitHub 업데이트 확인·내려받기. Antigravity는 이 PC의 로컬 서버(localhost)에만 연결
 - **프록시**: 모든 HTTPS 요청이 OS 설정을 따름 (`usagi-core`의 `net`). 환경 변수 `HTTPS_PROXY`·`ALL_PROXY`(`NO_PROXY` 포함)가 있으면 우선, 없으면 Windows 인터넷 옵션(수동 프록시·예외 목록·PAC 주소·자동 검색), macOS 네트워크 설정(수동 프록시·예외 목록·PAC). 루프백 주소는 늘 직접. 프록시 조회 결과는 주소마다 10분 기억
   - `http://` 프록시만 씀. `https://` 프록시는 목적지와의 TLS가 생략돼 토큰이 프록시에 평문으로 가므로 쓰지 않고, SOCKS도 지원하지 않음. 이런 설정만 있으면 직접 연결로 우회하지 않고 요청을 보내지 않음
   - PAC가 여러 경로를 주면 연결이 안 될 때 다음 경로로 (앞에서 최대 4개). PAC에는 `스킴://호스트/`만 넘김
@@ -117,30 +184,6 @@ Windows `usagi.exe`는 설치 없이 내려받기 폴더에서 바로 실행하�
   - 넘기기: 설치 위치에 usAgI가 있는데 내려받기·임시 폴더 사본이 뜨면 이어받기로 설치 위치 사본을 띄우고 끝냄. 설치 위치 사본이 더 오래됐으면 먼저 덮어씀 (실행 중이라 못 바꾸면 넘기지 않음)
   - 시작할 때 설치 위치 사본은 내려받기·임시 폴더 사본을 가리키는 등록을 넘겨받고(대상 파일이 없어졌어도), 그다음 대상 exe가 없어진 로그온 작업·Run 값·시작 메뉴 바로 가기를 지움. Windows는 이 정리를 짧게 실행되는 도우미(`usagi.exe --refresh-registration`, `registration.rs`)에서 처리 (셸·작업 스케줄러 COM이 본체 메모리에 남지 않게). 상태 표시줄은 지금 위치로 다시 걸거나, 걸 수 없으면 원래 상태 표시줄로 되돌림
 - **로그온 작업 XML**: `schtasks /XML`에 넘기는 파일은 임시 폴더에 임의 이름으로 새로 만들고(같은 이름의 파일·링크를 열지 않음) 등록 후 지움
-
-## 빌드
-
-```powershell
-cargo test -p usagi-core
-cargo test -p usagi-core real_release -- --ignored  # 실제 GitHub 릴리스로 확인·받기·서명 검증 (네트워크)
-cargo build -p usagi-win -p usagi-settings  # 개발용(디버그), 두 파일을 같은 폴더에서 실행
-scripts\package-portable.ps1              # 로컬 포터블 묶음 dist\usAgI-portable-x.y.z.zip
-```
-
-Windows 배포용 `dist/release/usagi.exe`는 포터블 패키지 스크립트가 설정 실행 파일을 압축해 내장함. 릴리스 프로필로 빌드한 `usagi.exe`는 옆의 `usagi-settings.exe`를 실행하지 않으므로 패키지 스크립트로 묶어서 확인. macOS는 `bash scripts/package-mac.sh`가 본체와 설정 실행 파일을 같은 앱에 넣고 `dist/release/usAgI-mac.zip`을 생성함.
-
-빌드 프로필 (`Cargo.toml`)
-- `release`: 로컬 개발용. thin LTO라 다시 빌드가 빠름
-- 디버그 빌드와 `release` 빌드는 개발 빌드: 데이터 폴더(`usAgI-dev`), 로그인할 때 실행 등록 이름, 중복 실행 잠금이 실제 앱과 달라 함께 실행 가능하고, Claude Code 상태 표시줄은 바꾸지 않음 (Windows는 시작 메뉴·알림 등록도 하지 않고 설치 위치도 `usAgI-dev`). `dist`·`settings-release`는 `usagi-core`의 `debug-assertions`를 꺼서 실제 앱으로 빌드
-- `dist`: 배포용 본체. fat LTO + `codegen-units = 1`로 가장 작게 (패키지 스크립트·CI가 사용)
-- `settings-release`: 설정 창. 크기 우선(`opt-level = "z"`), 코드는 16개로 나눠 병렬 생성하고 링크 때 fat LTO로 다시 최적화
-
-테스트 빌드
-- 포터블 사본(exe 옆 `data\usagi.portable`)은 데이터 폴더마다 따로 실행되므로, 설치형을 그대로 둔 채 옆에서 띄워 확인 가능. data 폴더는 이 사용자만 쓸 수 있는 NTFS 폴더여야 함 (보안 참고)
-- `cargo build --release -p usagi-win --features mock`: 가짜 사용량만 보내는 화면 확인용 빌드 (CLI·네트워크·로그 읽기 없음, 자동 실행·알림 등록·업데이트·설치 위치로 옮기기는 건드리지 않음, 포터블 data 폴더가 있어야 실행. 옆의 `usagi-settings.exe` 사용)
-- `cargo build --release -p usagi-mac -p usagi-settings --features usagi-mac/mock`: 같은 화면 확인용 macOS 빌드. `<이름>.app` 옆 `<이름>.data` 폴더에 `usagi.portable`이 있어야 실행
-
-`USAGI_UPDATE_REPO=owner/name`을 지정하고 빌드하면 그 저장소에서 업데이트 수신 (릴리스 빌드는 자동 지정).
 
 ## 리소스 측정
 
@@ -197,6 +240,20 @@ Get-Content "$env:USERPROFILE\.usagi\update-signing.key" -Raw | gh secret set UP
 
 0.3.0은 기존 앱도 자동 업데이트할 수 있도록 `usagi.exe`와 `usAgI-mac.zip`의 `.sha256`·`.minisig`를 함께 첨부. 0.3.1부터 검증 정보는 본문에만 게시. 0.3.0을 지나친 0.2.1 이하 앱은 한 번 수동 업데이트 필요. 설치 스크립트는 릴리스 본문에서 SHA-256과 서명을 읽고, 이전 릴리스는 첨부를 사용.
 
+| 릴리스 파일 | 쓰는 곳 |
+|---|---|
+| `usagi.exe` | Windows 다운로드·자동 업데이트 |
+| `usAgI-mac.zip` | Mac 직접 다운로드·Homebrew·설치 스크립트·자동 업데이트 |
+
+### CI와 캐시
+
+- main 푸시와 PR: `ci.yml`이 세 OS에서 테스트와 컴파일 확인만 실행 (2~3분). 릴리스 빌드는 버전을 올린 커밋에서 한 번만 실행
+- 캐시: 릴리스 빌드가 main에서 돌아 의존성 캐시를 main에 저장하고, 다음 릴리스가 그 캐시를 받아 씀 (태그에서 만든 캐시는 다른 태그가 못 읽어서 예전 구조는 매번 처음부터 빌드하기 쉬웠음). 캐시를 미리 데우는 수동 실행은 필요 없음
+- 캐시 저장: `scripts/ci-deps-hash.sh`의 의존성 지문(외부 의존성·기능·프로필·Rust 버전, 우리 버전 번호 제외)이 지난번과 같으면 큰 캐시를 다시 올리지 않음. 버전만 올린 릴리스는 작업마다 업로드 시간을 아낌
+- `release.yml`은 `Cargo.toml`·`Cargo.lock`이 바뀐 main 푸시에서만 실행. 의존성만 바뀐 푸시는 빌드만 해서 캐시를 미리 새로 만듦 (게시 안 함)
+- 테스트·컴파일 확인은 디버그 정보 없이(`CARGO_PROFILE_DEV_DEBUG=0`) 빌드해서 빠르고 캐시가 작음
+- 수동 실행(Actions → Build & Release → **Run workflow**)은 빌드만 하고, 실행 페이지에서 산출물과 `timings-*` 컴파일 리포트를 7일간 확인 가능. main에서 **publish**를 켜면 아직 게시하지 않은 버전을 게시. **save_cache**를 켜면 main이 아닌 브랜치에도 의존성 캐시를 저장 (그 브랜치에서만 읽힘, 캐시 효과 확인용)
+
 ### 서명 키 교체
 
 지금은 키가 하나(온라인 키 A, `release-signing` 환경)뿐이라 A를 잃거나 유출되면 설치본을 새 키로 옮길 방법이 없음 (모두 수동 재설치). 그래서 오프라인 예비 키를 미리 앱에 넣어 두는 계획:
@@ -252,34 +309,3 @@ Get-Content "$env:USERPROFILE\.usagi\update-signing.key" -Raw | gh secret set UP
 확인: `gh api repos/Ba-koD/usAgI/environments`, `gh api repos/Ba-koD/usAgI/rulesets`, `gh secret list -R Ba-koD/usAgI` (저장소 수준에 `UPDATE_SIGNING_KEY`가 없어야 함).
 
 저장소를 다시 만들 때: 서명 키를 등록하기 전에 게시가 돌지 않도록 Actions를 끈 채 `main`과 태그를 올리면, Actions를 켠 뒤에도 워크플로가 등록되지 않아 수동 실행이 안 됨. 워크플로 파일이 바뀐 커밋을 `main`에 올려야 등록됨 (문서만 바뀐 커밋으로는 안 됨). 릴리스는 예전 제목·본문·파일 그대로 오래된 순서로 다시 만들고 마지막 버전만 최신으로 지정 (본문의 체크섬·서명이 그대로라 설치본의 업데이트 확인은 영향 없음)
-
-- main 푸시와 PR: `ci.yml`이 세 OS에서 테스트와 컴파일 확인만 실행 (2~3분). 릴리스 빌드는 버전을 올린 커밋에서 한 번만 실행
-- 캐시: 릴리스 빌드가 main에서 돌아 의존성 캐시를 main에 저장하고, 다음 릴리스가 그 캐시를 받아 씀 (태그에서 만든 캐시는 다른 태그가 못 읽어서 예전 구조는 매번 처음부터 빌드하기 쉬웠음). 캐시를 미리 데우는 수동 실행은 필요 없음
-- 캐시 저장: `scripts/ci-deps-hash.sh`의 의존성 지문(외부 의존성·기능·프로필·Rust 버전, 우리 버전 번호 제외)이 지난번과 같으면 큰 캐시를 다시 올리지 않음. 버전만 올린 릴리스는 작업마다 업로드 시간을 아낌
-- `release.yml`은 `Cargo.toml`·`Cargo.lock`이 바뀐 main 푸시에서만 실행. 의존성만 바뀐 푸시는 빌드만 해서 캐시를 미리 새로 만듦 (게시 안 함)
-- 테스트·컴파일 확인은 디버그 정보 없이(`CARGO_PROFILE_DEV_DEBUG=0`) 빌드해서 빠르고 캐시가 작음
-- 수동 실행(Actions → Build & Release → **Run workflow**)은 빌드만 하고, 실행 페이지에서 산출물과 `timings-*` 컴파일 리포트를 7일간 확인 가능. main에서 **publish**를 켜면 아직 게시하지 않은 버전을 게시. **save_cache**를 켜면 main이 아닌 브랜치에도 의존성 캐시를 저장 (그 브랜치에서만 읽힘, 캐시 효과 확인용)
-
-| 릴리스 파일 | 쓰는 곳 |
-|---|---|
-| `usagi.exe` | Windows 다운로드·자동 업데이트 |
-| `usAgI-mac.zip` | Mac 직접 다운로드·Homebrew·설치 스크립트·자동 업데이트 |
-
-## 구조
-
-```
-crates/usagi-core       공통 로직 (사용량 읽기, 계정, 알림 판단, 문구, 상태 표시줄 명령)
-                        + 설정 화면 컨트롤러(controller.rs): 화면 상태와 모든 명령 처리
-                        + 업데이트 확인·받기·서명 검증(update), OS 프록시를 따르는 HTTPS(net)
-crates/usagi-settings   Windows·macOS 공용 Slint 설정 화면과 호스트 통신
-apps/usagi-win          Windows 앱 (작업 표시줄 위젯, 알림 영역, 받은 exe 바꾸기)
-apps/usagi-mac          macOS 앱 (메뉴 막대 로고 + 사용량 막대, 앱 자체 알림, 받은 .app 바꾸기)
-tools/usagi-sign        릴리스 서명 도구 (키 만들기, 서명, 확인)
-scripts                 포터블 패키지 · macOS 앱 묶기 · 설치 · 릴리스 · 서명 · 리소스 측정 스크립트
-packaging               업데이트 서명 공개 키, Homebrew Cask 틀
-```
-
-- 설정 화면: `crates/usagi-settings/ui/settings.slint`와 공용 컴포넌트
-- 명령 처리: 화면에서 온 명령은 모두 `usagi-core`의 `Controller`가 처리
-- 플랫폼 앱: 컨트롤러가 돌려준 일(`Effect`: 주소 열기, 알림, 시작 시 실행, 위젯·메뉴 막대 다시 그리기, 업데이트 받기·적용)만 실행
-- Linux 추가 시 플랫폼 앱 부분만 구현
