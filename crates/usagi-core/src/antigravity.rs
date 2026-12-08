@@ -666,10 +666,13 @@ fn cli_result(out: &str, err: &str) -> Result<Vec<AgyGroup>, CliError> {
 }
 
 /// 로그인하라는 답인지. 인터넷이 끊기면 agy가 로그인돼 있어도 "timed out waiting for authentication"이라고 하므로
-/// 연결 실패의 글은 로그아웃으로 보지 않음
+/// 연결 실패의 글은 로그아웃으로 보지 않음. Windows는 오류 설명이 시스템 언어로 나올 수 있어 앞에 붙는 소켓 함수 이름으로도 구분
 fn asks_sign_in(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
-    let offline = ["timed out", "timeout", "deadline exceeded", "dial tcp", "no such host", "connection refused", "connection reset", "unreachable", "no route to host"];
+    let offline = [
+        "timed out", "timeout", "deadline exceeded", "dial tcp", "read tcp", "write tcp", "no such host", "connection refused", "connection reset",
+        "unreachable", "no route to host", "forcibly closed", "actively refused", "connectex", "wsarecv", "wsasend", "getaddrinfow",
+    ];
     !offline.iter().any(|w| text.contains(w)) && ["sign in", "log in", "login", "not logged in", "authenticat"].iter().any(|w| text.contains(w))
 }
 
@@ -957,6 +960,14 @@ mod tests {
         assert_eq!(cli_result("", "Error: network is unreachable\n"), Err(CliError::Failed));
         // 로그인돼 있어도 인터넷이 끊기면 나오는 글 (agy 1.5.23)
         assert_eq!(cli_result("", "Error: timed out waiting for authentication\n"), Err(CliError::Failed));
+        // Windows의 연결 실패 (영어, 한국어 설명)
+        for offline in [
+            "Error: failed to authenticate: An existing connection was forcibly closed by the remote host.\n",
+            "Error: failed to authenticate: wsarecv: 현재 연결은 원격 호스트에 의해 강제로 끊겼습니다.\n",
+            "Error: login check failed: connectex: 대상 컴퓨터에서 연결을 거부했으므로 연결하지 못했습니다.\n",
+        ] {
+            assert_eq!(cli_result("", offline), Err(CliError::Failed), "{offline}");
+        }
         assert_eq!(cli_result("", "Error: authentication required. Run 'agy' to log in, then retry.\n"), Err(CliError::LoggedOut));
         assert_eq!(cli_result(&report.to_string(), signed_out).map(|g| g.len()), Ok(1));
     }
