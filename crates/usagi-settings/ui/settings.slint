@@ -2,7 +2,7 @@ import { FocusOut, Motion, Theme, CenterItem, NavItem, UiButton, Segments, Toggl
 export { Motion } from "style.slint";
 import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import { RuleEditor } from "rule-editor.slint";
-import { Account, AccountCard, AlertCard, LookPane, PlaceCard, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle, PeopleIcon, SideIcon, ThemeIcon } from "components.slint";
+import { Account, AccountCard, AlertCard, LookPane, PlaceCard, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle, PeopleIcon, SideIcon, BellIcon, ThemeIcon } from "components.slint";
 export { Account, Look, MonitorPick, Shot, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Widgets } from "components.slint";
 
 export struct Preferences {
@@ -323,7 +323,10 @@ export component SettingsView inherits Window {
                         if root.page == 2: Group {
                             // 알림 받기 + 하위 항목(방해 금지 중에도 알림). 알림을 끄면 하위 항목을 접음
                             VerticalLayout {
-                                PrefToggle { icon: @image-url("icons/alerts.svg"); title: @tr("알림 받기"); subtitle: @tr("끄면 usAgI 알림이 모두 꺼짐"); key: "notify"; checked: root.prefs.notify; }
+                                HorizontalLayout { spacing: Theme.gap-l;
+                                    CenterItem { BellIcon { on: root.prefs.notify; } }
+                                    PrefToggle { title: @tr("알림 받기"); subtitle: @tr("끄면 usAgI 알림이 모두 꺼짐"); key: "notify"; checked: root.prefs.notify; }
+                                }
                                 if root.windows && root.prefs.urgent-supported: Fold { k: root.notify-k; gap: 8px;
                                     SubToggle { title: @tr("방해 금지 중에도 알림"); subtitle: @tr("Windows 중요 알림으로 보내 방해 금지 중에도 표시");
                                         key: "urgent"; checked: root.prefs.urgent; }

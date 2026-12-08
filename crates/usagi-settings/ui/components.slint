@@ -699,6 +699,23 @@ export component Banner inherits Rectangle {
     }
 }
 
+// 알림 종. 끄면 빗금이 왼쪽 위에서 오른쪽 아래로 그어지고, 켜면 되돌아감
+export component BellIcon inherits Rectangle {
+    in property <bool> on;
+    in property <length> size: 18px;
+    in property <color> tint: Theme.sub;
+    private property <float> k: root.on ? 0 : 1;
+    animate k { duration: 240ms; easing: ease-in-out; }
+    // 빗금이 닿은 곳 (화면 픽셀에 맞춤)
+    private property <length> dot: 1phx;
+    private property <length> cut: round(root.size * root.k / root.dot) * root.dot;
+    width: root.size; height: root.size;
+    Rectangle { x: 0; width: root.cut; height: root.size; clip: true;
+        Image { x: 0; y: 0; width: root.size; height: root.size; source: @image-url("icons/bell-off.svg"); colorize: root.tint; } }
+    Rectangle { x: root.cut; width: root.size - root.cut; height: root.size; clip: true;
+        Image { x: -root.cut; y: 0; width: root.size; height: root.size; source: @image-url("icons/alerts.svg"); colorize: root.tint; } }
+}
+
 export component SettingRow inherits HorizontalLayout {
     in property <string> title; in property <string> subtitle;
     in property <image> icon;
@@ -1095,9 +1112,7 @@ component ExpiryButton inherits ClickTarget {
     animate background, border-color { duration: 120ms; }
     clicked => { pop.show(); }
     HorizontalLayout { padding-left: 9px; padding-right: 11px; spacing: 5px;
-        CenterItem { Image { width: 14px; height: 14px;
-            source: root.live ? @image-url("icons/alerts.svg") : @image-url("icons/bell-off.svg");
-            colorize: root.live ? Theme.accent : root.global ? Theme.faint : Theme.sub; } }
+        CenterItem { BellIcon { size: 14px; on: root.live; tint: root.live ? Theme.accent : root.global ? Theme.faint : Theme.sub; } }
         Text { text: @tr("만료 알림"); font-size: Theme.size-small; color: root.live ? Theme.ink : root.global ? Theme.faint : Theme.sub; vertical-alignment: center; }
     }
     // 단추 오른쪽 끝에 맞춰 아래로 펼침 (카드 오른쪽 끝을 넘지 않게)
@@ -1110,7 +1125,7 @@ component ExpiryButton inherits ClickTarget {
                 HorizontalLayout { padding-left: 16px; padding-right: 12px; padding-top: 14px; padding-bottom: 6px; spacing: 10px;
                     CenterItem { Rectangle { width: 34px; height: 34px; border-radius: 10px;
                         background: root.live ? Theme.accent.with-alpha(0.14) : Theme.track;
-                        Image { width: 18px; height: 18px; source: @image-url("icons/alerts.svg"); colorize: root.live ? Theme.accent : Theme.faint; }
+                        BellIcon { on: root.live; tint: root.live ? Theme.accent : Theme.faint; }
                     } }
                     VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 4px;
                         Caption { text: @tr("만료 알림"); font-size: 14.5px; font-weight: 600; }
@@ -1239,7 +1254,7 @@ component BellToggle inherits ClickTarget {
     border-color: root.on ? root.tint.with-alpha(0.4) : Theme.line2;
     background: root.on ? root.tint.with-alpha(root.hovered ? 0.18 : 0.12) : root.hovered ? Theme.track : transparent;
     animate background { duration: 120ms; }
-    Image { width: 16px; height: 16px; source: root.on ? @image-url("icons/alerts.svg") : @image-url("icons/bell-off.svg"); colorize: root.on ? root.tint : Theme.faint; }
+    BellIcon { size: 16px; on: root.on; tint: root.on ? root.tint : Theme.faint; }
 }
 
 component CompoundChip inherits ClickTarget {
@@ -2243,7 +2258,7 @@ component LookRows inherits VerticalLayout {
     // 한 계정에 표시하는 그래프 수 (줄 수가 이보다 많으면 알림)
     in property <int> graphs;
     in property <bool> small;
-    // 구분선, 아이콘, 설명 없이 (계정·그래프, 좁은 창의 전체)
+    // 구분선과 설명 없이 (계정·그래프, 좁은 창의 전체)
     in property <bool> flat;
     private property <bool> top: root.id == "" && !root.flat;
     private property <int> ink-mode: root.look.ink == "brand" ? 1 : root.look.ink == "plain" || root.look.ink == "" ? 0 : 2;
@@ -2253,14 +2268,17 @@ component LookRows inherits VerticalLayout {
         : @tr("작업 표시줄 자리가 모자라 위젯이 숨겨진 상태. 그래프 수를 줄이면 표시");
     private property <float> both-k: root.look.show >= 2 ? 1 : 0;
     private property <float> ink-k: root.ink-mode == 2 ? 1 : 0;
-    private property <length> indent: root.top ? 34px : 0px;
+    // 좁은 창
+    private property <bool> tight: root.flat && root.small;
+    private property <length> gap: root.tight ? 8px : Theme.gap-l;
+    private property <length> indent: 18px + root.gap;
     animate both-k, ink-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     function set(key: string, value: string) { Actions.look(root.id, Widgets.target, key, value, false); }
     spacing: root.top ? 12px : 5px;
     // 둘 다 볼 때만 순서를 고름 (앞의 값이 크고 진함)
     VerticalLayout {
-        HorizontalLayout { spacing: Theme.gap-l;
-            if root.top: CenterItem { ValueIcon { show: root.look.show; } }
+        HorizontalLayout { spacing: root.gap;
+            CenterItem { ValueIcon { show: root.look.show; } }
             SettingRow { title: @tr("표시 값");
                 subtitle: !root.top ? ""
                     : Widgets.card ? @tr("화면 위젯을 우클릭해도 전환 가능") : Widgets.windows ? @tr("작업 표시줄 위젯을 우클릭해도 전환 가능") : @tr("메뉴 막대 위젯을 우클릭해도 전환 가능");
@@ -2268,15 +2286,15 @@ component LookRows inherits VerticalLayout {
                     selected(i) => { if i != self.index { root.set("show", i == 0 ? "percent" : i == 1 ? "time" : "both"); } } } }
         }
         Fold { k: root.both-k; gap: 4px;
-            SettingRow { padding-left: root.indent; title: @tr("순서"); subtitle: @tr("앞의 값을 크게 표시");
+            SettingRow { padding-left: root.indent; title: @tr("순서"); subtitle: root.tight ? "" : @tr("앞의 값을 크게 표시");
                 Segments { enabled: root.enabled; options: [@tr("퍼센트 먼저"), @tr("시간 먼저")]; index: root.look.show == 3 ? 1 : 0;
                     selected(i) => { root.set("order", i == 0 ? "percent" : "time"); } } }
         }
     }
     Rule { visible: !root.flat; }
     VerticalLayout {
-        HorizontalLayout { spacing: Theme.gap-l;
-            if root.top: CenterItem { InkIcon { ink: root.ink-mode == 2 ? root.look.ink-color : Theme.sub; } }
+        HorizontalLayout { spacing: root.gap;
+            CenterItem { InkIcon { ink: root.ink-mode == 2 ? root.look.ink-color : Theme.sub; } }
             SettingRow { title: @tr("글자 색");
                 subtitle: !root.top ? "" : root.ink-mode == 0 ? @tr("위젯 바탕 밝기에 맞춘 흰색·검은색") : root.ink-mode == 1 ? @tr("AI 플랫폼 대표 색. Codex는 흰색·검은색") : @tr("밝기가 바뀌어도 고른 색 유지");
                 // 직접 입력은 지금 바탕에서 잘 보이는 색부터
@@ -2292,22 +2310,25 @@ component LookRows inherits VerticalLayout {
     }
     Rule { visible: !root.flat; }
     VerticalLayout { spacing: Theme.gap-s;
-        SettingRow { icon: root.top ? @image-url("icons/bars.svg") : @image-url(""); title: @tr("막대");
-            subtitle: !root.top ? "" : Widgets.card ? @tr("끄면 라벨과 값만 표시") : !Widgets.windows ? @tr("왼쪽 끝은 끔 · 자리가 모자라면 macOS가 항목을 숨김")
-                : root.look.show == 0 ? @tr("왼쪽 끝은 끔 · 길이는 남은 시간이 보일 때 적용") : @tr("왼쪽 끝은 끔 · 기본 {}px", Widgets.bar-default);
-            if Widgets.card: Toggle { label: @tr("막대"); checked: root.look.bars; enabled: root.enabled; clicked => { root.set("bars", !root.look.bars ? "true" : "false"); } }
-            if !Widgets.card: BarInput { length: root.look.bars ? root.look.bar-px : 0; enabled: root.enabled; track: root.small ? 110px : 170px;
-                preview(v, active) => { if active { Actions.look(root.id, "bar", "barPx", "" + v, true); } else { Actions.draft("", 0); } }
-                commit(v) => { root.set("barPx", "" + v); }
-                restore => { root.set("bars", "true"); } }
+        HorizontalLayout { spacing: root.gap;
+            CenterItem { Image { width: 18px; height: 18px; source: @image-url("icons/bars.svg"); colorize: Theme.sub; } }
+            SettingRow { title: @tr("막대");
+                subtitle: !root.top ? "" : Widgets.card ? @tr("끄면 라벨과 값만 표시") : !Widgets.windows ? @tr("왼쪽 끝은 끔 · 자리가 모자라면 macOS가 항목을 숨김")
+                    : root.look.show == 0 ? @tr("왼쪽 끝은 끔 · 길이는 남은 시간이 보일 때 적용") : @tr("왼쪽 끝은 끔 · 기본 {}px", Widgets.bar-default);
+                if Widgets.card: Toggle { label: @tr("막대"); checked: root.look.bars; enabled: root.enabled; clicked => { root.set("bars", !root.look.bars ? "true" : "false"); } }
+                if !Widgets.card: BarInput { length: root.look.bars ? root.look.bar-px : 0; enabled: root.enabled; track: root.tight ? 80px : root.small ? 110px : 170px;
+                    preview(v, active) => { if active { Actions.look(root.id, "bar", "barPx", "" + v, true); } else { Actions.draft("", 0); } }
+                    commit(v) => { root.set("barPx", "" + v); }
+                    restore => { root.set("bars", "true"); } }
+            }
         }
         // 미리 보기와 실제 위젯이 다른 이유 (막대 길이를 끄는 동안 슬라이더가 밀리지 않게 그 아래)
         if !Widgets.card && Widgets.squeezed: HorizontalLayout { padding-left: root.indent;
             Hint { color: Theme.warn; text: Widgets.squeeze-some ? @tr("일부 모니터: {}", root.squeeze-text) : root.squeeze-text; } }
     }
     if !root.single: Rule { visible: !root.flat; }
-    if !root.single: HorizontalLayout { spacing: Theme.gap-l;
-        if root.top: CenterItem { RowsIcon { rows: root.look.rows; } }
+    if !root.single: HorizontalLayout { spacing: root.gap;
+        CenterItem { RowsIcon { rows: root.look.rows; } }
         SettingRow { title: @tr("줄 수");
             subtitle: root.graphs > 0 && root.look.rows > root.graphs ? (root.top ? @tr("한 계정에 표시하는 그래프가 최대 {}개라 그만큼만 쌓음", root.graphs) : @tr("표시하는 그래프가 {}개라 그만큼만 쌓음", root.graphs))
                 : !root.top ? "" : Widgets.card ? @tr("계정마다 그래프를 위아래로 쌓고, 넘치면 옆 칸에 표시") : @tr("계정마다 그래프를 위아래로 쌓음. 3줄부터 글자가 작아짐");
@@ -2380,11 +2401,11 @@ component LookTree inherits HorizontalLayout {
         }
     }
     Rectangle { width: 1px; background: Theme.line; }
-    VerticalLayout { horizontal-stretch: 1; min-width: 0px; padding-left: Theme.pad; padding-right: Theme.pad; padding-top: 8px; padding-bottom: 14px; alignment: start;
+    VerticalLayout { horizontal-stretch: 1; min-width: 0px; padding-left: root.small ? 12px : Theme.pad; padding-right: self.padding-left; padding-top: 8px; padding-bottom: 14px; alignment: start;
         if Widgets.account == "": Arrive { VerticalLayout { padding-top: root.small ? 0px : 6px; LookRows { look: root.look; graphs: root.most-graphs; small: true; flat: root.small; enabled: Widgets.live; } } }
         for a in root.accounts: VerticalLayout {
             if Widgets.account == a.id && (Widgets.graph == "" || a.meters.length <= 1): Arrive { VerticalLayout { spacing: 8px;
-                if a.meters.length <= 1: SettingRow { title: @tr("위젯에 표시");
+                if a.meters.length <= 1: SettingRow { spacing: root.small ? 8px : Theme.gap-l; icon: @image-url("icons/eye.svg"); title: @tr("위젯에 표시");
                     Toggle { label: @tr("{} 위젯에 표시", a.title); checked: (Widgets.card ? a.screen : a.bar) > 0; enabled: Widgets.live; clicked => { Actions.graph(Widgets.target, a.id + ":", !self.checked); } } }
                 LookDetail { id: a.id; title: a.tab; look: Widgets.card ? a.screen-look : a.bar-look; enabled: Widgets.live && (Widgets.card ? a.screen : a.bar) > 0; graphs: Widgets.card ? a.screen-graphs : a.bar-graphs; small: root.small; }
             } }
