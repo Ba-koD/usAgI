@@ -2,7 +2,7 @@ import { FocusOut, Motion, Theme, CenterItem, NavItem, UiButton, Segments, Toggl
 export { Motion } from "style.slint";
 import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import { RuleEditor } from "rule-editor.slint";
-import { Account, AccountCard, AlertCard, LookTabs, PlaceCard, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle, PeopleIcon, SideIcon, ThemeIcon } from "components.slint";
+import { Account, AccountCard, AlertCard, LookPane, PlaceCard, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle, PeopleIcon, SideIcon, ThemeIcon } from "components.slint";
 export { Account, Look, MonitorPick, Shot, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Widgets } from "components.slint";
 
 export struct Preferences {
@@ -429,7 +429,7 @@ export component SettingsView inherits Window {
                             }
                         }
                         // 전체 → 계정 → 그래프. 따로 설정을 켠 것만 다르게 표시
-                        if root.page == 1: LookTabs { accounts: root.accounts; small: root.small; room: root.pane-width - 2 * root.gutter;
+                        if root.page == 1: LookPane { accounts: root.accounts; small: root.small;
                             look: root.card ? root.prefs.screen-look : root.prefs.bar-look; most-graphs: root.card ? root.prefs.most-screen-graphs : root.prefs.most-graphs; }
                         if root.page == 3: Group {
                             title: @tr("화면");

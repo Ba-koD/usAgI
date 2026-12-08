@@ -834,8 +834,13 @@ impl Controller {
             "poll" => {
                 st.set_pref("poll", json!(value.as_f64().unwrap_or(3.0).clamp(1.0, 60.0)));
             }
-            // 위젯 막대 길이 (논리 px, 남은 시간 표시일 때의 길이). "default"·null이면 기본(예전 고정 길이)으로
+            // 위젯 막대 길이 (논리 px, 남은 시간 표시일 때의 길이). "default"·null이면 기본(예전 고정 길이)으로.
+            // 0이면 길이는 두고 막대를 끔, 길이를 정하면 켬
+            "barPx" if value.as_f64() == Some(0.0) => st.set_pref("bars", json!(false)),
             "barPx" => {
+                if !value.is_null() && !st.pref_bool("bars", true) {
+                    st.set_pref("bars", json!(true));
+                }
                 match widget_look::bar_pixels(&value) {
                     Some(v) => st.set_pref(key, json!(v)),
                     None => {
@@ -2174,6 +2179,19 @@ mod tests {
         assert_eq!(c.state().pref_f64("barPx"), Some(130.0));
         ipc(&mut c, json!({"cmd": "pref", "key": "barPx", "value": null}));
         assert_eq!(c.state().pref_f64("barPx"), None, "기본값으로");
+        // 설정 창의 슬라이더: 0은 끔. 끈 동안 길이는 남고, 길이를 정하면 켜짐
+        let bar = |c: &Controller, id: &str| { let l = widget_look::account(c.state(), Target::Bar, id); (l.bars, l.bar_px) };
+        for set in [json!({"cmd": "pref"}), json!({"cmd": "accountLook", "id": "claude-1", "target": "bar"})] {
+            let mut send = |key: &str, value: Value| { let mut m = set.clone(); (m["key"], m["value"]) = (json!(key), value); ipc(&mut c, m); bar(&c, "claude-1") };
+            if set["cmd"] == "accountLook" {
+                send("on", json!(true));
+            }
+            assert_eq!(send("barPx", json!(90)), (true, Some(90.0)));
+            assert_eq!(send("barPx", json!(0)), (false, Some(90.0)));
+            assert_eq!(send("bars", json!(true)), (true, Some(90.0)));
+            send("bars", json!(false));
+            assert_eq!(send("barPx", json!(50)), (true, Some(50.0)));
+        }
     }
 
     #[test]

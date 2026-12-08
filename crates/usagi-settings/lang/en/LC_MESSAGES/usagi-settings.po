@@ -1271,24 +1271,8 @@ msgid "잘 안 보이는 색"
 msgstr "Hard to see"
 
 msgctxt "LookRows"
-msgid "막대 표시"
-msgstr "Show bars"
-
-msgctxt "LookRows"
 msgid "끄면 라벨과 값만 표시"
 msgstr "When off, only labels and values are shown"
-
-msgctxt "LookRows"
-msgid "막대 길이"
-msgstr "Bar length"
-
-msgctxt "LookRows"
-msgid "남은 시간이 보일 때 적용 · 기본 {}px"
-msgstr "Length when showing time left · default {}px"
-
-msgctxt "LookRows"
-msgid "기본 {}px · 자리가 모자라면 macOS가 항목을 숨김"
-msgstr "Default {}px · hidden when too wide"
 
 msgctxt "LookRows"
 msgid "일부 모니터: {}"
@@ -1313,54 +1297,6 @@ msgstr "Stacks each account's graphs. Extra graphs go in the next column"
 msgctxt "LookRows"
 msgid "계정마다 그래프를 위아래로 쌓음. 3줄부터 글자가 작아짐"
 msgstr "Stacks each account's graphs. Text gets smaller from 3 rows"
-
-msgctxt "GraphChip"
-msgid "{} 표시"
-msgstr "Show {}"
-
-msgctxt "OwnLook"
-msgid "따로 설정"
-msgstr "Custom"
-
-msgctxt "OwnLook"
-msgid "끄면 {} 설정과 같게 표시"
-msgstr "When off, looks the same as {}"
-
-msgctxt "OwnLook"
-msgid "{} 따로 설정"
-msgstr "Custom settings for {}"
-
-msgctxt "AccountPane"
-msgid "모든 그래프"
-msgstr "All graphs"
-
-msgctxt "AccountPane"
-msgid "표시할 그래프"
-msgstr "Graphs to show"
-
-msgctxt "AccountPane"
-msgid "새 그래프는 자동으로 표시"
-msgstr "New graphs appear automatically"
-
-msgctxt "AccountPane"
-msgid "위젯에 표시"
-msgstr "Show in widget"
-
-msgctxt "AccountPane"
-msgid "{} 위젯에 표시"
-msgstr "Show {} in widgets"
-
-msgctxt "AccountPane"
-msgid "전체"
-msgstr "All"
-
-msgctxt "LookTabs"
-msgid "모양"
-msgstr "Appearance"
-
-msgctxt "LookTabs"
-msgid "전체"
-msgstr "All"
 
 msgctxt "SettingsView"
 msgid "배치와 모양, 계정·그래프별 설정을 기본값으로 되돌림. 켜기·끄기와 다른 위젯 설정은 유지"
@@ -1513,3 +1449,63 @@ msgstr "Click for the next account, click a logo for settings, Option-click for 
 msgctxt "LookRows"
 msgid "메뉴 막대 위젯을 우클릭해도 전환 가능"
 msgstr "You can also right-click the menu bar widget to switch"
+
+msgctxt "BarInput"
+msgid "끔"
+msgstr "Off"
+
+msgctxt "BarInput"
+msgid "막대 길이"
+msgstr "Bar length"
+
+msgctxt "BarInput"
+msgid "줄이기"
+msgstr "Decrease"
+
+msgctxt "BarInput"
+msgid "늘리기"
+msgstr "Increase"
+
+msgctxt "LookRows"
+msgid "막대"
+msgstr "Bars"
+
+msgctxt "LookItem"
+msgid "{} 위젯에 표시"
+msgstr "Show {} in widgets"
+
+msgctxt "LookDetail"
+msgid "따로 설정"
+msgstr "Custom"
+
+msgctxt "LookDetail"
+msgid "{} 따로 설정"
+msgstr "Custom settings for {}"
+
+msgctxt "LookTree"
+msgid "전체"
+msgstr "All"
+
+msgctxt "LookTree"
+msgid "위젯에 표시"
+msgstr "Show in widget"
+
+msgctxt "LookTree"
+msgid "{} 위젯에 표시"
+msgstr "Show {} in widgets"
+
+msgctxt "LookPane"
+msgid "모양"
+msgstr "Appearance"
+
+msgctxt "LookRows"
+msgid "왼쪽 끝은 끔 · 자리가 모자라면 macOS가 항목을 숨김"
+msgstr "Left end: off · macOS hides the item when space runs out"
+
+msgctxt "LookRows"
+msgid "왼쪽 끝은 끔 · 길이는 남은 시간이 보일 때 적용"
+msgstr "Left end: off · Length applies while the time is shown"
+
+msgctxt "LookRows"
+msgid "왼쪽 끝은 끔 · 기본 {}px"
+msgstr "Left end: off · Default {}px"

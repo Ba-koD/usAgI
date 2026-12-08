@@ -59,7 +59,7 @@ impl Default for Look {
     }
 }
 
-/// 막대 길이 설정값 (논리 px)
+/// 막대 길이 설정값 (논리 px). 설정 창의 슬라이더는 0으로 막대를 끔
 pub(crate) fn bar_pixels(value: &Value) -> Option<f64> {
     value.as_f64().filter(|v| v.is_finite()).map(|v| v.round().clamp(1.0, 400.0))
 }
@@ -157,6 +157,8 @@ pub(crate) fn apply(state: &mut State, msg: &Value) {
         "barPx" => bar_pixels(value).map(|px| json!(px)),
         _ => None,
     };
+    // 막대 길이 0은 끔 (길이는 그대로 둠), 길이를 정하면 켬
+    let off = key == "barPx" && value.as_f64() == Some(0.0);
     let Some(checked) = checked else { return };
     let (mut own, look) = (saved(state, target, id).cloned().unwrap_or_default(), parent(state, target, id));
     if key == "on" {
@@ -167,7 +169,12 @@ pub(crate) fn apply(state: &mut State, msg: &Value) {
             own.retain(|k, v| same.get(k) != Some(v));
         }
     }
-    own.insert(key.into(), checked);
+    if key == "barPx" {
+        own.insert("bars".into(), json!(!off));
+    }
+    if !off {
+        own.insert(key.into(), checked);
+    }
     store(state, target, id, own);
 }
 
