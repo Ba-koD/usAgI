@@ -491,6 +491,11 @@ impl App {
                 Effect::Open(target) => shell_open(&target),
                 Effect::OpenText(path) => shell_open(&path.to_string_lossy()),
                 Effect::OpenNotifySettings => shell_open("ms-settings:notifications"),
+                Effect::OpenAntigravity => {
+                    if !usagi_core::antigravity::open_app() {
+                        shell_open(usagi_core::antigravity::DOWNLOAD_URL);
+                    }
+                }
                 Effect::Notify(title, body) => self.notify(&title, &body),
                 Effect::SetAutostart(on) => {
                     // 테스트 빌드는 실제 앱의 자동 실행 등록을 바꾸지 않음

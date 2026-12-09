@@ -53,6 +53,9 @@ pub struct AgyGroup {
     /// 화면 이름 ("Claude and GPT Models" → "Claude·GPT")
     pub name: String,
     pub windows: Vec<AgyWindow>,
+    /// 확인 결과에 빠져 값 없이 자리만 남은 묶음: 마지막으로 받은 시각 ([`keep_missing_groups`])
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_since: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -189,7 +192,7 @@ fn parse_groups(groups: &Value) -> Vec<AgyGroup> {
         if key.is_empty() || !plain_label(&key) || out.iter().any(|o| o.key == key) {
             continue;
         }
-        out.push(AgyGroup { key, name, windows });
+        out.push(AgyGroup { key, name, windows, missing_since: None });
     }
     // 기본 그룹(Gemini)이 먼저, 나머지는 서버 순서
     out.sort_by_key(|g| g.key != PRIMARY_GROUP);
@@ -331,7 +334,7 @@ fn old_app() -> bool {
 
 /// Antigravity 앱 열기 (로그인 전이면 앱이 로그인 화면을 띄움, 이미 켜져 있으면 앞으로). 설치된 앱이 없으면 false.
 /// 정해진 설치 위치의 앱만 실행
-pub(crate) fn open_app() -> bool {
+pub fn open_app() -> bool {
     for resources in app_resources() {
         if app_build(&resources) != Some(AppBuild::Current) {
             continue;
@@ -342,9 +345,11 @@ pub(crate) fn open_app() -> bool {
             let Some(bundle) = root.parent() else { continue };
             std::process::Command::new("/usr/bin/open").arg(bundle).status().is_ok_and(|s| s.success())
         } else {
+            // 사용자가 쓰는 IDE: CLI용 실행 환경(설정 폴더 작업 폴더, cmd.exe 검색 규칙)을 물려주지 않고 설치 폴더에서 실행
             let exe = root.join("Antigravity.exe");
             exe.is_file()
-                && crate::login::quiet_command(&exe)
+                && std::process::Command::new(&exe)
+                    .current_dir(root)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
@@ -559,6 +564,34 @@ fn seen(memo: &Mutex<Option<RouteStatus>>) -> Option<RouteStatus> {
     memo.lock().ok().and_then(|seen| *seen)
 }
 
+/// 빠진 묶음의 자리를 유지하는 시간. 그 뒤에도 빠져 있으면 없어진 묶음으로 봄 (요금제 변경 등)
+const KEEP_MISSING: f64 = 6.0 * 3600.0;
+
+/// agy CLI 보고서에 묶음(Claude·GPT 등)이 잠깐 빠질 때가 있음 (구독을 바꾼 직후 등). 같은 계정의 앞선 결과에 있던 묶음은
+/// [`KEEP_MISSING`] 동안 값 없이("–") 리셋 시각만 남겨 그래프·알림·위젯 자리를 유지 (예전 값을 지금 값처럼 보이지 않음).
+/// 순서는 앞선 결과대로. 앱과 CLI의 버킷 ID가 달라도 같은 묶음이면 화면 이름이 같음
+fn keep_missing_groups(cli: Vec<AgyGroup>, previous: &AgySnapshot, now: f64) -> Vec<AgyGroup> {
+    let mut cli = cli;
+    let mut out = Vec::with_capacity(previous.groups.len().max(cli.len()));
+    for old in &previous.groups {
+        match cli.iter().position(|g| g.key == old.key || g.name == old.name) {
+            Some(i) => out.push(cli.remove(i)),
+            None => {
+                let since = old.missing_since.unwrap_or(previous.ts);
+                if now - since <= KEEP_MISSING {
+                    out.push(AgyGroup {
+                        windows: old.windows.iter().map(|w| AgyWindow { remaining: None, ..*w }).collect(),
+                        missing_since: Some(since),
+                        ..old.clone()
+                    });
+                }
+            }
+        }
+    }
+    out.extend(cli);
+    out
+}
+
 fn app_seen(app: &Result<Option<AgySnapshot>, AppError>) -> RouteStatus {
     match app {
         Ok(Some(_)) => RouteStatus::SignedIn,
@@ -769,10 +802,14 @@ pub(crate) fn read_usage(acc: &Account) -> Result<AgySnapshot, UsageError> {
         remember_seen(&CLI_SEEN, Some(cli_seen(&cli)));
         let cli = cli.map(|found| found.map(|mut snapshot| {
             snapshot.email = last_signed_in();
-            snapshot.plan = previous.filter(|p| match (&p.email, &snapshot.email) {
+            let same = previous.filter(|p| match (&p.email, &snapshot.email) {
                 (Some(old), Some(new)) => same_email(old, new),
                 _ => false,
-            }).and_then(|p| p.plan);
+            });
+            if let Some(same) = same {
+                snapshot.groups = keep_missing_groups(snapshot.groups, &same, now);
+                snapshot.plan = same.plan;
+            }
             snapshot
         }));
         match cli {
@@ -991,6 +1028,35 @@ mod tests {
         }
         assert_eq!(cli_result("", "Error: authentication required. Run 'agy' to log in, then retry.\n"), Err(CliError::LoggedOut));
         assert_eq!(cli_result(&report.to_string(), signed_out).map(|g| g.len()), Ok(1));
+    }
+
+    #[test]
+    fn missing_groups_stay_without_values_for_a_while() {
+        let w = |minutes, remaining: Option<f64>, resets_at| AgyWindow { minutes, remaining, resets_at: Some(resets_at) };
+        let group = |key: &str, name: &str, remaining| AgyGroup {
+            key: key.into(), name: name.into(), windows: vec![w(300, remaining, 1000.0), w(10080, remaining, 9000.0)], missing_since: None,
+        };
+        let snapshot = |ts, groups| AgySnapshot { ts, groups, email: None, plan: None, source: None };
+        let previous = snapshot(100.0, vec![group("claude-gpt", "Claude·GPT", Some(0.4)), group("gemini", "Gemini", Some(0.9))]);
+        let cli = vec![group("gemini", "Gemini", Some(0.7)), group("new", "New", Some(1.0))];
+        let kept = keep_missing_groups(cli.clone(), &previous, 160.0);
+        assert_eq!(kept.iter().map(|g| g.key.as_str()).collect::<Vec<_>>(), ["claude-gpt", "gemini", "new"]);
+        // 빠진 묶음: 예전 값 대신 "–", 리셋 시각은 유지, 마지막으로 받은 시각 표시
+        assert_eq!(kept[0].windows, [w(300, None, 1000.0), w(10080, None, 9000.0)]);
+        assert_eq!((kept[0].name.as_str(), kept[0].missing_since), ("Claude·GPT", Some(100.0)));
+        // 받은 묶음은 받은 값
+        assert_eq!((kept[1].windows[0].remaining, kept[1].missing_since), (Some(0.7), None));
+        // 계속 빠져 있으면 처음 빠진 시각을 유지하고, KEEP_MISSING이 지나면 없앰
+        let later = snapshot(160.0, kept);
+        let again = keep_missing_groups(cli.clone(), &later, 100.0 + KEEP_MISSING);
+        assert_eq!(again[0].missing_since, Some(100.0));
+        let gone = keep_missing_groups(cli, &snapshot(5000.0, again), 101.0 + KEEP_MISSING);
+        assert_eq!(gone.iter().map(|g| g.key.as_str()).collect::<Vec<_>>(), ["gemini", "new"]);
+        // 버킷 ID가 달라도 이름이 같으면 같은 묶음 (받은 값을 씀)
+        let renamed = keep_missing_groups(vec![group("3p", "Claude·GPT", Some(1.0))], &snapshot(100.0, vec![group("claude-gpt", "Claude·GPT", Some(0.4))]), 160.0);
+        assert_eq!(renamed.len(), 1);
+        assert_eq!((renamed[0].windows[0].remaining, renamed[0].missing_since), (Some(1.0), None));
+        assert!(keep_missing_groups(Vec::new(), &snapshot(0.0, Vec::new()), 1.0).is_empty());
     }
 
     #[test]

@@ -61,6 +61,8 @@ pub enum Effect {
     OpenText(PathBuf),
     /// 시스템 알림 설정 열기
     OpenNotifySettings,
+    /// 설치된 Antigravity 앱 열기 (웹 사용량 페이지가 없음). 앱이 없으면 플랫폼이 내려받기 페이지를 엶
+    OpenAntigravity,
     /// 알림 (제목, 내용)
     Notify(String, String),
     /// 시작(로그인) 시 실행 켜기/끄기. 실패하면 플랫폼이 [`Controller::set_error`]
@@ -747,6 +749,7 @@ impl Controller {
             "openUsage" => match provider.as_str() {
                 "claude" => fx.push(Effect::Open(USAGE_URL_CLAUDE.into())),
                 "codex" => fx.push(Effect::Open(USAGE_URL_CODEX.into())),
+                crate::antigravity::PROVIDER => fx.push(Effect::OpenAntigravity),
                 _ => {}
             },
             "installCopy" => {
@@ -1836,7 +1839,7 @@ mod tests {
                 id: engine::ProviderId::Codex,
                 account_id: "codex-1".into(),
                 name: "Codex".into(),
-                meters: vec![engine::Meter { label: "주간".into(), ratio: 0.4, resets_at: Some(now + 3600.0), exact: true }],
+                meters: vec![engine::Meter { label: "주간".into(), ratio: 0.4, resets_at: Some(now + 3600.0), exact: true, missing: false }],
                 updated_at: Some(now),
                 note: None,
                 forecast: None,
@@ -2408,6 +2411,7 @@ mod tests {
         let mut c = ctl("mac", None);
         assert!(ipc(&mut c, json!({"cmd": "openUsage", "provider": "claude"})).contains(&Effect::Open(USAGE_URL_CLAUDE.into())));
         assert!(ipc(&mut c, json!({"cmd": "openUsage", "provider": "codex"})).contains(&Effect::Open(USAGE_URL_CODEX.into())));
+        assert!(ipc(&mut c, json!({"cmd": "openUsage", "provider": "antigravity"})).contains(&Effect::OpenAntigravity));
         assert!(!ipc(&mut c, json!({"cmd": "openUsage", "provider": "file:///etc"})).iter().any(|e| matches!(e, Effect::Open(_))));
         assert!(ipc(&mut c, json!({"cmd": "openGuide", "provider": "antigravity"})).contains(&Effect::Open(crate::antigravity::CLI_GUIDE_URL.into())));
         assert!(!ipc(&mut c, json!({"cmd": "openGuide", "provider": "file:///etc"})).iter().any(|e| matches!(e, Effect::Open(_))));
@@ -2521,6 +2525,22 @@ mod tests {
         assert!(!ui::meter_left(c.state(), "a:5시간"));
         ipc(&mut c, json!({"cmd": "alert", "key": "a:5시간", "at": 150}));
         assert_eq!(c.state().0["alerts"]["a:5시간"]["at"], json!([100.0]), "하나만 보내도, 범위 안으로");
+    }
+
+    #[test]
+    fn meter_basis_for_every_graph_of_an_account() {
+        let mut c = ctl("mac", None);
+        let graphs = ["a:5시간", "a:주간", "a:Claude·GPT 5시간"];
+        ipc(&mut c, json!({"cmd": "meterBasis", "graphs": graphs, "value": "left"}));
+        assert!(graphs.iter().all(|k| ui::meter_left(c.state(), k)));
+        assert!(!ui::meter_left(c.state(), "b:5시간"), "다른 계정은 그대로");
+        // 모르는 값은 무시, 그래프 키가 아닌 것은 건너뜀
+        ipc(&mut c, json!({"cmd": "meterBasis", "graphs": graphs, "value": "sideways"}));
+        assert!(graphs.iter().all(|k| ui::meter_left(c.state(), k)));
+        ipc(&mut c, json!({"cmd": "meterBasis", "graphs": ["a"], "value": "used"}));
+        assert!(c.state().0["prefs"]["basis_meters"].get("a").is_none());
+        ipc(&mut c, json!({"cmd": "meterBasis", "graphs": graphs, "value": "used"}));
+        assert!(graphs.iter().all(|k| !ui::meter_left(c.state(), k)));
     }
 
     #[test]

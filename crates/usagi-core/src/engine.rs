@@ -128,6 +128,8 @@ pub struct Meter {
     pub resets_at: Option<f64>,
     /// 서버가 준 정확한 값인지 (false면 아직 값 없음 → "–")
     pub exact: bool,
+    /// 마지막 확인 결과에 빠져 값 없이 자리만 남은 그래프 (Antigravity 묶음)
+    pub missing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -427,8 +429,8 @@ pub fn claude_view(acc: &Account, st: &Status, file: Option<&BridgeFile>) -> Pro
         account_id: acc.id.clone(),
         name: display_name(ProviderId::Claude, acc),
         meters: vec![
-            Meter { label: "5시간".into(), ratio: st.session_pct, resets_at: st.session_reset_at.filter(|_| session_known), exact: session_known },
-            Meter { label: "주간".into(), ratio: st.weekly_pct, resets_at: st.weekly_reset_at.filter(|_| weekly_known), exact: weekly_known },
+            Meter { label: "5시간".into(), ratio: st.session_pct, resets_at: st.session_reset_at.filter(|_| session_known), exact: session_known, missing: false },
+            Meter { label: "주간".into(), ratio: st.weekly_pct, resets_at: st.weekly_reset_at.filter(|_| weekly_known), exact: weekly_known, missing: false },
         ],
         updated_at,
         note: updated_at.map(|t| updated_note(st.now - t)),
@@ -463,6 +465,7 @@ pub fn codex_view(acc: &Account, s: &CodexSnapshot, now: f64) -> ProviderView {
                 ratio: w.ratio_at(now),
                 resets_at: w.next_reset(now),
                 exact: w.resets_at.is_none_or(|r| r > now),
+                missing: false,
             })
             .collect(),
         updated_at: Some(s.ts),
@@ -489,6 +492,7 @@ pub fn antigravity_view(acc: &Account, s: &AgySnapshot, now: f64) -> ProviderVie
             ratio: used.unwrap_or(0.0),
             resets_at: w.resets_at.filter(|&r| r > now),
             exact: used.is_some(),
+            missing: g.missing_since.is_some(),
         }
     })).collect();
     ProviderView {
@@ -1145,6 +1149,7 @@ impl Sources {
                         ratio: m.window.ratio_at(now),
                         resets_at: m.window.live_reset(now),
                         exact: m.window.resets_at.is_none_or(|r| r > now),
+                        missing: false,
                     });
                 }
             }
@@ -1783,7 +1788,7 @@ fn mock_snapshot(now: f64) -> Snapshot {
     let mut logins = HashMap::new();
     for (i, acc) in accounts.iter().enumerate() {
         let p = i as f64;
-        let meter = |label: &str, ratio: f64, resets_in: f64| Meter { label: label.into(), ratio, resets_at: Some(now + resets_in), exact: true };
+        let meter = |label: &str, ratio: f64, resets_in: f64| Meter { label: label.into(), ratio, resets_at: Some(now + resets_in), exact: true, missing: false };
         let (id, name, meters) = if acc.is_claude() {
             (ProviderId::Claude, "Claude", vec![meter("5시간", wave(0.62, p), 2.2 * HOUR), meter("주간", wave(0.38, p + 1.0), 4.0 * DAY), meter("Fable 주간", wave(0.15, p + 2.0), 4.0 * DAY)])
         } else if acc.is_antigravity() {
@@ -1965,7 +1970,7 @@ mod tests {
                 id: ProviderId::Claude,
                 account_id: "claude-1".into(),
                 name: "Claude".into(),
-                meters: vec![Meter { label: "5시간".into(), ratio, resets_at: Some(now + 3600.0), exact: true }],
+                meters: vec![Meter { label: "5시간".into(), ratio, resets_at: Some(now + 3600.0), exact: true, missing: false }],
                 updated_at: Some(now),
                 note: None,
                 forecast: None,
@@ -2091,7 +2096,7 @@ mod tests {
                 id: ProviderId::Claude,
                 account_id: "claude-1".into(),
                 name: "Claude".into(),
-                meters: vec![Meter { label: "5시간".into(), ratio, resets_at: Some(resets_at), exact: true }],
+                meters: vec![Meter { label: "5시간".into(), ratio, resets_at: Some(resets_at), exact: true, missing: false }],
                 updated_at: Some(now),
                 note: None,
                 forecast: None,
@@ -2119,7 +2124,7 @@ mod tests {
         (view.id, view.account_id, view.name) = (ProviderId::Codex, "codex-1".into(), "Codex".into());
         view.meters = windows.iter().map(|&(label, ratio, reset)| {
             let live = reset > now;
-            Meter { label: label.into(), ratio: if live { ratio } else { 0.0 }, resets_at: live.then_some(reset), exact: live }
+            Meter { label: label.into(), ratio: if live { ratio } else { 0.0 }, resets_at: live.then_some(reset), exact: live, missing: false }
         }).collect();
         snap
     }
@@ -2327,7 +2332,7 @@ mod tests {
             id: ProviderId::Claude,
             account_id: id.into(),
             name: "Claude".into(),
-            meters: vec![Meter { label: "5시간".into(), ratio: 0.55, resets_at: Some(now + 3600.0), exact: true }],
+            meters: vec![Meter { label: "5시간".into(), ratio: 0.55, resets_at: Some(now + 3600.0), exact: true, missing: false }],
             updated_at: Some(updated),
             note: None,
             forecast: Some("이 속도면 오후 4시에 한도 도달".into()),
@@ -2414,11 +2419,11 @@ mod tests {
         let s = AgySnapshot {
             ts: now - 30.0,
             groups: vec![
-                AgyGroup { key: "gemini".into(), name: "Gemini".into(), windows: vec![
+                AgyGroup { key: "gemini".into(), name: "Gemini".into(), missing_since: None, windows: vec![
                     AgyWindow { minutes: 300, remaining: Some(0.75), resets_at: Some(now + 3600.0) },
                     AgyWindow { minutes: 10080, remaining: None, resets_at: Some(now + 86400.0) },
                 ] },
-                AgyGroup { key: "claude-gpt".into(), name: "Claude·GPT".into(), windows: vec![
+                AgyGroup { key: "claude-gpt".into(), name: "Claude·GPT".into(), missing_since: None, windows: vec![
                     AgyWindow { minutes: 300, remaining: Some(0.0), resets_at: Some(now - 60.0) },
                 ] },
             ],
@@ -2442,7 +2447,7 @@ mod tests {
             id: ProviderId::Claude,
             account_id: id.into(),
             name: "Claude".into(),
-            meters: vec![Meter { label: "5시간".into(), ratio: 0.55, resets_at: Some(now + 3600.0), exact: true }],
+            meters: vec![Meter { label: "5시간".into(), ratio: 0.55, resets_at: Some(now + 3600.0), exact: true, missing: false }],
             updated_at: Some(now - 10.0 * HOUR),
             note: None,
             forecast: None,

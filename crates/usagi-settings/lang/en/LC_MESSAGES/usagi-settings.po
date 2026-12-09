@@ -1553,3 +1553,38 @@ msgstr "Locked"
 msgctxt "SettingsView"
 msgid "잠금"
 msgstr "Lock"
+
+#: ui/components.slint
+msgctxt "AccountCard"
+msgid "Antigravity 열기"
+msgstr "Open Antigravity"
+
+#: ui/components.slint
+msgctxt "AccountCard"
+msgid "앱 열기"
+msgstr "Open app"
+
+#: ui/components.slint
+msgctxt "LookRows"
+msgid "기준"
+msgstr "Basis"
+
+#: ui/components.slint
+msgctxt "LookRows"
+msgid "그래프마다 다름"
+msgstr "Differs by graph"
+
+#: ui/components.slint
+msgctxt "LookRows"
+msgid "사용량 페이지의 기준과 같은 설정"
+msgstr "Same setting as the basis on the Usage page"
+
+#: ui/components.slint
+msgctxt "LookRows"
+msgid "사용량"
+msgstr "Usage"
+
+#: ui/components.slint
+msgctxt "LookRows"
+msgid "남은 양"
+msgstr "Remaining"

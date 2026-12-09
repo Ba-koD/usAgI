@@ -255,6 +255,8 @@ export struct Account {
     // 위젯별로 표시하는 그래프 (0 없음, 1 일부, 2 전부), 표시하는 그래프 수
     bar: int, screen: int, bar-graphs: int, screen-graphs: int,
     bar-look: Look, screen-look: Look,
+    // 이 계정 그래프들의 기준: 0 사용량, 1 남은 양, -1 그래프마다 다름. 기준을 따로 정한 그래프가 있는지
+    basis: int, own-basis: bool,
     route-head: string, routes: [RouteLine],
 }
 // 개발용 화면 캡처: 조건부로 열리는 팝업을 열 때 쓰는 신호 (개발 빌드에서만 바뀜)
@@ -946,6 +948,8 @@ component CheckBox inherits Rectangle {
 component MenuCheck inherits ClickTarget {
     in property <string> text;
     in property <bool> checked;
+    // 고를 수는 있지만 지금은 쓰이지 않는 항목: 체크를 파란색 대신 회색으로
+    in property <bool> muted;
     label: root.text;
     accessible-role: checkbox; accessible-checkable: true; accessible-checked: root.checked;
     height: max(34px, caption.preferred-height + 12px);
@@ -954,7 +958,7 @@ component MenuCheck inherits ClickTarget {
     border-color: Theme.accent;
     background: root.hovered && root.enabled ? Theme.track : transparent;
     animate background { duration: 120ms; }
-    CheckBox { x: 12px; y: (parent.height - self.height) / 2; value: root.checked ? 2 : 0; enabled: root.enabled; hovered: root.hovered; }
+    CheckBox { x: 12px; y: (parent.height - self.height) / 2; value: root.checked ? 2 : 0; enabled: root.enabled && !root.muted; hovered: root.hovered; }
     caption := Text {
         x: 40px; width: max(0px, root.width - 54px); height: self.preferred-height;
         text: root.text; wrap: word-wrap; font-size: Theme.size-body; color: Theme.ink;
@@ -1294,10 +1298,10 @@ component CompoundChip inherits ClickTarget {
     }
 }
 
-// 표시할 위젯 하나. 꺼 둔 위젯은 고를 수 없음. some은 계정의 그래프를 일부만 표시
+// 표시할 위젯 하나. 꺼 둔 위젯(muted)도 고를 수 있고 회색으로 체크. some은 계정의 그래프를 일부만 표시
 component PlaceCheck inherits MenuCheck {
     in property <bool> some;
-    if !root.enabled || root.some: Hint { x: root.width - self.width - 12px; width: self.preferred-width; text: !root.enabled ? @tr("위젯 꺼짐") : @tr("일부"); wrap: no-wrap; }
+    if root.muted || root.some: Hint { x: root.width - self.width - 12px; width: self.preferred-width; text: root.muted ? @tr("위젯 꺼짐") : @tr("일부"); wrap: no-wrap; }
 }
 
 // 표시할 위젯 목록: 그래프 하나, 또는 계정의 모든 그래프(graph가 ""). 표시 정도는 0 없음, 1 일부, 2 전부
@@ -1307,9 +1311,9 @@ component PlaceList inherits VerticalLayout {
     callback close();
     private property <string> key: root.graph != "" ? root.graph : root.account + ":";
     padding: 6px; spacing: 2px;
-    PlaceCheck { text: Widgets.windows ? @tr("작업 표시줄") : @tr("메뉴 막대"); checked: root.bar > 0; some: root.bar == 1; enabled: Widgets.bar;
+    PlaceCheck { text: Widgets.windows ? @tr("작업 표시줄") : @tr("메뉴 막대"); checked: root.bar > 0; some: root.bar == 1; muted: !Widgets.bar;
         clicked => { Actions.graph("bar", root.key, root.bar == 0); } }
-    PlaceCheck { text: @tr("화면"); checked: root.screen > 0; some: root.screen == 1; enabled: Widgets.screen;
+    PlaceCheck { text: @tr("화면"); checked: root.screen > 0; some: root.screen == 1; muted: !Widgets.screen;
         clicked => { Actions.graph("screen", root.key, root.screen == 0); } }
     VerticalLayout { padding: 4px; Rule {} }
     UiButton { text: @tr("위젯 모양 설정"); icon: @image-url("icons/tune.svg"); ghost: true; border-width: self.focused ? 1px : 0px; start: true;
@@ -1327,7 +1331,7 @@ component AccountPlaces inherits UiButton {
     clicked => { pop.show(); }
     pop := PopupWindow {
         close-policy: close-on-click-outside;
-        x: root.width - self.width; y: root.height; width: 200px; height: list.preferred-height;
+        x: root.width - self.width; y: root.height + 6px; width: 200px; height: list.preferred-height;
         PopupFrame {
             dismiss => { pop.close(); }
             list := PlaceList { account: root.entry.id; bar: root.entry.bar; screen: root.entry.screen; close => { pop.close(); } }
@@ -1541,7 +1545,7 @@ component MeterCard inherits Rectangle {
         }
         places := PopupWindow {
             close-policy: close-on-click-outside;
-            x: meter-header.x + meter-header.width - self.width; y: meter-header.y + controls.y + controls.height;
+            x: meter-header.x + meter-header.width - self.width; y: meter-header.y + controls.y + controls.height + 6px;
             width: 200px; height: place-list.preferred-height;
             PopupFrame {
                 dismiss => { places.close(); }
@@ -1550,7 +1554,7 @@ component MeterCard inherits Rectangle {
         }
         basis := PopupWindow {
             close-policy: close-on-click-outside;
-            x: meter-header.x + meter-header.width - self.width; y: meter-header.y + controls.y + controls.height;
+            x: meter-header.x + meter-header.width - self.width; y: meter-header.y + controls.y + controls.height + 6px;
             width: 168px; height: options.preferred-height;
             PopupFrame {
                 dismiss => { basis.close(); }
@@ -1785,9 +1789,8 @@ export component AccountCard inherits Panel {
         }
         // 로고: 원래 크기, 글자 칸 전체 높이의 세로 가운데
         CenterItem { ClickTarget {
-            label: root.entry.provider == "claude" ? @tr("Claude 사용량 페이지") : root.entry.provider == "antigravity" ? "Antigravity" : @tr("ChatGPT 사용량 페이지");
-            // Antigravity는 웹 사용량 페이지가 없음
-            enabled: root.entry.provider != "antigravity";
+            // Antigravity는 웹 사용량 페이지가 없어 설치된 앱을 엶
+            label: root.entry.provider == "claude" ? @tr("Claude 사용량 페이지") : root.entry.provider == "antigravity" ? @tr("Antigravity 열기") : @tr("ChatGPT 사용량 페이지");
             width: root.logo-box; height: root.logo-box; clicked => { Actions.account("openUsage", root.entry.provider, ""); }
             Image {
                 width: 40px; height: 40px;
@@ -1812,8 +1815,9 @@ export component AccountCard inherits Panel {
                     }
                 }
                 CenterItem { UiButton {
-                    icon: @image-url("icons/external.svg"); text: root.room > 600px ? @tr("사용량 페이지") : "";
-                    label: @tr("사용량 페이지"); small: true; pill: true; ghost: true;
+                    icon: @image-url("icons/external.svg");
+                    text: root.room <= 600px ? "" : root.entry.provider == "antigravity" ? @tr("앱 열기") : @tr("사용량 페이지");
+                    label: root.entry.provider == "antigravity" ? @tr("Antigravity 열기") : @tr("사용량 페이지"); small: true; pill: true; ghost: true;
                     clicked => { Actions.account("openUsage", root.entry.provider, ""); }
                 } }
                 CenterItem { AccountPlaces { entry: root.entry; wide: root.room > 420px; } }
@@ -2283,12 +2287,14 @@ component RowsIcon inherits Rectangle {
     }
 }
 
-// 모양 설정 줄들: 표시 값, 글자 색, 막대 표시, 막대 길이, 줄 수. 위젯 전체·계정·그래프가 같은 줄을 씀
+// 모양 설정 줄들: 표시 값, 기준, 글자 색, 막대 표시, 막대 길이, 줄 수. 위젯 전체·계정·그래프가 같은 줄을 씀
 component LookRows inherits VerticalLayout {
     // ""(위젯 전체) | 계정 | 그래프 키
     in property <string> id;
     in property <Look> look;
     in property <bool> enabled: true;
+    // 기준(사용량·남은 양): 0 사용량, 1 남은 양, -1 그래프마다 다름, -2 그래프 없음(줄 숨김). 사용량 페이지의 기준과 같은 설정
+    in property <int> basis;
     // 그래프 하나의 모양 (줄 수 없음)
     in property <bool> single;
     // 한 계정에 표시하는 그래프 수 (줄 수가 이보다 많으면 알림)
@@ -2314,7 +2320,18 @@ component LookRows inherits VerticalLayout {
     private property <length> gap: root.tight ? 8px : Theme.gap-l;
     private property <length> indent: 18px + root.gap;
     animate both-k, ink-k, back-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-    function set(key: string, value: string) { Actions.look(root.id, Widgets.target, key, value, false); }
+    // 기준만 따로 정해 "따로 설정"이 켜져 보이는 계정·그래프: 모양을 바꾸면 모양도 따로 설정으로
+    function set(key: string, value: string) {
+        if root.id != "" && !root.look.on { Actions.look(root.id, Widgets.target, "on", "true", false); }
+        Actions.look(root.id, Widgets.target, key, value, false);
+    }
+    // 전체는 사용량 페이지 위의 기준, 그래프는 그 그래프, 계정은 그 계정의 모든 그래프
+    function pick-basis(i: int) {
+        if i == root.basis { return; }
+        if root.id == "" { Actions.pref("basis", i == 1 ? "left" : "used"); }
+        else if root.single { Actions.meter("basis", root.id, i == 1 ? 2 : 1, 0); }
+        else { Actions.meter("accountBasis", root.id, i == 1 ? 2 : 1, 0); }
+    }
     spacing: root.top ? 12px : 5px;
     // 둘 다 볼 때만 순서를 고름 (앞의 값이 크고 진함)
     VerticalLayout {
@@ -2331,6 +2348,14 @@ component LookRows inherits VerticalLayout {
                 Segments { enabled: root.enabled; options: [@tr("퍼센트 먼저"), @tr("시간 먼저")]; index: root.look.show == 3 ? 1 : 0;
                     selected(i) => { root.set("order", i == 0 ? "percent" : "time"); } } }
         }
+    }
+    if root.basis > -2: Rule { visible: !root.flat; }
+    if root.basis > -2: HorizontalLayout { spacing: root.gap;
+        CenterItem { Image { width: 18px; height: 18px; source: @image-url("icons/gauge.svg"); colorize: Theme.sub; } }
+        SettingRow { title: @tr("기준");
+            subtitle: root.basis < 0 ? @tr("그래프마다 다름") : root.top ? @tr("사용량 페이지의 기준과 같은 설정") : "";
+            Segments { enabled: root.enabled; options: [@tr("사용량"), @tr("남은 양")]; index: root.basis;
+                selected(i) => { root.pick-basis(i); } } }
     }
     Rule { visible: !root.flat; }
     VerticalLayout {
@@ -2373,7 +2398,9 @@ component LookRows inherits VerticalLayout {
                 subtitle: !root.top ? "" : !Widgets.card && !Widgets.windows ? @tr("왼쪽 끝은 끔 · 자리가 모자라면 macOS가 항목을 숨김")
                     : !Widgets.card && root.look.show == 0 ? @tr("왼쪽 끝은 끔 · 길이는 남은 시간이 보일 때 적용") : @tr("왼쪽 끝은 끔 · 기본 {}px", Widgets.length.normal);
                 BarInput { length: root.look.bars ? root.look.bar-px : 0; enabled: root.enabled; track: root.tight ? 80px : root.small ? 110px : 170px;
-                    preview(v, active) => { if active { Actions.look(root.id, Widgets.target, "barPx", "" + v, true); } else { Actions.draft("", 0); } }
+                    // 기준만 따로 정해 모양은 아직 전체를 따르면, 끄는 동안 미리 보이도록 모양도 따로 설정으로
+                    preview(v, active) => { if active { if root.id != "" && !root.look.on { Actions.look(root.id, Widgets.target, "on", "true", false); }
+                        Actions.look(root.id, Widgets.target, "barPx", "" + v, true); } else { Actions.draft("", 0); } }
                     commit(v) => { root.set("barPx", "" + v); }
                     restore => { root.set("bars", "true"); } }
             }
@@ -2422,35 +2449,42 @@ component LookItem inherits Rectangle {
 // 계정이나 그래프 하나: 이름, 따로 설정 스위치, 모양 줄들. 끄면 줄들은 흐려지고 값은 남음
 component LookDetail inherits VerticalLayout {
     in property <string> id; in property <string> head; in property <string> title; in property <Look> look; in property <bool> enabled;
-    in property <bool> single; in property <int> graphs; in property <bool> small;
-    private property <float> level: root.look.on || !root.enabled ? 1 : 0.45;
+    in property <bool> single; in property <int> graphs; in property <bool> small; in property <int> basis;
+    // 기준을 따로 정했는지 (사용량 페이지에서 정한 것 포함). 그러면 "따로 설정"이 켜진 것
+    in property <bool> own-basis;
+    private property <bool> custom: root.look.on || root.own-basis;
+    private property <float> level: root.custom || !root.enabled ? 1 : 0.45;
     animate level { duration: 200ms; easing: ease-out; }
     opacity: Widgets.live && !root.enabled ? 0.45 : 1; spacing: 8px;
     HorizontalLayout { height: 40px; spacing: 8px;
         if root.head != "": Text { text: root.head; color: Theme.faint; font-size: Theme.size-row; vertical-alignment: center; }
         Text { text: root.title; color: Theme.ink; font-size: Theme.size-row; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
         Text { text: @tr("따로 설정"); color: Theme.sub; font-size: Theme.size-small; vertical-alignment: center; }
-        CenterItem { Toggle { label: @tr("{} 따로 설정", root.title); checked: root.look.on; enabled: root.enabled;
-            clicked => { Actions.look(root.id, Widgets.target, "on", !root.look.on ? "true" : "false", false); } } }
+        // 끄면 모양과 기준 모두 전체를 따름
+        CenterItem { Toggle { label: @tr("{} 따로 설정", root.title); checked: root.custom; enabled: root.enabled;
+            clicked => {
+                Actions.look(root.id, Widgets.target, "on", !root.custom ? "true" : "false", false);
+                if root.custom && root.own-basis { Actions.meter(root.single ? "basis" : "accountBasis", root.id, 0, 0); }
+            } } }
     }
     Rule {}
     VerticalLayout { opacity: root.level;
-        LookRows { id: root.id; look: root.look; enabled: root.enabled && root.look.on; single: root.single; graphs: root.graphs; small: root.small; flat: true; } }
+        LookRows { id: root.id; look: root.look; enabled: root.enabled && root.custom; single: root.single; graphs: root.graphs; small: root.small; flat: true; basis: root.basis; } }
 }
 component LookTree inherits HorizontalLayout {
-    in property <[Account]> accounts; in property <Look> look; in property <int> most-graphs; in property <bool> small;
+    in property <[Account]> accounts; in property <Look> look; in property <int> most-graphs; in property <bool> small; in property <int> basis;
     Rectangle { width: root.small ? 164px : 196px; background: Theme.segment;
         VerticalLayout { padding: 8px; spacing: 2px; alignment: start;
             LookItem { text: @tr("전체"); active: Widgets.account == ""; clicked => { Widgets.account = ""; Widgets.graph = ""; } }
             for a in root.accounts: VerticalLayout {
-                LookItem { text: a.tab; provider: a.provider; active: Widgets.account == a.id && (Widgets.graph == "" || a.meters.length <= 1); own: Widgets.card ? a.screen-look.on : a.bar-look.on; faded: (Widgets.card ? a.screen : a.bar) == 0;
+                LookItem { text: a.tab; provider: a.provider; active: Widgets.account == a.id && (Widgets.graph == "" || a.meters.length <= 1); own: (Widgets.card ? a.screen-look.on : a.bar-look.on) || a.own-basis; faded: (Widgets.card ? a.screen : a.bar) == 0;
                     clicked => { Widgets.graph = ""; Widgets.account = a.id; } }
                 Fold {
                     private property <float> part: Widgets.account == a.id && a.meters.length > 1 ? 1 : 0;
                     animate part { duration: Motion.pressed ? 240ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
                     k: self.part; gap: 2px;
                     VerticalLayout { spacing: 2px;
-                        for m in a.meters: LookItem { child: true; text: m.label; active: Widgets.graph == m.key; own: Widgets.card ? m.screen-look.on : m.bar-look.on; check: (Widgets.card ? m.screen : m.bar) ? 2 : 0; faded: self.check == 0;
+                        for m in a.meters: LookItem { child: true; text: m.label; active: Widgets.graph == m.key; own: (Widgets.card ? m.screen-look.on : m.bar-look.on) || m.own-basis; check: (Widgets.card ? m.screen : m.bar) ? 2 : 0; faded: self.check == 0;
                             clicked => { Widgets.account = a.id; Widgets.graph = m.key; } shown => { Actions.graph(Widgets.target, m.key, self.check == 0); } } }
                 }
             }
@@ -2458,16 +2492,16 @@ component LookTree inherits HorizontalLayout {
     }
     Rectangle { width: 1px; background: Theme.line; }
     VerticalLayout { horizontal-stretch: 1; min-width: 0px; padding-left: root.small ? 12px : Theme.pad; padding-right: self.padding-left; padding-top: 8px; padding-bottom: 14px; alignment: start;
-        if Widgets.account == "": Arrive { VerticalLayout { padding-top: root.small ? 0px : 6px; LookRows { look: root.look; graphs: root.most-graphs; small: true; flat: root.small; enabled: Widgets.live; } } }
+        if Widgets.account == "": Arrive { VerticalLayout { padding-top: root.small ? 0px : 6px; LookRows { look: root.look; graphs: root.most-graphs; small: true; flat: root.small; enabled: Widgets.live; basis: root.basis; } } }
         for a in root.accounts: VerticalLayout {
             if Widgets.account == a.id && (Widgets.graph == "" || a.meters.length <= 1): Arrive { VerticalLayout { spacing: 8px;
                 if a.meters.length <= 1: SettingRow { spacing: root.small ? 8px : Theme.gap-l; icon: @image-url("icons/eye.svg"); title: @tr("위젯에 표시");
                     Toggle { label: @tr("{} 위젯에 표시", a.title); checked: (Widgets.card ? a.screen : a.bar) > 0; enabled: Widgets.live; clicked => { Actions.graph(Widgets.target, a.id + ":", !self.checked); } } }
-                LookDetail { id: a.id; title: a.tab; look: Widgets.card ? a.screen-look : a.bar-look; enabled: Widgets.live && (Widgets.card ? a.screen : a.bar) > 0; graphs: Widgets.card ? a.screen-graphs : a.bar-graphs; small: root.small; }
+                LookDetail { id: a.id; title: a.tab; look: Widgets.card ? a.screen-look : a.bar-look; enabled: Widgets.live && (Widgets.card ? a.screen : a.bar) > 0; graphs: Widgets.card ? a.screen-graphs : a.bar-graphs; small: root.small; basis: a.basis; own-basis: a.own-basis; }
             } }
             if Widgets.account == a.id && Widgets.graph != "" && a.meters.length > 1: VerticalLayout {
                 for m in a.meters: VerticalLayout { if Widgets.graph == m.key: Arrive {
-                    LookDetail { id: m.key; head: a.tab; title: m.label; look: Widgets.card ? m.screen-look : m.bar-look; enabled: Widgets.live && (Widgets.card ? m.screen : m.bar); single: true; small: root.small; } } } }
+                    LookDetail { id: m.key; head: a.tab; title: m.label; look: Widgets.card ? m.screen-look : m.bar-look; enabled: Widgets.live && (Widgets.card ? m.screen : m.bar); single: true; small: root.small; basis: m.left ? 1 : 0; own-basis: m.own-basis; } } } }
         }
     }
 }
@@ -2475,13 +2509,13 @@ component LookTree inherits HorizontalLayout {
 // 위젯 모양: 왼쪽에서 전체·계정·그래프를 고르고 오른쪽에서 설정
 export component LookPane inherits VerticalLayout {
     in property <[Account]> accounts;
-    // 위젯 전체의 모양, 한 계정에 표시하는 그래프의 최대 수
-    in property <Look> look; in property <int> most-graphs;
+    // 위젯 전체의 모양, 한 계정에 표시하는 그래프의 최대 수, 전체 기준 (0 사용량, 1 남은 양)
+    in property <Look> look; in property <int> most-graphs; in property <int> basis;
     in property <bool> small;
     spacing: 10px;
     Section { text: @tr("모양"); opacity: Widgets.live ? 1 : 0.5; }
     Panel { inset: 0px; gap: 0px; dim: !Widgets.live; smooth: Motion.swapping;
-        LookTree { accounts: root.accounts; look: root.look; most-graphs: root.most-graphs; small: root.small; }
+        LookTree { accounts: root.accounts; look: root.look; most-graphs: root.most-graphs; small: root.small; basis: root.basis; }
     }
 }
 

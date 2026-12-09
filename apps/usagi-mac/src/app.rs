@@ -381,6 +381,11 @@ impl App {
                     let _ = Command::new("/usr/bin/open").arg("-t").arg(path).spawn();
                 }
                 Effect::OpenNotifySettings => open("x-apple.systempreferences:com.apple.Notifications-Settings.extension"),
+                Effect::OpenAntigravity => {
+                    if !usagi_core::antigravity::open_app() {
+                        open(usagi_core::antigravity::DOWNLOAD_URL);
+                    }
+                }
                 Effect::Notify(title, body) => notify(&title, &body),
                 Effect::SetAutostart(on) => {
                     if cfg!(feature = "mock") {

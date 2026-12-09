@@ -436,7 +436,7 @@ export component SettingsView inherits Window {
                             }
                         }
                         // 전체 → 계정 → 그래프. 따로 설정을 켠 것만 다르게 표시
-                        if root.page == 1: LookPane { accounts: root.accounts; small: root.small;
+                        if root.page == 1: LookPane { accounts: root.accounts; small: root.small; basis: root.prefs.basis == "left" ? 1 : 0;
                             look: root.card ? root.prefs.screen-look : root.prefs.bar-look; most-graphs: root.card ? root.prefs.most-screen-graphs : root.prefs.most-graphs; }
                         if root.page == 3: Group {
                             title: @tr("화면");

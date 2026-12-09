@@ -141,7 +141,8 @@ pub(crate) fn accounts_json(state: &State, snap: Option<&Snapshot>, paces: &Pace
                     v.meters
                         .iter()
                         .map(|m| {
-                            let reset = m.resets_at.filter(|&r| r > now);
+                            // 확인 결과에 빠진 묶음: 리셋 시각 대신 이유를 보임
+                            let reset = m.resets_at.filter(|&r| r > now && !m.missing);
                             let hint: String = if !m.exact {
                                 if logged_out {
                                     crate::tr!("로그인하면 정확한 값 표시", "Sign in to see exact values").into()
@@ -149,6 +150,8 @@ pub(crate) fn accounts_json(state: &State, snap: Option<&Snapshot>, paces: &Pace
                                     crate::tr!("확인하는 중…", "Checking…").into()
                                 } else if let Some(e) = &probe.error {
                                     crate::tr!(format!("확인 실패: {e}"), format!("Check failed: {e}"))
+                                } else if m.missing {
+                                    crate::tr!("마지막 확인 결과에 없는 묶음", "Not in the last check").into()
                                 } else {
                                     crate::tr!("곧 확인", "Checking soon").into()
                                 }
@@ -446,17 +449,24 @@ pub fn apply_meter_ipc(state: &mut State, cmd: &str, msg: &Value) -> bool {
             }
         }
         "meterWidget" => crate::widget_graphs::apply(state, msg),
+        // 그래프 하나(key) 또는 여러 그래프(graphs: 위젯 설정에서 계정 전체)
         "meterBasis" => {
-            let value = msg.get("value").and_then(|v| v.as_str()).map(|s| json!(s));
+            // 값이 없으면 "default" (전체 설정을 따라감), 모르는 값은 무시
+            let value = match msg.get("value").and_then(Value::as_str) {
+                None => Some("default"),
+                Some(v) => ["used", "left", "default"].into_iter().find(|known| *known == v),
+            };
+            let keys: Vec<String> = match msg.get("graphs").and_then(Value::as_array) {
+                Some(list) => list.iter().filter_map(Value::as_str).filter(|k| k.contains(':')).map(str::to_string).collect(),
+                None => vec![key],
+            };
             let prefs = state.0.entry("prefs").or_insert_with(|| json!({}));
-            if let Some(m) = prefs.as_object_mut().map(|p| p.entry("basis_meters").or_insert_with(|| json!({}))).and_then(|m| m.as_object_mut()) {
-                match value {
-                    // "default" = 전체 설정을 따라감
-                    Some(v) if v != json!("default") => {
-                        m.insert(key, v);
-                    }
-                    _ => {
+            if let (Some(value), Some(m)) = (value, prefs.as_object_mut().map(|p| p.entry("basis_meters").or_insert_with(|| json!({}))).and_then(|m| m.as_object_mut())) {
+                for key in keys {
+                    if value == "default" {
                         m.remove(&key);
+                    } else {
+                        m.insert(key, json!(value));
                     }
                 }
             }

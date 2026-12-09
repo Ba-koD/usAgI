@@ -197,7 +197,8 @@ export component Segments inherits Rectangle {
     in property <bool> enabled: true;
     callback selected(int);
     height: 36px; border-radius: 9px; border-width: 1px; border-color: Theme.line; background: Theme.segment;
-    mark := SlideMark { height: root.height - 6px; border-radius: 6px; background: Theme.selected; }
+    // index -1: 고른 칸 없음 (여러 값이 섞임)
+    mark := SlideMark { height: root.height - 6px; border-radius: 6px; background: Theme.selected; visible: self.placed && root.index >= 0; }
     HorizontalLayout { padding: 3px; spacing: 2px;
         for title[i] in root.options: SegmentKey { text: title; active: i == root.index; marked: mark.placed; enabled: root.enabled; clicked => { root.selected(i); }
             moved(x, w) => { mark.go(x, 3px, w); } }

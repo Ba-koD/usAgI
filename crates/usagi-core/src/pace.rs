@@ -66,7 +66,7 @@ mod tests {
 
     #[test]
     fn a_graph_tells_when_it_runs_out() {
-        let meter = |ratio| Meter { label: "5시간".into(), ratio, resets_at: Some(NOW + 2.0 * HOUR), exact: true };
+        let meter = |ratio| Meter { label: "5시간".into(), ratio, resets_at: Some(NOW + 2.0 * HOUR), exact: true, missing: false };
         let line = |readings: &[(f64, f64)]| {
             let list = readings.iter().map(|(ago, ratio)| Reading { at: NOW - ago, ratio: *ratio, reset: Some(NOW + 2.0 * HOUR) }).collect();
             Paces(HashMap::from([("a:5시간".into(), list)])).line("a:5시간", &meter(readings[readings.len() - 1].1), NOW)

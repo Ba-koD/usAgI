@@ -269,6 +269,9 @@ fn account(v: &Value, tab: String, previous: Option<Account>, bar_default: i32) 
     let old_expiry = previous.as_ref().map(|a| a.expiry.clone()).unwrap_or_default();
     let old_meters = previous.map(|a| a.meters).unwrap_or_default();
     let [bar, screen] = ["bar", "screen"].map(|k| v[k].as_i64().map_or(2, |n| n.clamp(0, 2) as i32));
+    let basis = account_basis(list(&v["meters"]).iter().map(|m| flag(m, "left")));
+    // 계정의 기준을 따로 정함 = 모든 그래프의 기준을 따로 정함 (그래프 하나만 다르면 그 그래프만 따로 설정)
+    let own_basis = !list(&v["meters"]).is_empty() && list(&v["meters"]).iter().all(|m| flag(m, "hasOwnBasis"));
     let meters = list(&v["meters"])
         .iter()
         .enumerate()
@@ -319,8 +322,24 @@ fn account(v: &Value, tab: String, previous: Option<Account>, bar_default: i32) 
         bar_look: look(&v["looks"]["bar"], bar_default),
         screen_look: look(&v["looks"]["screen"], CARD_BAR),
         meters: rows(old_meters, meters),
+        basis,
+        own_basis,
         route_head: text(route, "head").into(),
         routes: rows(old_routes, route_lines),
+    }
+}
+
+/// 계정 그래프들의 기준: 0 모두 사용량, 1 모두 남은 양, -1 섞임, -2 그래프 없음 (고를 것이 없어 줄을 숨김)
+fn account_basis(left: impl Iterator<Item = bool>) -> i32 {
+    let (mut used, mut remaining) = (false, false);
+    for l in left {
+        if l { remaining = true } else { used = true }
+    }
+    match (used, remaining) {
+        (true, true) => -1,
+        (false, true) => 1,
+        (true, false) => 0,
+        (false, false) => -2,
     }
 }
 
@@ -776,6 +795,14 @@ mod tests {
         assert_eq!(whole("screen", "barPx", "90"), Some(("screenWidgetBarPx".into(), json!(90.0))));
         assert_eq!(widget_look(&json!({"mode": "both", "order": "time"})).show, 3);
         assert_eq!(widget_look(&json!({"mode": "time", "order": "time"})).show, 1);
+    }
+
+    #[test]
+    fn account_basis_is_mixed_only_when_graphs_differ() {
+        assert_eq!(account_basis([false, false].into_iter()), 0);
+        assert_eq!(account_basis([true, true].into_iter()), 1);
+        assert_eq!(account_basis([true, false].into_iter()), -1);
+        assert_eq!(account_basis(std::iter::empty()), -2);
     }
 
     #[test]

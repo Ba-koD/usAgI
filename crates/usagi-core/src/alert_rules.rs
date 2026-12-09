@@ -232,7 +232,7 @@ mod tests {
         let mut state = state();
         update(&mut state, "add", 0, "and", 20);
         update(&mut state, "add", 0, "or", 20);
-        let mut meter = Meter { label: "5시간".into(), ratio: 0.82, resets_at: Some(50_000.0), exact: true };
+        let mut meter = Meter { label: "5시간".into(), ratio: 0.82, resets_at: Some(50_000.0), exact: true, missing: false };
         let before = 50_000.0 - 80.0 * 60.0 - 0.1;
         assert_eq!(due(&mut state, KEY, &meter, before)[0].id, 2);
         let at = 50_000.0 - 80.0 * 60.0;
@@ -254,13 +254,13 @@ mod tests {
         let positional = json!([rule["id"], rule["logic"], rule["conditions"]]);
         assert!(Rule::deserialize(&positional).is_ok(), "serde가 배열도 규칙으로 읽음");
         state.0.get_mut("alerts").unwrap()[KEY]["rules"] = json!([positional]);
-        let meter = Meter { label: "5시간".into(), ratio: 0.82, resets_at: Some(50_000.0), exact: true };
+        let meter = Meter { label: "5시간".into(), ratio: 0.82, resets_at: Some(50_000.0), exact: true, missing: false };
         assert!(due(&mut state, KEY, &meter, 50_000.0 - 80.0 * 60.0).is_empty());
     }
 
     #[test]
     fn a_graph_entry_that_is_not_an_object_has_no_due_rules() {
-        let meter = Meter { label: "5시간".into(), ratio: 0.82, resets_at: Some(50_000.0), exact: true };
+        let meter = Meter { label: "5시간".into(), ratio: 0.82, resets_at: Some(50_000.0), exact: true, missing: false };
         for entry in [json!(5), json!("on"), json!([1]), json!(null), json!({"rules": 7})] {
             let mut state = State::default();
             state.0.insert("alerts".into(), json!({KEY: entry}));
@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn time_operators_distinguish_exact_boundary_and_equality_minute() {
-        let meter = Meter { label: "5시간".into(), ratio: 0.5, resets_at: Some(5000.0), exact: true };
+        let meter = Meter { label: "5시간".into(), ratio: 0.5, resets_at: Some(5000.0), exact: true, missing: false };
         let condition = |op| Condition { metric: Metric::Time, op, value: 80 };
         assert!(!condition(Comparison::Le).matches(&meter, 199.9));
         assert!(condition(Comparison::Le).matches(&meter, 200.0));

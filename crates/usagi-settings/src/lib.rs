@@ -158,10 +158,19 @@ fn wire_actions(view: &SettingsView) {
             .find(|keys| keys.iter().any(|k| key == k.as_str())).unwrap_or_default();
         send(json!({"cmd":"meterWidget","key":key.as_str(),"target":target.as_str(),"value":on,"graphs":graphs}));
     });
-    actions.on_meter(|op, key, old, new| {
+    let weak = view.as_weak();
+    actions.on_meter(move |op, key, old, new| {
         let key = key.as_str();
+        let basis = match old { 1 => "used", 2 => "left", _ => "default" };
         let message = match op.as_str() {
-            "basis" => json!({"cmd":"meterBasis","key":key,"value":match old {1=>"used",2=>"left",_=>"default"}}),
+            "basis" => json!({"cmd":"meterBasis","key":key,"value":basis}),
+            // 계정의 모든 그래프 (위젯 설정의 계정 기준)
+            "accountBasis" => {
+                let Some(view) = weak.upgrade() else { return };
+                let graphs = view.get_accounts().iter().find(|a| a.id.as_str() == key)
+                    .map(|a| a.meters.iter().map(|m| m.key.to_string()).collect::<Vec<_>>()).unwrap_or_default();
+                json!({"cmd":"meterBasis","graphs":graphs,"value":basis})
+            }
             "enabled" => json!({"cmd":"alert","key":key,"on":old!=0}),
             _ => json!({"cmd":"threshold","key":key,"op":op.as_str(),"old":old,"new":new}),
         };
