@@ -1,7 +1,7 @@
 //! Windows 인터넷 옵션의 프록시 (브라우저·WinHTTP와 같은 설정).
 //!
 //! 자동 검색(WPAD)이나 PAC 주소가 켜져 있으면 WinHTTP에 이 주소의 프록시를 물어보고(`WinHttpGetProxyForUrl`),
-//! 안 되면 수동 프록시와 예외 목록을 씁니다. 실제 연결은 ureq가 해요.
+//! 안 되면 수동 프록시와 예외 목록을 씁니다. 명시한 PAC만 있고 실패하면 연결하지 않습니다. 실제 연결은 ureq가 해요.
 
 use super::{bypassed, parse_proxy_list, Route};
 use std::ptr::{null, null_mut};
@@ -23,7 +23,7 @@ pub(super) struct IeConfig {
 }
 
 pub(super) fn system_routes(url: &str, scheme: &str, host: &str) -> Vec<Route> {
-    ie_config().map(|config| resolve(url, scheme, host, &config)).unwrap_or_default()
+    ie_config().map(|config| resolve(url, scheme, host, &config)).unwrap_or_else(|| vec![Route::Unavailable])
 }
 
 fn ie_config() -> Option<IeConfig> {
@@ -46,26 +46,29 @@ fn ie_config() -> Option<IeConfig> {
     }
 }
 
-/// 설정으로 이 주소의 경로를 정함 (빈 목록 = 직접)
+/// 설정으로 이 주소의 경로를 정함 (적용되는 프록시 설정이 없으면 빈 목록 = 직접)
 pub(super) fn resolve(url: &str, scheme: &str, host: &str, config: &IeConfig) -> Vec<Route> {
     if config.auto_detect || config.pac_url.is_some() {
         if let Some(routes) = auto_proxy(url, scheme, config.auto_detect, config.pac_url.as_deref()) {
             return routes;
         }
     }
-    match &config.proxy {
-        Some(list) if !config.bypass.as_deref().is_some_and(|b| bypassed(host, b)) => parse_proxy_list(list, scheme),
-        _ => Vec::new(),
+    if config.bypass.as_deref().is_some_and(|b| bypassed(host, b)) {
+        return vec![Route::Direct];
     }
+    let routes = config.proxy.as_deref().map(|list| parse_proxy_list(list, scheme)).unwrap_or_default();
+    if routes.is_empty() && config.pac_url.is_some() { vec![Route::Unavailable] } else { routes }
 }
 
-/// 자동 검색·PAC로 프록시 묻기. 실패하면(검색 실패, PAC 오류) None → 수동 설정으로
+/// 자동 검색·PAC로 프록시 묻기. 실패하면(검색 실패, PAC 오류) None → 수동 설정 또는 명시 PAC 연결 실패로
 fn auto_proxy(url: &str, scheme: &str, detect: bool, pac_url: Option<&str>) -> Option<Vec<Route>> {
     let session = session()?;
     let url = wide(url);
     let pac = pac_url.map(wide);
     let mut options = WINHTTP_AUTOPROXY_OPTIONS {
-        dwFlags: 0,
+        // PAC 스크립트(자동 검색으로 받은 것은 같은 네트워크의 누구나 낼 수 있음)는 WinHTTP 서비스 안에서만 실행.
+        // 서비스가 안 되면 토큰을 든 이 프로세스 안에서 실행하지 않고 실패로 (수동 설정 또는 연결 안 함)
+        dwFlags: WINHTTP_AUTOPROXY_RUN_OUTPROCESS_ONLY,
         dwAutoDetectFlags: 0,
         lpszAutoConfigUrl: null(),
         lpvReserved: null_mut(),
@@ -87,9 +90,11 @@ fn auto_proxy(url: &str, scheme: &str, detect: bool, pac_url: Option<&str>) -> O
         return None;
     }
     let (proxy, _bypass) = unsafe { (take(info.lpszProxy), take(info.lpszProxyBypass)) };
-    Some(match proxy {
-        Some(list) if info.dwAccessType == WINHTTP_ACCESS_TYPE_NAMED_PROXY => parse_proxy_list(&list, scheme),
-        _ => vec![Route::Direct],
+    Some(match (info.dwAccessType, proxy) {
+        (WINHTTP_ACCESS_TYPE_NAMED_PROXY, Some(list)) => parse_proxy_list(&list, scheme),
+        (WINHTTP_ACCESS_TYPE_NAMED_PROXY, None) => vec![Route::Unavailable],
+        (WINHTTP_ACCESS_TYPE_NO_PROXY, _) => vec![Route::Direct],
+        _ => vec![Route::Unavailable],
     })
 }
 
@@ -155,8 +160,19 @@ mod tests {
         let config = IeConfig { proxy: Some("http=web:80;https=secure:8443".into()), bypass: Some("<local>;*.corp".into()), ..Default::default() };
         let url = "https://api.github.com/x";
         assert_eq!(resolve(url, "https", "api.github.com", &config), vec![Route::Proxy("http://secure:8443".into())]);
-        assert_eq!(resolve("https://git.corp/", "https", "git.corp", &config), vec![]);
-        assert_eq!(resolve("https://intranet/", "https", "intranet", &config), vec![]);
+        assert_eq!(resolve("https://git.corp/", "https", "git.corp", &config), vec![Route::Direct]);
+        assert_eq!(resolve("https://intranet/", "https", "intranet", &config), vec![Route::Direct]);
+    }
+
+    #[test]
+    fn unsupported_manual_proxy_is_not_direct() {
+        let url = "https://api.github.com/";
+        let config = IeConfig { proxy: Some("https=https://tls-proxy:443/".into()), ..Default::default() };
+        assert_eq!(resolve(url, "https", "api.github.com", &config), vec![Route::Unavailable]);
+        let config = IeConfig { proxy: Some("socks=socks-proxy:1080".into()), ..Default::default() };
+        assert_eq!(resolve(url, "https", "api.github.com", &config), vec![Route::Unavailable]);
+        let config = IeConfig { proxy: Some("http=web:80".into()), ..Default::default() };
+        assert_eq!(resolve(url, "https", "api.github.com", &config), vec![], "HTTPS에 적용되는 프록시가 없으면 직접");
     }
 
     #[test]
@@ -177,5 +193,17 @@ mod tests {
         drop(listener);
         let config = IeConfig { pac_url: Some(dead), proxy: Some("manual:3128".into()), ..Default::default() };
         assert_eq!(resolve("https://api.github.com/", "https", "api.github.com", &config), vec![Route::Proxy("http://manual:3128".into())]);
+    }
+
+    #[test]
+    fn broken_explicit_pac_without_applicable_manual_proxy_is_not_direct() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = format!("http://{}/none.pac", listener.local_addr().unwrap());
+        drop(listener);
+        let url = "https://api.github.com/";
+        let config = IeConfig { pac_url: Some(dead.clone()), ..Default::default() };
+        assert_eq!(resolve(url, "https", "api.github.com", &config), vec![Route::Unavailable]);
+        let config = IeConfig { pac_url: Some(dead), proxy: Some("http=web:80".into()), ..Default::default() };
+        assert_eq!(resolve(url, "https", "api.github.com", &config), vec![Route::Unavailable]);
     }
 }

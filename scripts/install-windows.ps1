@@ -2,15 +2,15 @@
 # usAgI Windows installer (first install). Keep this file ASCII: Windows PowerShell 5.1 reads it in the system codepage.
 #
 # After installing, update from the app (Settings > About, automatic updates). The app always verifies the update
-# signature with its built-in public key; this script can only do so when minisign is installed.
+# signature with its built-in public key. This script requires minisign to verify the first install.
 #
 # What is checked
 #   - SHA-256 from the release notes (older releases: the .sha256 attachment). It comes from the same release as the
 #     file, so whoever can edit the release can change both. It only catches broken downloads.
-#   - Signature: if minisign is on PATH, the pinned public key below must verify the signature, and the signed
-#     comment must name this version and file. Without minisign the install trusts the downloaded file on first use
-#     (TOFU) and says so. -RequireSignature refuses to install when the signature cannot be verified.
+#   - Signature: minisign must be on PATH. The pinned public key must verify the signature, and the signed
+#     comment must name this version and file. Without minisign the installer stops before downloading.
 
+# -RequireSignature is retained for callers of older installer versions; verification is now always required.
 param([switch]$NoLaunch, [switch]$RequireSignature)
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +19,10 @@ $repo = 'Ba-koD/usAgI'
 $exeName = 'usagi.exe'
 # Update signing public key. Must match packaging/usagi-update.pub (scripts/check-update-key.sh checks it).
 $publicKey = 'RWQ0BBRb5+kzbsZhlUlizHXXUSqgW3r2epPcN4zPTxHERCgqDw+cdo06'
+$minisign = Get-Command minisign -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $minisign) {
+    throw 'minisign is required to verify the first install. Install it from https://jedisct1.github.io/minisign/ and try again.'
+}
 $release = Invoke-RestMethod -UseBasicParsing -TimeoutSec 30 `
     -Uri "https://api.github.com/repos/$repo/releases/latest" `
     -Headers @{ Accept = 'application/vnd.github+json' }
@@ -80,17 +84,8 @@ function Get-ReleaseSignature($Content) {
     return $section.Groups['signature'].Value -replace "`r", ''
 }
 
-# Verify with minisign when available: the pinned key must verify it and the signed comment must be "usAgI <version> usagi.exe"
+# The pinned key must verify the signature and the signed comment must be "usAgI <version> usagi.exe"
 function Test-ReleaseSignature([string]$File, [string]$Signature) {
-    $minisign = Get-Command minisign -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $minisign) {
-        $reason = 'minisign is not installed (https://jedisct1.github.io/minisign/)'
-        if ($RequireSignature) { throw "Cannot verify the update signature: $reason. Not installing (-RequireSignature)" }
-        Write-Warning "Signature not verified: $reason."
-        Write-Warning 'Only the SHA-256 from the same release was checked, so this install trusts the downloaded file on first use (TOFU).'
-        Write-Warning 'Once installed, the app verifies the signature of every update with its built-in public key.'
-        return
-    }
     $signatureFile = "$File.minisig"
     [IO.File]::WriteAllText($signatureFile, $Signature)
     try {

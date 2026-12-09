@@ -408,7 +408,10 @@ fn read_settings(path: &Path) -> std::io::Result<serde_json::Map<String, serde_j
     }
 }
 
-fn write_settings(path: &Path, map: &serde_json::Map<String, serde_json::Value>) -> std::io::Result<()> {
+fn write_settings(
+    path: &Path,
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> std::io::Result<()> {
     use std::io::Write;
     if crate::config::DEV_BUILD {
         return Err(std::io::Error::other(dev_build_note()));
@@ -422,14 +425,137 @@ fn write_settings(path: &Path, map: &serde_json::Map<String, serde_json::Value>)
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        if let Ok(meta) = std::fs::metadata(path) {
-            options.mode(meta.permissions().mode() & 0o777);
-        }
+        let mode = match std::fs::metadata(path) {
+            Ok(meta) => meta.permissions().mode() & 0o777,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0o600,
+            Err(error) => return Err(error),
+        };
+        options.mode(mode);
+    }
+    // Windows에서는 임시 파일의 DACL을 적용하기 전까지 다른 프로세스가 핸들을 열지 못하게 한다.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_WRITE, WRITE_DAC};
+        options
+            .share_mode(0)
+            .access_mode(FILE_GENERIC_WRITE | WRITE_DAC);
     }
     let mut file = options.open(&tmp)?;
-    file.write_all((text + "\n").as_bytes())?;
-    drop(file);
-    std::fs::rename(&tmp, path)
+    let result = (|| {
+        #[cfg(windows)]
+        protect_windows_settings(path, &file)?;
+        file.write_all((text + "\n").as_bytes())?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// 새 파일에는 내용이 들어가기 전에 원본의 실제 DACL을 복사한다. 상속은 고정해
+/// 부모 폴더의 더 넓은 ACL이 교체 파일에 추가되지 않게 한다.
+#[cfg(windows)]
+fn protect_windows_settings(original: &Path, target: &std::fs::File) -> std::io::Result<()> {
+    let Some(source) = open_windows_settings_source(original)? else {
+        // 아직 settings.json이 없다면 새 파일은 이 사용자 전용으로 만든다.
+        return crate::private_dir::protect_new_file(target);
+    };
+    copy_windows_settings_acl(&source, target)
+}
+
+#[cfg(windows)]
+fn open_windows_settings_source(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::io::{Error, ErrorKind};
+    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    if metadata.file_attributes() & 0x400 != 0 || !metadata.is_file() {
+        return Err(Error::from(ErrorKind::PermissionDenied));
+    }
+    Ok(Some(file))
+}
+
+#[cfg(windows)]
+fn copy_windows_settings_acl(source: &std::fs::File, target: &std::fs::File) -> std::io::Result<()> {
+    use std::io::Error;
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    };
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    let mut dacl: *mut ACL = null_mut();
+    let status = unsafe {
+        GetSecurityInfo(
+            source.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != 0 {
+        return Err(Error::from_raw_os_error(status as i32));
+    }
+    let status = unsafe {
+        SetSecurityInfo(
+            target.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            dacl,
+            null_mut(),
+        )
+    };
+    unsafe { LocalFree(descriptor.cast()) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(Error::from_raw_os_error(status as i32))
+    }
+}
+
+#[cfg(windows)]
+fn back_up_windows_settings(original: &Path, backup: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_WRITE, WRITE_DAC};
+    let mut source = open_windows_settings_source(original)?.ok_or(std::io::ErrorKind::NotFound)?;
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .access_mode(FILE_GENERIC_WRITE | WRITE_DAC);
+    let mut target = options.open(backup)?;
+    let result = (|| {
+        copy_windows_settings_acl(&source, &target)?;
+        std::io::copy(&mut source, &mut target)?;
+        Ok(())
+    })();
+    drop(target);
+    if result.is_err() {
+        let _ = std::fs::remove_file(backup);
+    }
+    result
 }
 
 pub fn link_state(acc: &Account) -> Link {
@@ -475,6 +601,9 @@ pub fn link(acc: &mut Account, exe: &Path) -> std::io::Result<()> {
     let mut map = read_settings(&path)?;
     let backup = acc.path().join("settings.json.usagi-backup");
     if path.exists() && !backup.exists() {
+        #[cfg(windows)]
+        back_up_windows_settings(&path, &backup)?;
+        #[cfg(not(windows))]
         std::fs::copy(&path, &backup)?;
     }
     let original = (!statusline_command(&map).is_some_and(|cmd| owns_statusline(cmd, acc)))
@@ -556,6 +685,51 @@ fn original_statusline(acc: &Account) -> Option<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    fn dacl_sddl(path: &Path) -> String {
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr::null_mut;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+            SE_FILE_OBJECT,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        assert_eq!(status, 0);
+        let mut string = null_mut();
+        let mut len = 0;
+        let ok = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                1,
+                DACL_SECURITY_INFORMATION,
+                &mut string,
+                &mut len,
+            )
+        };
+        assert_ne!(ok, 0);
+        let result =
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(string, len as usize) });
+        unsafe { LocalFree(string.cast()) };
+        unsafe { LocalFree(descriptor.cast()) };
+        result
+    }
 
     #[test]
     fn malformed_and_legacy_entries_survive_a_valid_account_edit() {
@@ -714,5 +888,61 @@ mod tests {
         assert_eq!(link_state(&acc), Link::NotLinked);
         assert!(needs_link(&acc, exe));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn settings_replacement_and_backup_keep_a_restricted_dacl() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::private_dir::open_to_everyone(dir.path());
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"env":{"TOKEN":"fixture"}}"#).unwrap();
+        assert!(crate::private_dir::make_private(&path));
+        let original_dacl = dacl_sddl(&path);
+        let mut account = Account {
+            id: "claude-test".into(),
+            provider: "claude".into(),
+            dir: dir.path().to_string_lossy().into(),
+            label: String::new(),
+            show: true,
+            chain: None,
+            revision: 0,
+            statusline_original: None,
+            identity: None,
+        };
+        link(&mut account, Path::new(r"C:\Apps\usagi.exe")).unwrap();
+        let backup = dir.path().join("settings.json.usagi-backup");
+        assert_eq!(dacl_sddl(&path), original_dacl, "교체한 설정 파일의 DACL");
+        assert_eq!(dacl_sddl(&backup), original_dacl, "원본 설정 백업의 DACL");
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            r#"{"env":{"TOKEN":"fixture"}}"#
+        );
+        unlink(&mut account).unwrap();
+        assert_eq!(dacl_sddl(&path), original_dacl, "연결 해제 후 DACL");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn new_settings_are_private_and_acl_failure_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::private_dir::open_to_everyone(dir.path());
+        let path = dir.path().join("settings.json");
+        let map = serde_json::Map::new();
+        write_settings(&path, &map).unwrap();
+        assert!(crate::private_dir::is_trusted_file(&path));
+        assert!(
+            !dacl_sddl(&path).contains(";;;WD"),
+            "다른 사용자에게 접근 권한 없음"
+        );
+
+        let invalid = dir.path().join("directory.json");
+        std::fs::create_dir(&invalid).unwrap();
+        assert!(write_settings(&invalid, &map).is_err());
+        assert!(invalid.is_dir(), "원본을 변경하지 않음");
+        assert!(
+            !dir.path().join("directory.json.usagi-tmp").exists(),
+            "실패한 임시 파일 정리"
+        );
     }
 }

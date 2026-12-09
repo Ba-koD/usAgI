@@ -144,7 +144,7 @@ minisign -Vm usagi.exe -p packaging/usagi-update.pub
 
 - **체크섬**은 파일과 같은 릴리스에서 오므로 내려받다 깨진 파일만 걸러 냄. 바꿔치기는 서명이 막음
 - **예전 버전·다른 파일**: 서명 안의 설명(`usAgI <버전> <파일 이름>`)이 이 버전·이 파일이어야 해서 예전 서명 파일을 새 버전으로, Mac 파일을 Windows 파일로 내놓을 수 없음
-- **설치 스크립트**(처음 설치): `minisign`이 있으면 스크립트에 고정한 공개 키로 서명을 확인. 없으면 같은 릴리스의 SHA-256만 확인하는 trust-on-first-use이고 그렇다고 알림 (`USAGI_REQUIRE_SIGNATURE=1`·`-RequireSignature`로 거부 가능). 스크립트 자체를 `main`에서 받으므로 `main`에 푸시할 수 있으면 스크립트와 고정 키도 바꿀 수 있음. 그래서 설치한 뒤에는 앱의 자동 업데이트를 권장
+- **설치 스크립트**(처음 설치): `minisign`으로 스크립트에 고정한 공개 키와 버전·파일 이름을 확인. `minisign`이 없거나 서명 검증에 실패하면 설치하지 않음 (`USAGI_REQUIRE_SIGNATURE=1`·`-RequireSignature`는 기존 호출과 호환). 스크립트 자체를 `main`에서 받으므로 `main`에 푸시할 수 있으면 스크립트와 고정 키도 바꿀 수 있음. 설치한 뒤에는 앱의 자동 업데이트를 권장
 - **Homebrew**: brew는 탭 저장소(`<owner>/homebrew-usagi`)의 Cask에 적힌 SHA-256으로만 확인하고 minisign 서명은 보지 않음. 탭에 쓸 수 있는 사람(`HOMEBREW_TAP_TOKEN` 포함)은 brew 사용자에게 코드를 보낼 수 있음. brew로 설치한 앱은 스스로 업데이트하지 않으므로(`brew upgrade` 안내) 앱의 서명 확인도 적용되지 않음. 토큰을 등록한다면 탭 저장소 하나에만 쓰기 권한이 있는 fine-grained 토큰으로
 - **공개 키 고정**: `scripts/check-update-key.sh`가 `packaging/usagi-update.pub`와 설치 스크립트의 키를 고정 값과 비교 (CI와 릴리스 준비 단계). 키를 바꾸려면 세 곳을 함께 고쳐야 해서 키가 슬쩍 바뀌는 일이 눈에 띔
 - 가장 강한 방법은 비밀 키를 GitHub에 두지 않고 손으로 서명하는 것(`scripts\sign-release.ps1`). 대신 릴리스마다 서명할 PC가 필요해서 지금은 `main` 전용 환경에서 자동 서명
@@ -158,6 +158,8 @@ minisign -Vm usagi.exe -p packaging/usagi-update.pub
   - `http://` 프록시만 씀. `https://` 프록시는 목적지와의 TLS가 생략돼 토큰이 프록시에 평문으로 가므로 쓰지 않고, SOCKS도 지원하지 않음. 이런 설정만 있으면 직접 연결로 우회하지 않고 요청을 보내지 않음
   - PAC가 여러 경로를 주면 연결이 안 될 때 다음 경로로 (앞에서 최대 4개). PAC에는 `스킴://호스트/`만 넘김
   - PAC 파일 서버가 로그인을 요구해도 Windows 자격 증명으로 다시 시도하지 않음 (자동 검색으로 찾은 PAC는 같은 네트워크의 누구나 낼 수 있음)
+  - Windows PAC 스크립트는 WinHTTP 서비스 안에서만 실행 (`WINHTTP_AUTOPROXY_RUN_OUTPROCESS_ONLY`). 서비스가 꺼져 있으면 토큰을 든 앱 프로세스 안에서 실행하지 않고 PAC 실패로 처리
+  - 명시한 PAC 주소에 연결하지 못하고 쓸 수 있는 수동 프록시도 없으면 직접 연결하지 않음 (Windows)
 - **업데이트 받기 시간**: 연결 15초, 요청 하나의 전체 시간은 릴리스·검증 정보 60초, 새 버전 파일 10분 (느린 연결에서도 끝까지 받도록 본문까지 포함한 전체 시간으로 잼). macOS는 무작위 이름의 이 사용자 전용 임시 폴더에 받고 풂
 - **업데이트**: 이 저장소의 GitHub 릴리스 파일만 허용, 체크섬과 서명 필수
 - **CLI 준비**: 유효한 파일이나 설치된 CLI를 사용. CLI가 필요한 경우 사용자 선택으로 공급자의 공식 설치 문서를 엶
@@ -184,7 +186,10 @@ Windows `usagi.exe`는 설치 없이 내려받기 폴더에서 바로 실행하�
   - 링크(심볼릭 링크·정션)가 아닌 실제 폴더, `config.toml`·`state.json`도 링크가 아닌 파일
   - 소유자가 지금 사용자 (Windows는 SYSTEM·관리자 그룹도 허용)
   - 다른 사용자에게 쓰기 권한이 없음 (Unix: 그룹·기타 쓰기 비트 없음, Windows: 다른 계정에 파일 만들기·삭제·권한 변경 허용 없음. 권한이 없는 FAT·exFAT 드라이브는 사용 안 함)
-  - 쓰기로 하면 data 폴더 전체를 이 사용자 전용으로 바꿈 (이미 전용이면 그대로). 조건에 맞지 않으면 기본 설정 폴더를 쓰고 시작할 때 알림
+  - `usagi.portable`·`config.toml`·`state.json`에 인터넷에서 받은 표시가 없음 (Windows `Zone.Identifier` 영역 3·4 또는 영역 값 없음, macOS `com.apple.quarantine`). 진짜 `usagi.exe`와 심어 둔 `data`를 함께 묶은 압축 파일을 막기 위함
+  - exe가 내려받기·임시 폴더에 있지 않음 (그곳의 `data`는 쓰지도 옮기지도 않고 알림만)
+  - 쓰기로 하면 data 폴더 전체를 이 사용자 전용으로 바꿈 (이미 전용이면 그대로). 조건에 맞지 않으면 기본 설정 폴더를 쓰고 시작할 때 이유와 함께 알림
+  - 포터블 모드에서는 data 안의 `runtimes`(예전 버전이 설치한 CLI)를 실행하지 않음
   - exe 옆의 예전 표시 파일 `usagi.portable`만으로는 포터블 모드가 되지 않음
 - **설정 실행 파일**: 배포 빌드는 exe에 내장된 설정 창만 실행. exe 옆 `usagi-settings.exe`는 디버그·`mock` 빌드에서만 사용
 - **등록**: 내려받기·임시 폴더(macOS App Translocation 포함)에서 실행 중이면 시작 시 실행, 시작 메뉴 바로 가기, Claude Code 상태 표시줄 명령을 등록하지 않음 (`usagi_core::location`)

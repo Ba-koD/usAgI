@@ -53,8 +53,11 @@ pub fn current_app() -> Option<PathBuf> {
 /// 폴더는 매번 새로 만드는 무작위 이름의 이 사용자 전용 폴더(0700)라, 검증한 뒤 압축을 풀고 적용하기 전까지
 /// 다른 사용자가 파일을 바꿔 끼울 수 없음 (TMPDIR이 공유 폴더여도). 실패하면 폴더째 지움
 pub fn download(rel: &Release) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    // tempfile은 권한을 따로 주지 않으면 0777에서 umask만 뺀 권한(보통 0755)으로 만듦
     let dir = tempfile::Builder::new()
         .prefix(&format!("usagi-update-{}-", rel.version))
+        .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
         .map_err(|e| e.to_string())?;
     let zip = dir.path().join(ASSET);

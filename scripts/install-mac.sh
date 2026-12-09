@@ -3,14 +3,13 @@
 #   curl -fsSL https://raw.githubusercontent.com/Ba-koD/usAgI/main/scripts/install-mac.sh | bash
 #
 # 처음 설치용이에요. 설치한 뒤 업데이트는 앱의 자동 업데이트(설정 → 정보)를 쓰세요. 앱은 들어 있는 공개 키로
-# 서명을 늘 확인하지만, 이 스크립트는 minisign이 있을 때만 서명을 확인해요.
+# 서명을 늘 확인해요. 이 스크립트도 첫 설치 전에 minisign이 필요해요.
 #
 # 확인하는 것
 #   - SHA-256: 릴리스 본문(이전 릴리스는 첨부)의 값과 비교. 파일과 같은 릴리스에서 온 값이라 릴리스를 고칠 수 있는
 #     사람이 함께 바꿀 수 있어요 (내려받다 깨진 파일만 걸러 냄).
-#   - 서명: minisign이 있으면(brew install minisign) 아래 고정 공개 키로 서명과 서명 안의 버전·파일 이름을 확인.
-#     없으면 서명을 확인하지 못했다고 알리고 설치해요. 그 설치는 지금 받은 파일을 그대로 믿는 설치(trust-on-first-use).
-#     USAGI_REQUIRE_SIGNATURE=1이면 서명을 확인하지 못할 때 설치하지 않아요.
+#   - 서명: minisign(brew install minisign)으로 아래 고정 공개 키와 서명 안의 버전·파일 이름을 확인.
+#     minisign이 없거나 서명이 틀리면 설치하지 않아요.
 #
 # 스크립트 전체를 함수로 감싸 마지막 줄에서 불러요. curl | bash가 중간에 끊기면 아무것도 실행하지 않아서,
 # 기존 앱을 지운 뒤 새 앱을 복사하기 전에 멈추는 일이 없어요. (heredoc 때문에 함수 안을 들여쓰지 않음)
@@ -22,29 +21,23 @@
 #   USAGI_REPO                 받을 저장소 (기본 Ba-koD/usAgI)
 #   USAGI_DEST                 설치 폴더 (기본 /Applications, 쓸 수 없으면 ~/Applications)
 #   USAGI_ZIP                  이미 받아 둔 zip으로 설치 (시험용, 체크섬·서명 확인 없음)
-#   USAGI_REQUIRE_SIGNATURE=1  minisign으로 서명을 확인하지 못하면 설치하지 않음
+#   USAGI_REQUIRE_SIGNATURE=1  이전 설치 명령과 호환용 (서명 검증은 기본으로 필수)
 
 # 업데이트 서명 공개 키 (packaging/usagi-update.pub와 같아야 함, scripts/check-update-key.sh가 확인)
 USAGI_PUBKEY='RWQ0BBRb5+kzbsZhlUlizHXXUSqgW3r2epPcN4zPTxHERCgqDw+cdo06'
 
-# 서명을 확인하지 못했을 때: 알리고 계속 (USAGI_REQUIRE_SIGNATURE=1이면 중단)
-signature_unverified() {
-  if [ "${USAGI_REQUIRE_SIGNATURE:-}" = 1 ]; then
-    echo "서명 확인 불가: $1. USAGI_REQUIRE_SIGNATURE=1이라 설치 중단." >&2
+# 다운로드 전에 서명을 확인할 도구가 있는지 확인
+require_minisign() {
+  if ! command -v minisign >/dev/null 2>&1; then
+    echo "첫 설치 서명 확인에 minisign 필요. brew install minisign 후 다시 실행하세요." >&2
     exit 1
   fi
-  echo "주의: 서명을 확인하지 못함 ($1)." >&2
-  echo "  같은 릴리스의 SHA-256만 확인했으므로 이번 설치는 지금 받은 파일을 그대로 믿는 설치(trust-on-first-use)입니다." >&2
-  echo "  설치한 뒤의 업데이트는 앱에 들어 있는 공개 키로 서명을 확인합니다." >&2
 }
 
 # minisign으로 서명 확인: 고정 공개 키로 만든 서명이고, 서명 안의 설명이 이 버전·이 파일이어야 함 (앱과 같은 규칙)
 verify_signature() {
   local file="$1" signature="$2" version="$3" comment
-  if ! command -v minisign >/dev/null 2>&1; then
-    signature_unverified "minisign 없음, brew install minisign으로 설치 가능"
-    return
-  fi
+  require_minisign
   if ! comment="$(minisign -V -Q -P "$USAGI_PUBKEY" -x "$signature" -m "$file")"; then
     echo "서명 확인 실패. 설치 중단." >&2
     exit 1
@@ -59,6 +52,10 @@ verify_signature() {
 
 main() {
 set -euo pipefail
+
+if [ -z "${USAGI_ZIP:-}" ]; then
+  require_minisign
+fi
 
 REPO="${USAGI_REPO:-Ba-koD/usAgI}"
 DEST="${USAGI_DEST:-/Applications}"

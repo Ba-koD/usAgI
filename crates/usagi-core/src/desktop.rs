@@ -7,7 +7,12 @@ fn executable(provider: &str) -> String {
 }
 
 /// Preserve profiles created by versions that already installed a private CLI.
+/// 포터블 data 폴더 안의 실행 파일은 쓰지 않음: 그 폴더는 다른 파일과 함께 복사·압축 해제돼 올 수 있어,
+/// 진짜 usAgI가 심어 둔 프로그램을 창 없이 실행하는 통로가 될 수 있음
 pub(crate) fn previously_installed(provider: &str) -> Option<PathBuf> {
+    if crate::config::is_portable() {
+        return None;
+    }
     let version = match provider {
         "claude" => "2.1.323",
         "codex" => "rust-v0.167.1",

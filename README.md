@@ -19,7 +19,7 @@ Windows 10/11 · macOS 11 이상 (Apple Silicon·Intel)
 
 ## 설치
 
-**Windows** — [`usagi.exe`](https://github.com/Ba-koD/usAgI/releases/latest/download/usagi.exe)를 받아 실행하세요. PowerShell로 설치할 수도 있습니다.
+**Windows** — 릴리스의 [`usagi.exe`](https://github.com/Ba-koD/usAgI/releases/latest/download/usagi.exe)를 받아 실행하세요. 직접 받은 파일은 서명이 자동 검증되지 않습니다. 서명 확인까지 하려면 [minisign](https://jedisct1.github.io/minisign/)을 설치하고 아래 PowerShell 명령을 사용하세요.
 
 ```powershell
 $installer = Join-Path $env:TEMP 'usagi-install.ps1'
@@ -28,13 +28,13 @@ Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $installer
 if ($?) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer }
 ```
 
-**macOS** — 터미널 설치를 권장합니다. ZIP으로 설치하려면 [`usAgI-mac.zip`](https://github.com/Ba-koD/usAgI/releases/latest/download/usAgI-mac.zip)을 받으세요.
+**macOS** — 터미널 설치를 권장합니다. 먼저 `brew install minisign`을 실행하세요. [`usAgI-mac.zip`](https://github.com/Ba-koD/usAgI/releases/latest/download/usAgI-mac.zip)을 직접 받아 설치할 수도 있지만, 그 경로는 서명이 자동 검증되지 않습니다.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Ba-koD/usAgI/main/scripts/install-mac.sh | bash
 ```
 
-설치한 뒤 업데이트는 앱에 맡기세요(자동 업데이트 기본 켜짐). 앱은 업데이트의 서명을 늘 확인하지만, 설치 스크립트는 [minisign](https://jedisct1.github.io/minisign/)이 있을 때만 서명을 확인합니다.
+설치 스크립트는 고정된 공개 키로 릴리스 서명을 확인합니다. `minisign`이 없거나 서명 확인에 실패하면 설치를 중단합니다. 설치한 뒤 업데이트는 앱에 맡기세요(자동 업데이트 기본 켜짐).
 
 ## 시작하기
 

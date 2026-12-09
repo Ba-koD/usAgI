@@ -99,7 +99,8 @@ fn window_minutes(text: &str) -> Option<u32> {
         "daily" | "day" | "1d" => Some(1440),
         _ => {
             let unit = t.chars().last()?;
-            let n: u32 = t[..t.len() - 1].parse().ok().filter(|n| *n > 0)?;
+            // 마지막 글자가 여러 바이트(한글 등)여도 글자 경계에서 자름 (바이트 하나만 빼면 앱이 종료됨)
+            let n: u32 = t[..t.len() - unit.len_utf8()].parse().ok().filter(|n| *n > 0)?;
             match unit {
                 'h' => n.checked_mul(60),
                 'd' => n.checked_mul(1440),
@@ -143,11 +144,17 @@ fn short_name(name: &str) -> String {
     n.replace(" and ", "·").replace(" & ", "·").replace(" + ", "·").trim().to_string()
 }
 
+/// 화면에 그릴 수 있는 이름: 64바이트 이하, 제어 문자 없음
+fn plain_label(text: &str) -> bool {
+    text.len() <= 64 && !text.chars().any(char::is_control)
+}
+
 /// 그룹 목록 (앱 응답·CLI 응답 둘 다: camelCase·snake_case). 쓸 수 없는(disabled) 버킷과 창을 모르는 버킷은 뺌
 fn parse_groups(groups: &Value) -> Vec<AgyGroup> {
     let mut out: Vec<AgyGroup> = Vec::new();
     for g in groups.as_array().into_iter().flatten() {
-        let display = first_str(g, &["displayName", "display_name", "name"]).unwrap_or("");
+        // 화면 이름은 위젯 글자 크기를 정하므로 길이·제어 문자를 Claude 모델 이름과 같은 규칙으로 거름
+        let display = first_str(g, &["displayName", "display_name", "name"]).filter(|name| plain_label(name)).unwrap_or("");
         let mut ids = Vec::new();
         let mut windows: Vec<AgyWindow> = Vec::new();
         for b in g.get("buckets").and_then(Value::as_array).into_iter().flatten() {
@@ -179,7 +186,7 @@ fn parse_groups(groups: &Value) -> Vec<AgyGroup> {
             n if !n.is_empty() => n,
             _ => key.clone(),
         };
-        if key.is_empty() || out.iter().any(|o| o.key == key) {
+        if key.is_empty() || !plain_label(&key) || out.iter().any(|o| o.key == key) {
             continue;
         }
         out.push(AgyGroup { key, name, windows });
@@ -929,6 +936,20 @@ mod tests {
         assert_eq!(groups[0].windows[0].minutes, 10080);
         assert_eq!(window_minutes("24h"), Some(1440));
         assert_eq!(window_minutes("monthly"), None);
+    }
+
+    #[test]
+    fn non_ascii_windows_and_oversized_names_are_skipped_without_a_crash() {
+        for window in ["주간", "5時", "5h\u{200b}", "é"] {
+            assert_eq!(window_minutes(window), None, "{window}");
+        }
+        let groups = parse_groups(&json!([
+            {"displayName": "x", "buckets": [{"bucketId": "gemini-5h", "window": "주간"}, {"bucketId": "gemini-é"}]},
+            {"displayName": "y".repeat(100_000), "buckets": [{"bucketId": "long-5h"}]},
+            {"displayName": "z\u{1b}[2J", "buckets": [{"bucketId": "esc-weekly"}]},
+            {"displayName": "w", "buckets": [{"bucketId": format!("{}-5h", "k".repeat(1000))}]},
+        ]));
+        assert_eq!(groups.iter().map(|g| (g.key.as_str(), g.name.as_str())).collect::<Vec<_>>(), [("gemini", "x"), ("long", "long"), ("esc", "esc")]);
     }
 
     #[test]

@@ -17,9 +17,21 @@ pub fn make_private(dir: &Path) -> bool {
     imp::make_private(dir)
 }
 
+/// 새 파일의 핸들을 닫거나 내용을 쓰기 전에 사용자·SYSTEM·관리자 전용 DACL을 적용.
+/// 경로로 다시 열지 않으므로 호출자가 share_mode(0)으로 만든 파일에도 안전하게 쓸 수 있다.
+#[cfg(windows)]
+pub(crate) fn protect_new_file(file: &std::fs::File) -> std::io::Result<()> {
+    imp::protect_new_file(file)
+}
+
 /// 이미 이 사용자 전용인지 (다시 [`make_private`]할 필요 없음)
 pub fn is_private(dir: &Path) -> bool {
     real(dir, true) && imp::private(dir)
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn is_private_file(path: &Path) -> bool {
+    real(path, false) && imp::private(path)
 }
 
 /// 믿을 수 있는 폴더인지: 링크(심볼릭 링크·정션)가 아닌 실제 폴더, 소유자가 지금 사용자, 다른 사용자에게 쓰기 권한 없음
@@ -76,11 +88,12 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
     use std::path::Path;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SetNamedSecurityInfoW,
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SetNamedSecurityInfoW, SetSecurityInfo,
         SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::{
@@ -262,6 +275,57 @@ mod imp {
             LocalFree(sd.cast());
             done
         }
+    }
+
+    pub fn protect_new_file(file: &std::fs::File) -> std::io::Result<()> {
+        let sid = User::current()
+            .and_then(|user| user.sid_string())
+            .ok_or(std::io::ErrorKind::PermissionDenied)?;
+        let sddl: Vec<u16> = format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut descriptor,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let (mut present, mut defaulted) = (0, 0);
+        let mut dacl: *mut ACL = null_mut();
+        let result = if unsafe {
+            GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted)
+        } == 0
+        {
+            Err(std::io::Error::last_os_error())
+        } else if present == 0 || dacl.is_null() {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        } else {
+            let status = unsafe {
+                SetSecurityInfo(
+                    file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    dacl,
+                    null_mut(),
+                )
+            };
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::from_raw_os_error(status as i32))
+            }
+        };
+        unsafe { LocalFree(descriptor.cast()) };
+        result
     }
 
     /// 테스트용: SDDL로 DACL을 바꿈 (예: 모든 사용자 쓰기 허용)

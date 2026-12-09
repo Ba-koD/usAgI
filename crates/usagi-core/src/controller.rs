@@ -253,14 +253,22 @@ impl Controller {
         if let Some(err) = self.engine.config().error {
             fx.push(Effect::Notify(crate::tr!("usAgI 설정 오류", "usAgI config error").into(), err));
         }
-        if let Some(ignored) = config::ignored_portable_dir() {
+        if let Some((ignored, why)) = config::ignored_portable() {
             let (dir, fallback) = (ignored.display(), config::config_dir().display().to_string());
+            let (ko, en) = match why {
+                config::PortableRefusal::Untrusted => (
+                    "링크이거나 다른 사용자가 만들었거나 바꿀 수 있는 폴더",
+                    "is a link, or another user created it or can change it",
+                ),
+                config::PortableRefusal::Downloaded => ("인터넷에서 받은 파일이 든 폴더", "holds files downloaded from the internet"),
+                config::PortableRefusal::Transient(crate::location::Transient::Downloads) => {
+                    ("내려받기 폴더 안의 폴더", "is in the Downloads folder")
+                }
+                config::PortableRefusal::Transient(crate::location::Transient::Temp) => ("임시 폴더 안의 폴더", "is in a temporary folder"),
+            };
             fx.push(Effect::Notify(
                 crate::tr!("포터블 data 폴더 사용 안 함", "Portable data folder not used").into(),
-                crate::tr!(
-                    format!("{dir}: 링크이거나 다른 사용자가 만들었거나 바꿀 수 있는 폴더. 대신 {fallback} 사용"),
-                    format!("{dir} is a link, or another user created it or can change it. Using {fallback} instead")
-                ),
+                crate::tr!(format!("{dir}: {ko}. 대신 {fallback} 사용"), format!("{dir} {en}. Using {fallback} instead")),
             ));
         }
         let last = self.notices.state.get_str("last_version").map(str::to_string);

@@ -9,6 +9,7 @@
 //! PAC가 경로를 여러 개 주면(`PROXY a; PROXY b; DIRECT`) 연결이 안 될 때 다음 경로로 넘어가요 (앞에서 최대 4개).
 //! OS·PAC에는 `스킴://호스트/`만 넘겨요 (주소의 경로·쿼리에 든 조직 ID나 서명된 다운로드 주소를 PAC에 보이지 않게).
 //! OS 설정 조회는 주소(스킴+호스트)마다 잠깐 기억해 두고, SOCKS 프록시는 지원하지 않아 건너뜁니다.
+//! 지원하지 않는 경로만 있으면 직접 연결하지 않고 요청을 실패시킵니다.
 //!
 //! `http://` 프록시만 씁니다. `https://` 프록시를 거치면 ureq가 목적지와의 TLS를 생략해 토큰이 프록시에 평문으로 가므로,
 //! 그런 설정만 있으면 직접 연결로 우회하지 않고 연결하지 않아요 (fail closed).
@@ -34,6 +35,8 @@ pub(crate) enum Route {
     Direct,
     /// `http://host:port` 형식의 프록시 (HTTPS는 CONNECT로 통과)
     Proxy(String),
+    /// OS/PAC에 프록시 설정은 있지만 이 클라이언트가 사용할 수 없는 경로
+    Unavailable,
 }
 
 /// Windows·macOS·Linux 공통 TLS 설정: 이 OS의 인증서 저장소를 믿음 (회사 루트 인증서 포함)
@@ -80,7 +83,7 @@ pub(crate) fn proxies_for(url: &str) -> Vec<Option<ureq::Proxy>> {
     to_proxies(&system_routes_cached(&scheme, &host))
 }
 
-/// 경로 목록 → 시도할 프록시. 설정이 없으면 직접, 설정은 있는데 쓸 수 있는 게 없으면 빈 목록 (직접으로 우회하지 않음)
+/// 경로 목록 → 시도할 프록시. 설정이 없으면 직접, 미지원 경로만 있으면 빈 목록 (직접으로 우회하지 않음)
 fn to_proxies(routes: &[Route]) -> Vec<Option<ureq::Proxy>> {
     if routes.is_empty() {
         return vec![None];
@@ -93,7 +96,7 @@ fn to_proxies(routes: &[Route]) -> Vec<Option<ureq::Proxy>> {
                 Ok(proxy) if proxy.protocol() == ureq::ProxyProtocol::Http => Some(proxy),
                 _ => continue,
             },
-            Route::Proxy(_) => continue,
+            Route::Proxy(_) | Route::Unavailable => continue,
         };
         if !list.contains(&proxy) {
             list.push(proxy);
@@ -167,7 +170,7 @@ fn is_loopback(host: &str) -> bool {
 }
 
 /// Windows 프록시 목록 중 이 스킴에 쓸 것. 형식: `host:port`, `https=host:port;http=host:port`, 여러 개는 `;`나 공백.
-/// 이 스킴 전용 항목이 있으면 그것만, 없으면 스킴 없는 항목. `socks=`·`socks://`는 건너뜀.
+/// 이 스킴 전용 항목이 있으면 그것만, 없으면 스킴 없는 항목. 미지원 항목은 직접 연결 대신 실패 경로로 남김.
 #[cfg(any(windows, test))]
 pub(crate) fn parse_proxy_list(list: &str, scheme: &str) -> Vec<Route> {
     let entries: Vec<(Option<String>, &str)> = list
@@ -179,11 +182,16 @@ pub(crate) fn parse_proxy_list(list: &str, scheme: &str) -> Vec<Route> {
         })
         .collect();
     let specific = entries.iter().any(|(s, _)| s.as_deref() == Some(scheme));
-    entries
+    let mut routes: Vec<Route> = entries
         .iter()
         .filter(|(s, _)| if specific { s.as_deref() == Some(scheme) } else { s.is_none() })
-        .filter_map(|(_, value)| proxy_route(value))
-        .collect()
+        .map(|(_, value)| proxy_route(value).unwrap_or(Route::Unavailable))
+        .collect();
+    // Windows의 `socks=...`는 HTTPS 전용 항목이 없어도 HTTPS 요청에 적용되는 프록시 설정이다.
+    if routes.is_empty() && entries.iter().any(|(kind, _)| kind.as_deref().is_some_and(|kind| kind.starts_with("socks"))) {
+        routes.push(Route::Unavailable);
+    }
+    routes
 }
 
 #[cfg(any(windows, test))]
@@ -266,11 +274,14 @@ pub(crate) mod tests {
             vec![proxy("http://a:1"), proxy("http://b:2")],
             "PAC 결과는 순서대로"
         );
-        assert_eq!(parse_proxy_list("socks=s:1080", "https"), vec![]);
-        assert_eq!(parse_proxy_list("socks5://s:1080", "https"), vec![]);
-        assert_eq!(parse_proxy_list("HTTPS=https://tls-proxy:443/", "https"), vec![], "https:// 프록시는 쓰지 않음");
+        assert_eq!(parse_proxy_list("socks=s:1080", "https"), vec![Route::Unavailable]);
+        assert_eq!(parse_proxy_list("socks5://s:1080", "https"), vec![Route::Unavailable]);
+        assert_eq!(parse_proxy_list("HTTPS=https://tls-proxy:443/", "https"), vec![Route::Unavailable], "https:// 프록시는 쓰지 않음");
         assert_eq!(parse_proxy_list("HTTPS=http://plain-proxy:8080/", "https"), vec![proxy("http://plain-proxy:8080")]);
         assert_eq!(parse_proxy_list("a:1;DIRECT", "https"), vec![proxy("http://a:1"), Route::Direct]);
+        assert!(to_proxies(&parse_proxy_list("socks=s:1080;http=web:80", "https")).is_empty());
+        assert!(to_proxies(&parse_proxy_list("HTTPS=https://tls-proxy:443/", "https")).is_empty());
+        assert_eq!(to_proxies(&parse_proxy_list("socks5://s:1080;DIRECT", "https")), vec![None]);
     }
 
     #[test]
@@ -308,6 +319,7 @@ pub(crate) mod tests {
         assert_eq!(to_proxies(&[]), vec![None], "설정이 없으면 직접");
         assert!(to_proxies(&[proxy("https://tls-proxy:443")]).is_empty(), "https:// 프록시만 있으면 직접으로 우회하지 않음");
         assert!(to_proxies(&[proxy("socks5://s:1080")]).is_empty());
+        assert!(to_proxies(&[Route::Unavailable]).is_empty(), "미지원 프록시만 있으면 연결하지 않음");
         let many: Vec<Route> = (0..2000).map(|i| proxy(&format!("http://p{i}.example:8080"))).collect();
         assert_eq!(to_proxies(&many).len(), MAX_ROUTES, "PAC가 경로를 많이 줘도 앞에서 몇 개만");
     }

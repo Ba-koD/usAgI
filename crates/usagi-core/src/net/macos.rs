@@ -1,7 +1,7 @@
 //! macOS 네트워크 설정의 프록시 (Safari·시스템과 같은 설정).
 //!
 //! 시스템 설정을 CFNetwork에 넘겨 이 주소의 프록시 목록을 받고(예외 목록 반영), PAC 주소·스크립트면 CFNetwork로 실행해요.
-//! PAC는 지금 스레드의 런 루프에서 전용 모드로 돌리고 정해진 시간 안에 끝나지 않으면 직접 연결로 봅니다.
+//! PAC는 지금 스레드의 런 루프에서 전용 모드로 돌리고 정해진 시간 안에 끝나지 않으면 다음 OS 경로를 시도합니다.
 
 use super::Route;
 use objc2_cf_network::*;
@@ -16,13 +16,13 @@ const PAC_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) fn system_routes(url: &str) -> Vec<Route> {
     match unsafe { CFNetworkCopySystemProxySettings() } {
         Some(settings) => routes_with(url, &settings),
-        None => Vec::new(),
+        None => vec![Route::Unavailable],
     }
 }
 
-/// 프록시 설정(시스템 설정과 같은 형식의 사전)으로 이 주소의 경로를 정함 (빈 목록 = 직접)
+/// 프록시 설정(시스템 설정과 같은 형식의 사전)으로 이 주소의 경로를 정함
 pub(super) fn routes_with(url: &str, settings: &CFDictionary) -> Vec<Route> {
-    let Some(target) = CFURL::from_string(None, &CFString::from_str(url), None) else { return Vec::new() };
+    let Some(target) = CFURL::from_string(None, &CFString::from_str(url), None) else { return vec![Route::Unavailable] };
     let list = unsafe { CFNetworkCopyProxiesForURL(&target, settings) };
     let mut routes = Vec::new();
     for entry in dictionaries(&list) {
@@ -38,7 +38,7 @@ pub(super) fn routes_with(url: &str, settings: &CFDictionary) -> Vec<Route> {
         }
         routes.extend(entry_routes(entry));
     }
-    routes
+    if routes.is_empty() { vec![Route::Unavailable] } else { routes }
 }
 
 /// PAC 주소·스크립트 항목이면 그 PAC
@@ -53,9 +53,9 @@ fn pac_entry(entry: &CFDictionary) -> Option<Pac<'_>> {
     }
 }
 
-/// 프록시 목록의 항목 하나 → 경로 (PAC·SOCKS·FTP 항목은 빈 목록)
+/// 프록시 목록의 항목 하나 → 경로 (지원하지 않는 항목은 연결 실패 경로)
 fn entry_routes(entry: &CFDictionary) -> Vec<Route> {
-    let Some(kind) = string(entry, unsafe { kCFProxyTypeKey }) else { return Vec::new() };
+    let Some(kind) = string(entry, unsafe { kCFProxyTypeKey }) else { return vec![Route::Unavailable] };
     let is = |constant: &CFString| kind == constant.to_string();
     if is(unsafe { kCFProxyTypeNone }) {
         vec![Route::Direct]
@@ -66,9 +66,9 @@ fn entry_routes(entry: &CFDictionary) -> Vec<Route> {
         host.filter(|h| !h.is_empty())
             .map(|h| if h.contains(':') && !h.starts_with('[') { format!("[{h}]") } else { h })
             .map(|h| vec![Route::Proxy(format!("http://{h}:{port}"))])
-            .unwrap_or_default()
+            .unwrap_or_else(|| vec![Route::Unavailable])
     } else {
-        Vec::new()
+        vec![Route::Unavailable]
     }
 }
 
@@ -114,8 +114,8 @@ fn pac_routes(pac: Pac, target: &CFURL) -> Option<Vec<Route>> {
     source.invalidate();
     let result = unsafe { Box::from_raw(result) };
     let routes: Vec<Route> = dictionaries(result.list.as_deref()?).into_iter().flat_map(entry_routes).collect();
-    // 지원하지 않는 경로(SOCKS)만 있으면 직접
-    Some(if routes.is_empty() { vec![Route::Direct] } else { routes })
+    // PAC가 답했지만 사용할 수 있는 경로가 없다면 직접 연결로 우회하지 않음
+    Some(if routes.is_empty() { vec![Route::Unavailable] } else { routes })
 }
 
 fn dictionaries(list: &CFArray) -> Vec<&CFDictionary> {
@@ -186,6 +186,19 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_socks_proxy_is_not_direct() {
+        let one = CFNumber::new_i32(1);
+        let port = CFNumber::new_i32(1080);
+        let host = CFString::from_str("socks.corp");
+        let dict = settings(&[
+            (unsafe { kCFNetworkProxiesSOCKSEnable }, &one),
+            (unsafe { kCFNetworkProxiesSOCKSProxy }, &host),
+            (unsafe { kCFNetworkProxiesSOCKSPort }, &port),
+        ]);
+        assert_eq!(routes_with("https://api.github.com/x", &dict), vec![Route::Unavailable]);
+    }
+
+    #[test]
     fn pac_url_decides_the_route() {
         let pac = pac_server(
             "function FindProxyForURL(url, host) { if (host == 'api.github.com') return 'PROXY 127.0.0.1:3128; DIRECT'; return 'DIRECT'; }",
@@ -201,6 +214,24 @@ mod tests {
             vec![Route::Proxy("http://127.0.0.1:3128".into()), Route::Direct]
         );
         assert_eq!(routes_with("https://example.com/", &dict), vec![Route::Direct]);
+    }
+
+    #[test]
+    fn pac_socks_only_does_not_fall_back_to_direct() {
+        let one = CFNumber::new_i32(1);
+        let script = CFString::from_str("function FindProxyForURL(url, host) { return 'SOCKS socks.corp:1080'; }");
+        let dict = settings(&[
+            (unsafe { kCFNetworkProxiesProxyAutoConfigEnable }, &one),
+            (unsafe { kCFNetworkProxiesProxyAutoConfigJavaScript }, &script),
+        ]);
+        assert_eq!(routes_with("https://api.github.com/", &dict), vec![Route::Unavailable]);
+
+        let script = CFString::from_str("function FindProxyForURL(url, host) { return 'SOCKS socks.corp:1080; DIRECT'; }");
+        let dict = settings(&[
+            (unsafe { kCFNetworkProxiesProxyAutoConfigEnable }, &one),
+            (unsafe { kCFNetworkProxiesProxyAutoConfigJavaScript }, &script),
+        ]);
+        assert_eq!(routes_with("https://api.github.com/", &dict), vec![Route::Unavailable, Route::Direct]);
     }
 
     #[test]

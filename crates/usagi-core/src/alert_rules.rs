@@ -146,6 +146,8 @@ pub(crate) fn due(state: &mut State, key: &str, meter: &Meter, now: f64) -> Vec<
     let stamp = stamp(meter, now);
     let mut triggered = Vec::new();
     for item in items {
+        // serde는 배열도 구조체로 읽으므로 객체만 (배열에 아래 키를 쓰면 앱이 종료됨)
+        if !item.is_object() { continue; }
         let Ok(rule) = Rule::deserialize(&*item) else { continue };
         if !seen(&rule, stamp) && rule.valid(key) && rule.matches(meter, now) {
             item["last_reset"] = json!(stamp);
@@ -242,6 +244,18 @@ mod tests {
         assert!(due(&mut state, KEY, &meter, 68_000.0).is_empty());
         state.0.get_mut("alerts").unwrap()[KEY]["on"] = json!(true);
         assert_eq!(due(&mut state, KEY, &meter, 68_000.0).len(), 2);
+    }
+
+    #[test]
+    fn a_rule_stored_as_an_array_is_skipped_without_a_crash() {
+        let mut state = state();
+        update(&mut state, "add", 0, "or", 20);
+        let rule = state.0["alerts"][KEY]["rules"][0].clone();
+        let positional = json!([rule["id"], rule["logic"], rule["conditions"]]);
+        assert!(Rule::deserialize(&positional).is_ok(), "serde가 배열도 규칙으로 읽음");
+        state.0.get_mut("alerts").unwrap()[KEY]["rules"] = json!([positional]);
+        let meter = Meter { label: "5시간".into(), ratio: 0.82, resets_at: Some(50_000.0), exact: true };
+        assert!(due(&mut state, KEY, &meter, 50_000.0 - 80.0 * 60.0).is_empty());
     }
 
     #[test]

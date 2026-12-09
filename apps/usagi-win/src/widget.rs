@@ -309,6 +309,13 @@ struct Turn {
 const SWITCH_SECS: f32 = 0.36;
 /// 막대가 새 값으로 다가가는 시간 상수 (초)
 const EASE_TAU: f64 = 0.2;
+
+/// 막대 값 한 걸음. 가까우면 목표 값으로, 아주 큰 값(사용량 1e300 등)에서 한 걸음이 반올림으로 사라지면
+/// 목표로 바로 (안 그러면 15 ms마다 다시 그리기를 멈추지 않음)
+fn ease(cur: f64, target: f64, k: f64) -> f64 {
+    let next = cur + (target - cur) * k;
+    if (target - cur).abs() < 0.004 || next == cur || !next.is_finite() { target } else { next }
+}
 /// 값 칸 너비가 바뀔 때(퍼센트 ↔ 시간) 막대 길이가 따라가는 시간 상수 (초)
 const COL_TAU: f64 = 0.09;
 
@@ -670,7 +677,7 @@ impl Widget {
                 let key = format!("{}:{}", sec.key, row.key);
                 let target = row.ratio;
                 let cur = self.eased.get(&key).copied().unwrap_or(if turned { target } else { 0.0 });
-                let next = if (target - cur).abs() < 0.004 { target } else { cur + (target - cur) * k };
+                let next = ease(cur, target, k);
                 easing |= next != target;
                 shown_keys.insert(key.clone());
                 self.eased.insert(key, next);
@@ -1211,6 +1218,19 @@ fn fullscreen_app(mon: &RECT, own: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn easing_reaches_huge_and_ordinary_targets() {
+        let k = 1.0 - (-0.015f64 / EASE_TAU).exp();
+        for target in [0.5, 1.0, 7e13, 1e300, f64::MAX] {
+            let mut cur = 0.0;
+            let steps = (0..10_000).position(|_| {
+                cur = ease(cur, target, k);
+                cur == target
+            });
+            assert!(steps.is_some_and(|n| n < 1000), "{target}: {steps:?}");
+        }
+    }
 
     fn row(label: &str, value: &str, ratio: f64) -> Row {
         Row { key: label.into(), label: label.into(), value: value.into(), ratio, known: true, left: false, percent: false, second: None, short: None, own: None }

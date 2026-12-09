@@ -99,15 +99,26 @@ pub fn portable_dir() -> Option<PathBuf> {
     portable().dir.clone()
 }
 
-/// exe 옆에 usAgI data 폴더가 있지만 믿을 수 없어 쓰지 않았으면 그 경로 (앱 시작 때 알림)
-pub fn ignored_portable_dir() -> Option<PathBuf> {
+/// exe 옆에 usAgI data 폴더가 있지만 쓰지 않았으면 그 경로와 이유 (앱 시작 때 알림)
+pub fn ignored_portable() -> Option<(PathBuf, PortableRefusal)> {
     portable().ignored.clone()
+}
+
+/// 포터블 data 폴더를 쓰지 않은 이유
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortableRefusal {
+    /// 링크이거나 다른 사용자가 만들었거나 바꿀 수 있는 폴더
+    Untrusted,
+    /// 인터넷에서 받은 파일 (Windows 웹 표시 `Zone.Identifier`, macOS 격리 표시 `com.apple.quarantine`)
+    Downloaded,
+    /// exe가 내려받기·임시 폴더에 있음
+    Transient(crate::location::Transient),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Portable {
     dir: Option<PathBuf>,
-    ignored: Option<PathBuf>,
+    ignored: Option<(PathBuf, PortableRefusal)>,
 }
 
 impl Portable {
@@ -115,20 +126,81 @@ impl Portable {
         Self { dir: Some(dir), ignored: None }
     }
 
+    #[cfg(test)]
     fn ignored(dir: PathBuf) -> Self {
-        Self { dir: None, ignored: Some(dir) }
+        Self::refused(dir, PortableRefusal::Untrusted)
+    }
+
+    fn refused(dir: PathBuf, why: PortableRefusal) -> Self {
+        Self { dir: None, ignored: Some((dir, why)) }
     }
 
     /// usAgI 데이터가 든 폴더면 믿을 수 있는지에 따라 사용 또는 무시
     fn check(data: PathBuf) -> Self {
         if !contains_portable_data(&data) {
             Self::default()
-        } else if trusted_data(&data) {
-            Self::at(data)
+        } else if let Some(why) = refusal(&data) {
+            Self::refused(data, why)
         } else {
-            Self::ignored(data)
+            Self::at(data)
         }
     }
+}
+
+/// data 폴더를 쓰면 안 되는 이유. state.json이 실행할 명령과 CLI를 정하므로, 다른 사용자가 바꿀 수 있거나
+/// 인터넷에서 받은 압축 파일과 함께 풀려 온 폴더(진짜 usagi.exe 옆에 심어 둔 data)는 쓰지 않음
+fn refusal(data: &std::path::Path) -> Option<PortableRefusal> {
+    if !trusted_data(data) {
+        Some(PortableRefusal::Untrusted)
+    } else if PORTABLE_FILES.iter().any(|name| from_internet(&data.join(name))) {
+        Some(PortableRefusal::Downloaded)
+    } else {
+        None
+    }
+}
+
+/// 인터넷에서 받은 파일 표시가 있는지 (Windows: 영역 3 인터넷·4 제한된 사이트, 영역 값이 없으면 받은 파일로 봄)
+#[cfg(windows)]
+fn from_internet(file: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut stream = file.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    let Ok(handle) = std::fs::File::open(PathBuf::from(stream)) else { return false };
+    let mut text = String::new();
+    if handle.take(4096).read_to_string(&mut text).is_err() {
+        return true;
+    }
+    zone_id(&text).is_none_or(|zone| zone >= 3)
+}
+
+#[cfg(any(windows, test))]
+fn zone_id(text: &str) -> Option<u32> {
+    text.lines().find_map(|line| line.trim().strip_prefix("ZoneId=")).and_then(|value| value.trim().parse().ok())
+}
+
+/// 인터넷에서 받은 파일 표시가 있는지 (macOS: 격리 표시)
+#[cfg(target_os = "macos")]
+fn from_internet(file: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn getxattr(
+            path: *const std::ffi::c_char,
+            name: *const std::ffi::c_char,
+            value: *mut std::ffi::c_void,
+            size: usize,
+            position: u32,
+            options: std::ffi::c_int,
+        ) -> isize;
+    }
+    const XATTR_NOFOLLOW: std::ffi::c_int = 1;
+    let Ok(path) = std::ffi::CString::new(file.as_os_str().as_bytes()) else { return false };
+    // 값 없이 크기만 물음: 표시가 없으면 -1 (ENOATTR), 파일이 없어도 -1
+    unsafe { getxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), std::ptr::null_mut(), 0, 0, XATTR_NOFOLLOW) >= 0 }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn from_internet(_file: &std::path::Path) -> bool {
+    false
 }
 
 fn portable() -> &'static Portable {
@@ -137,10 +209,12 @@ fn portable() -> &'static Portable {
         if cfg!(test) {
             return Portable::default();
         }
-        let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) else {
-            return Portable::default();
+        let Some(exe) = std::env::current_exe().ok() else { return Portable::default() };
+        let Some(dir) = exe.parent().map(PathBuf::from) else { return Portable::default() };
+        let found = match crate::location::transient(&exe) {
+            Some(place) => refuse_in_transient(&dir, place),
+            None => find_portable(&dir),
         };
-        let found = find_portable(&dir);
         if let Some(data) = &found.dir {
             // 상태 표시줄마다 다시 실행되므로 이미 전용이면 건드리지 않음 (Windows는 하위 항목까지 권한을 다시 퍼뜨림)
             if !crate::private_dir::is_private(data) {
@@ -159,9 +233,28 @@ fn find_portable(executable_dir: &std::path::Path) -> Portable {
     Portable::check(executable_dir.join("data"))
 }
 
+/// 내려받기·임시 폴더에서 실행 중이면 옆의 data 폴더를 쓰지도 옮기지도 않음 (다른 파일과 함께 풀린 폴더일 수 있음).
+/// 있으면 알림만
+fn refuse_in_transient(executable_dir: &std::path::Path, place: crate::location::Transient) -> Portable {
+    let mut candidates = Vec::new();
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = mac_bundle(executable_dir) {
+        candidates.push(bundle.with_extension("data"));
+    }
+    candidates.push(executable_dir.join("data"));
+    candidates
+        .into_iter()
+        .find(|data| contains_portable_data(data))
+        .map(|data| Portable::refused(data, PortableRefusal::Transient(place)))
+        .unwrap_or_default()
+}
+
+/// 포터블 data 폴더를 알아보는 파일
+const PORTABLE_FILES: [&str; 3] = ["usagi.portable", "config.toml", "state.json"];
+
 /// usAgI 데이터가 든 폴더인지: `usagi.portable` 표시 파일 또는 `config.toml`·`state.json`. 이름만 `data`인 다른 폴더는 쓰지 않음
 fn contains_portable_data(data: &std::path::Path) -> bool {
-    data.is_dir() && ["usagi.portable", "config.toml", "state.json"].iter().any(|file| data.join(file).is_file())
+    data.is_dir() && PORTABLE_FILES.iter().any(|file| data.join(file).is_file())
 }
 
 /// 폴더와 그 안의 설정 파일을 다른 사용자가 넣거나 바꿀 수 없는지
@@ -173,15 +266,22 @@ fn trusted_data(data: &std::path::Path) -> bool {
         })
 }
 
-/// Keep portable data outside the replaceable bundle. Older updaters may
-/// already have moved the only copy into .app.old when this version starts.
+/// `<앱>.app/Contents/MacOS` 안의 실행 파일이면 그 앱 묶음 경로
 #[cfg(any(target_os = "macos", test))]
-fn mac_portable_dir(executable_dir: &std::path::Path) -> Option<Portable> {
+fn mac_bundle(executable_dir: &std::path::Path) -> Option<&std::path::Path> {
     let contents = executable_dir.parent()?;
     let bundle = contents.parent()?;
     if executable_dir.file_name()? != "MacOS" || contents.file_name()? != "Contents" || bundle.extension()? != "app" {
         return None;
     }
+    Some(bundle)
+}
+
+/// Keep portable data outside the replaceable bundle. Older updaters may
+/// already have moved the only copy into .app.old when this version starts.
+#[cfg(any(target_os = "macos", test))]
+fn mac_portable_dir(executable_dir: &std::path::Path) -> Option<Portable> {
+    let bundle = mac_bundle(executable_dir)?;
     let destination = bundle.with_extension("data");
     if contains_portable_data(&destination) {
         return Some(Portable::check(destination));
@@ -189,8 +289,8 @@ fn mac_portable_dir(executable_dir: &std::path::Path) -> Option<Portable> {
 
     let previous_dir = bundle.with_extension("app.old").join("Contents/MacOS");
     let source = [executable_dir.join("data"), previous_dir.join("data")].into_iter().find(|data| contains_portable_data(data))?;
-    if !trusted_data(&source) {
-        return Some(Portable::ignored(source));
+    if let Some(why) = refusal(&source) {
+        return Some(Portable::refused(source, why));
     }
     if destination.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
         let ready = std::fs::OpenOptions::new().create(true).append(true).open(source.join("usagi.portable")).map(drop);
@@ -357,16 +457,66 @@ fn parse_state(bytes: &[u8]) -> Option<serde_json::Map<String, serde_json::Value
 
 /// 깨진 state.json을 `state.json.bad-<내용 해시>`로 보관. 같은 내용은 한 번만 (불러올 때마다 쌓이지 않게)
 fn back_up_unparsable(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Write};
     if bytes.trim_ascii().is_empty() {
         return Ok(());
     }
     let hash = crate::sha256::hex(bytes);
     let backup = path.with_extension(format!("json.bad-{}", &hash[..16]));
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&backup) {
-        Ok(mut file) => std::io::Write::write_all(&mut file, bytes).inspect_err(|_| {
-            let _ = std::fs::remove_file(&backup);
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_WRITE, WRITE_DAC};
+        options
+            .share_mode(0)
+            .access_mode(FILE_GENERIC_WRITE | WRITE_DAC);
+    }
+    match options.open(&backup) {
+        Ok(mut file) => {
+            // Windows에서 상위 폴더가 공유돼도, 내용을 쓰기 전에 열린 핸들에 전용 DACL을 적용한다.
+            #[cfg(windows)]
+            let result =
+                crate::private_dir::protect_new_file(&file).and_then(|()| file.write_all(bytes));
+            #[cfg(not(windows))]
+            let result = file.write_all(bytes);
+            drop(file);
+            if result.is_err() {
+                let _ = std::fs::remove_file(&backup);
+            }
+            result
+        }
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            // 같은 내용을 이미 보관했을 때만 재사용한다. 링크·재분석 지점은 따라가지 않는다.
+            let metadata = std::fs::symlink_metadata(&backup)?;
+            #[cfg(windows)]
+            let reparse = {
+                use std::os::windows::fs::MetadataExt;
+                metadata.file_attributes() & 0x400 != 0
+            };
+            #[cfg(not(windows))]
+            let reparse = false;
+            if reparse || !metadata.is_file() || std::fs::read(&backup)? != bytes {
+                return Err(Error::from(ErrorKind::AlreadyExists));
+            }
+            // 구버전이 만든 보관본도 이후 저장 전에 비공개로 좁힌다.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o600))?;
+            }
+            #[cfg(windows)]
+            if !crate::private_dir::make_private(&backup) {
+                return Err(Error::from(ErrorKind::PermissionDenied));
+            }
+            Ok(())
+        }
         Err(error) => Err(error),
     }
 }
@@ -479,6 +629,72 @@ mod tests {
         assert_eq!(find_portable(&exe_dir), Portable::ignored(data), "다른 사용자가 바꿀 수 있는 state.json");
     }
 
+    #[test]
+    fn zone_identifier_values() {
+        assert_eq!(zone_id("[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://example.com/\r\n"), Some(3));
+        assert_eq!(zone_id("[ZoneTransfer]\nZoneId=1\n"), Some(1));
+        assert_eq!(zone_id("[ZoneTransfer]\r\n"), None);
+    }
+
+    /// 진짜 usagi.exe와 함께 풀려 온 data 폴더 (인터넷에서 받은 표시가 있는 파일)는 쓰지 않음
+    #[cfg(windows)]
+    #[test]
+    fn downloaded_portable_data_is_not_used() {
+        let root = tempfile::tempdir().unwrap();
+        let exe_dir = root.path().join("app");
+        let data = exe_dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("state.json"), "{}").unwrap();
+        let mark = |zone: &str| std::fs::write(data.join("state.json:Zone.Identifier"), format!("[ZoneTransfer]\r\nZoneId={zone}\r\n")).unwrap();
+        mark("3");
+        assert_eq!(find_portable(&exe_dir), Portable::refused(data.clone(), PortableRefusal::Downloaded), "인터넷 영역");
+        mark("4");
+        assert_eq!(find_portable(&exe_dir), Portable::refused(data.clone(), PortableRefusal::Downloaded), "제한된 사이트 영역");
+        mark("1");
+        assert_eq!(find_portable(&exe_dir), Portable::at(data.clone()), "로컬 인트라넷 영역");
+
+        // 표시 파일에만 표시가 있어도
+        std::fs::write(data.join("state.json:Zone.Identifier"), "").unwrap();
+        std::fs::write(data.join("usagi.portable"), "").unwrap();
+        std::fs::write(data.join("usagi.portable:Zone.Identifier"), "[ZoneTransfer]\r\n").unwrap();
+        assert_eq!(find_portable(&exe_dir), Portable::refused(data, PortableRefusal::Downloaded), "영역 값이 없으면 받은 파일");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quarantined_portable_data_is_not_used() {
+        let root = tempfile::tempdir().unwrap();
+        let exe_dir = root.path().join("app");
+        let data = exe_dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("state.json"), "{}").unwrap();
+        assert_eq!(find_portable(&exe_dir), Portable::at(data.clone()));
+        let status = std::process::Command::new("/usr/bin/xattr")
+            .args(["-w", "com.apple.quarantine", "0081;00000000;Safari;"])
+            .arg(data.join("state.json"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(find_portable(&exe_dir), Portable::refused(data, PortableRefusal::Downloaded));
+    }
+
+    #[test]
+    fn portable_data_beside_an_exe_in_downloads_is_only_reported() {
+        use crate::location::Transient;
+        let root = tempfile::tempdir().unwrap();
+        let exe_dir = root.path().join("Downloads");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        assert_eq!(refuse_in_transient(&exe_dir, Transient::Downloads), Portable::default(), "data 폴더 없음");
+        let data = exe_dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("state.json"), "{}").unwrap();
+        assert_eq!(
+            refuse_in_transient(&exe_dir, Transient::Downloads),
+            Portable::refused(data.clone(), PortableRefusal::Transient(Transient::Downloads))
+        );
+        assert!(data.join("state.json").is_file(), "옮기거나 지우지 않음");
+    }
+
     #[cfg(unix)]
     #[test]
     fn portable_data_must_not_be_a_link() {
@@ -575,6 +791,81 @@ mod tests {
         assert_eq!(backups(&path).len(), 1);
         assert_eq!(State::load().get_str("fresh"), Some("1"));
         for file in backups(&path).into_iter().chain([path]) { let _ = std::fs::remove_file(file); }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn corrupt_state_backup_stays_owner_only_even_in_a_readable_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.path().join("state.json");
+        let bytes = b"{\"accounts\": broken";
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        back_up_unparsable(&path, bytes).unwrap();
+        let backup = backups(&path).pop().unwrap();
+        assert_eq!(
+            std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // 이미 만들어진 구버전 백업도 재사용할 때 접근 권한을 좁힌다.
+        std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o644)).unwrap();
+        back_up_unparsable(&path, bytes).unwrap();
+        assert_eq!(
+            std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn corrupt_state_backup_is_private_in_a_shared_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::private_dir::open_to_everyone(dir.path());
+        let path = dir.path().join("state.json");
+        let bytes = b"{\"accounts\": broken";
+        std::fs::write(&path, bytes).unwrap();
+        back_up_unparsable(&path, bytes).unwrap();
+        let backup = backups(&path).pop().unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), bytes);
+        assert!(
+            crate::private_dir::is_private_file(&backup),
+            "다른 사용자에게 읽기를 허용하지 않음"
+        );
+        crate::private_dir::open_to_everyone(&backup);
+        assert!(!crate::private_dir::is_private_file(&backup));
+        back_up_unparsable(&path, bytes).unwrap();
+        assert!(crate::private_dir::is_private_file(&backup), "기존 백업 권한도 복구");
+    }
+
+    #[test]
+    fn mismatched_existing_backup_never_allows_corrupt_state_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let bytes = b"{\"accounts\": broken";
+        std::fs::write(&path, bytes).unwrap();
+        let backup = path.with_extension(format!("json.bad-{}", &crate::sha256::hex(bytes)[..16]));
+        std::fs::write(&backup, b"different").unwrap();
+        assert!(State::default().save_to(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"different");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_backup_is_not_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let bytes = b"{\"accounts\": broken";
+        std::fs::write(&path, bytes).unwrap();
+        let backup = path.with_extension(format!("json.bad-{}", &crate::sha256::hex(bytes)[..16]));
+        let other = dir.path().join("other");
+        std::fs::write(&other, bytes).unwrap();
+        std::os::unix::fs::symlink(&other, &backup).unwrap();
+        assert!(State::default().save_to(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(std::fs::read(&other).unwrap(), bytes);
     }
 
     #[test]
