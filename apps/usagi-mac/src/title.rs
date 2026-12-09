@@ -22,10 +22,12 @@ use objc2_app_kit::{
     NSCompositingOperation,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSAttributedString, NSDictionary, NSString, NSUserDefaults};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSObjectProtocol, NSString, NSUserDefaults};
 use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use tray_icon::TrayIcon;
 use usagi_core::engine::ProviderId;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use usagi_core::logos;
@@ -250,9 +252,31 @@ fn image(pm: &Pixmap, w: f64, h: f64) -> Option<Retained<NSImage>> {
     Some(img)
 }
 
+thread_local! {
+    /// 만든 로고 그림 (위젯을 다시 그릴 때마다 같은 그림을 다시 만들지 않게). 크기를 바꾸는 동안에도 몇 개만 둠
+    static LOGOS: RefCell<Vec<(LogoKey, Retained<NSImage>)>> = const { RefCell::new(Vec::new()) };
+    /// 잰 글자 크기: 글자와 글꼴(같은 글꼴은 같은 값) → 크기. 한 번 재는 데 0.1 ms쯤 들고 위젯을 그릴 때마다 수십 번 잼
+    static SIZES: RefCell<HashMap<(String, usize), CGSize>> = RefCell::new(HashMap::new());
+}
+/// 공급자, 다크, 크기(pt), 진하기
+type LogoKey = (ProviderId, bool, u64, u64);
+const LOGOS_MAX: usize = 16;
+const SIZES_MAX: usize = 512;
+
 /// 공급자 로고 (Claude는 브랜드 색, OpenAI는 메뉴 막대 글자색). `alpha`는 진한 정도
 pub fn logo(provider: ProviderId, dark: bool, pt: f64, alpha: f64) -> Option<Retained<NSImage>> {
-    masked(|px| logos::render(provider, px), logos::brand_color(provider), dark, pt, alpha)
+    let key = (provider, dark, pt.to_bits(), alpha.to_bits());
+    if let Some(img) = LOGOS.with_borrow(|kept| kept.iter().find(|(k, _)| *k == key).map(|(_, img)| img.clone())) {
+        return Some(img);
+    }
+    let img = masked(|px| logos::render(provider, px), logos::brand_color(provider), dark, pt, alpha)?;
+    LOGOS.with_borrow_mut(|kept| {
+        if kept.len() >= LOGOS_MAX {
+            kept.remove(0);
+        }
+        kept.push((key, img.clone()));
+    });
+    Some(img)
 }
 
 /// 로고가 톱니바퀴로 바뀌는 한 장면 (`t` 0..1): 로고와 톱니바퀴
@@ -303,7 +327,7 @@ pub fn bar(b: Bar, size: &Size, dark: bool) -> Option<Retained<NSImage>> {
 /// 그릴 것 하나 (pt, 그림 왼쪽 아래가 0,0)
 pub enum Mark {
     /// 글자: 기준선의 왼쪽 끝
-    Text(Retained<NSAttributedString>, CGPoint),
+    Text(Text, CGPoint),
     Image(Retained<NSImage>, CGRect),
     /// 하나씩 볼 때의 계정 점과 지금 계정 바탕 (끝이 둥근 막대)
     Dot(Retained<NSColor>, CGRect),
@@ -334,7 +358,7 @@ impl Layout {
         for mark in &self.marks[part] {
             match mark {
                 // 줄 원점 옵션 없이 그리면 사각형의 원점이 기준선
-                Mark::Text(s, p) => s.drawWithRect_options_context(at(&CGRect::new(*p, s.size())), NSStringDrawingOptions::empty(), None),
+                Mark::Text(t, p) => t.s.drawWithRect_options_context(at(&CGRect::new(*p, t.size)), NSStringDrawingOptions::empty(), None),
                 Mark::Image(img, r) => img.drawInRect(at(r)),
                 Mark::Dot(color, r) => {
                     color.setFill();
@@ -372,14 +396,33 @@ pub fn faded_at(at: CGPoint, size: CGSize, alpha: f32, operation: NSCompositingO
 }
 
 /// 글자를 놓음: 대문자 높이의 가운데를 `center` 높이에 맞춤
-pub fn put(marks: &mut Vec<Mark>, text: Retained<NSAttributedString>, font: &NSFont, x: f64, center: f64) {
+pub fn put(marks: &mut Vec<Mark>, text: Text, font: &NSFont, x: f64, center: f64) {
     marks.push(Mark::Text(text, CGPoint::new(x, center - font.capHeight() / 2.0)));
 }
 
-pub fn measured(text: &str, font: &NSFont, color: &NSColor) -> (Retained<NSAttributedString>, f64) {
+/// 그릴 글자와 그 크기
+pub struct Text {
+    s: Retained<NSAttributedString>,
+    size: CGSize,
+}
+
+/// 글자를 꾸미고 잼 (같은 글자·글꼴은 처음 한 번만 잼). 반환: 글자, 너비
+pub fn measured(text: &str, font: &NSFont, color: &NSColor) -> (Text, f64) {
     let s = styled(text, font, color);
-    let w = s.size().width;
-    (s, w)
+    // 시스템 글꼴은 같은 글꼴이면 같은 값을 줌 (고정폭 숫자 글꼴과 일반 글꼴은 이름이 같아도 다름)
+    let key = (text.to_owned(), font.hash());
+    let size = SIZES.with_borrow_mut(|sizes| {
+        if let Some(size) = sizes.get(&key) {
+            return *size;
+        }
+        let size = s.size();
+        if sizes.len() >= SIZES_MAX {
+            sizes.clear();
+        }
+        sizes.insert(key, size);
+        size
+    });
+    (Text { s, size }, size.width)
 }
 
 /// 막대 색 단계의 색
