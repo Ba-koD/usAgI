@@ -17,6 +17,7 @@ apps/usagi-mac          macOS 앱 (메뉴 막대 로고 + 사용량 막대, 화�
 tools/usagi-sign        릴리스 서명 도구 (키 만들기, 서명, 확인)
 scripts                 포터블 패키지 · macOS 앱 묶기 · 설치 · 릴리스 · 서명 · 리소스 측정 스크립트
 packaging               업데이트 서명 공개 키, Homebrew Cask 틀
+vendor/parley           Slint가 쓰는 글자 배치 라이브러리(parley) 사본. 단어 사전 기능만 끔 (설정 창 크기)
 ```
 
 - 설정 화면: `crates/usagi-settings/ui/settings.slint`와 공용 컴포넌트
@@ -48,6 +49,14 @@ Windows 배포용 `dist/release/usagi.exe`는 포터블 패키지 스크립트�
 - `cargo build --release -p usagi-mac -p usagi-settings --features usagi-mac/mock`: 같은 화면 확인용 macOS 빌드. `<이름>.app` 옆 `<이름>.data` 폴더에 `usagi.portable`이 있어야 실행
 
 `USAGI_UPDATE_REPO=owner/name`을 지정하고 빌드하면 그 저장소에서 업데이트 수신 (릴리스 빌드는 자동 지정).
+
+고친 의존성 (`vendor/parley`)
+- Slint(`i-slint-core`)가 parley의 `complex-scripts`를 항상 켜서, 설정 창에 중국어·일본어 단어 사전(2.01 MB)과 태국어·라오어·크메르어·미얀마어 사전(1.04 MB)이 들어감. 설정 창 글자는 한국어·영어라 쓰지 않는 데이터
+- 그 기능을 비운 사본을 `Cargo.toml`의 `[patch.crates-io]`로 대신 사용. 설정 창 실행 파일 Windows 13.72 → 10.67 MB (gzip 6.57 → 4.39 MB), macOS arm64 9.95 → 6.88 MB
+- 사본에서 바꾼 곳은 `Cargo.toml`의 두 군데(사전 기능 비움, `[lints]` 표 제거)뿐이고 `src`는 원본과 같음. 사전을 읽는 `parley_engine`은 crates.io 원래 판 그대로
+- 사전이 없을 때의 동작: 중국어·일본어는 글자 단위로, 띄어쓰기가 없는 동남아 문자는 공백에서만 줄바꿈 (parley가 원래 지원하는 설정)
+- 사본은 원본의 수정을 자동으로 받지 않음. Slint를 올릴 때 `vendor/parley/USAGI.md` 순서대로 다시 만듦
+- Slint가 쓰는 parley 버전이 바뀌면 Cargo는 경고만 내고 원래 판(사전 포함)을 사용. `usagi-core`의 `vendor_patch` 테스트가 실패해서 알림
 
 ## 사용량 출처
 
@@ -252,6 +261,7 @@ Get-Content "$env:USERPROFILE\.usagi\update-signing.key" -Raw | gh secret set UP
 - 캐시 저장: `scripts/ci-deps-hash.sh`의 의존성 지문(외부 의존성·기능·프로필·Rust 버전, 우리 버전 번호 제외)이 지난번과 같으면 큰 캐시를 다시 올리지 않음. 버전만 올린 릴리스는 작업마다 업로드 시간을 아낌
 - `release.yml`은 `Cargo.toml`·`Cargo.lock`이 바뀐 main 푸시에서만 실행. 의존성만 바뀐 푸시는 빌드만 해서 캐시를 미리 새로 만듦 (게시 안 함)
 - 테스트·컴파일 확인은 디버그 정보 없이(`CARGO_PROFILE_DEV_DEBUG=0`) 빌드해서 빠르고 캐시가 작음
+- `vendor/parley`는 경로 의존성이라 캐시를 받아도 다시 빌드될 수 있음. 다시 빌드되면 그 위의 Slint 크레이트도 함께 빌드돼 설정 창 빌드가 약 10초 늘어남 (Windows 로컬 측정: 183 → 193초)
 - 수동 실행(Actions → Build & Release → **Run workflow**)은 빌드만 하고, 실행 페이지에서 산출물과 `timings-*` 컴파일 리포트를 7일간 확인 가능. main에서 **publish**를 켜면 아직 게시하지 않은 버전을 게시. **save_cache**를 켜면 main이 아닌 브랜치에도 의존성 캐시를 저장 (그 브랜치에서만 읽힘, 캐시 효과 확인용)
 
 ### 서명 키 교체

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/usagi-core", "crates/usagi-settings", "apps/usagi-win", "apps/usagi-mac", "tools/usagi-sign"]
+# 고친 사본(vendor/)은 작업 공간 밖으로: --workspace 테스트·검사에 넣지 않음
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.8.0"
@@ -41,3 +43,7 @@ codegen-units = 16
 
 [profile.settings-release.package.usagi-core]
 debug-assertions = false
+
+# 설정 창 크기: Slint가 항상 켜는 중국어·일본어·동남아 단어 사전(3.05 MB)을 끈 사본. vendor/parley/USAGI.md
+[patch.crates-io]
+parley = { path = "vendor/parley" }
