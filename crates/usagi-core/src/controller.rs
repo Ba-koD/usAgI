@@ -2473,9 +2473,16 @@ mod tests {
         c.notices.state.0.insert("alerts".into(), json!({"codex-1:5시간": {"at": [90]}, "codex-1:주간": {"at": [50]}}));
         let page = c.settings_state(&HostInfo::default())["history"].clone();
         assert_eq!(page["selectedMeters"], json!(["5시간", "주간"]));
-        assert_eq!(page["alertLines"][0]["label"], "5시간 90%");
+        let meter0 = page["alertLines"][0]["meter"].as_str().unwrap();
+        assert!(matches!(meter0, "5시간" | "5-hour"), "unexpected meter label: {meter0}");
+        assert_eq!(page["alertLines"][0]["label"], format!("{meter0} 90%"));
         assert_eq!(page["alertLines"][1]["colorIndex"], 1);
         assert_eq!(page["hasAlerts"], true);
+        // 영어·한국어 로케일 양쪽에서 알림 기준선 라벨을 명시 검증
+        ipc(&mut c, json!({"cmd": "pref", "key": "locale", "value": "en"}));
+        assert_eq!(c.settings_state(&HostInfo::default())["history"]["alertLines"][0]["label"], "5-hour 90%");
+        ipc(&mut c, json!({"cmd": "pref", "key": "locale", "value": "ko"}));
+        assert_eq!(c.settings_state(&HostInfo::default())["history"]["alertLines"][0]["label"], "5시간 90%");
         toggle(&mut c, "5시간");
         assert_eq!(c.state().0["prefs"]["historyMeters"], json!(["주간"]));
         toggle(&mut c, "주간");

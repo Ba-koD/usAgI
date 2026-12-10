@@ -2846,14 +2846,18 @@ mod tests {
             assert_eq!(matches.len(), 1, "{kind} must be account-wide");
             assert_eq!(matches[0]["meter"], "");
             assert_eq!(matches[0]["colorIndex"], -1);
-            assert!(!matches[0]["text"].as_str().unwrap().starts_with("5시간 · "));
+            let txt = matches[0]["text"].as_str().unwrap();
+            assert!(!txt.starts_with("5시간 · ") && !txt.starts_with("5-hour · "));
         }
         let resets: Vec<&Value> = markers.iter().filter(|m| m["kind"] == "reset").collect();
         assert!(!resets.is_empty());
-        assert!(resets.iter().all(|m| m["meter"] == "5시간" && m["text"].as_str().unwrap().starts_with("5시간 · ")));
+        assert!(resets.iter().all(|m| {
+            let meter = m["meter"].as_str().unwrap_or("");
+            matches!(meter, "5시간" | "5-hour") && m["text"].as_str().unwrap().starts_with(&format!("{meter} · "))
+        }));
         let second_marks = page["series"][1]["samples"].as_array().unwrap().iter()
             .filter_map(|s| s["mark"].as_str()).collect::<Vec<_>>().join("\n");
-        assert!(!second_marks.contains("리필권") && !second_marks.contains("쿠폰"));
+        assert!(!second_marks.contains("리필권") && !second_marks.contains("Refill") && !second_marks.contains("쿠폰") && !second_marks.contains("Coupon"));
 
         let stale = Options { selected_meters: vec!["5시간".into(), "없는 그래프".into()], ..opts };
         let single = view(&points, &events, &accounts, &stale, now);
