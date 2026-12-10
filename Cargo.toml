@@ -47,3 +47,4 @@ debug-assertions = false
 # 설정 창 크기: Slint가 항상 켜는 중국어·일본어·동남아 단어 사전(3.05 MB)을 끈 사본. vendor/parley/USAGI.md
 [patch.crates-io]
 parley = { path = "vendor/parley" }
+i-slint-renderer-software = { path = "vendor/i-slint-renderer-software" }

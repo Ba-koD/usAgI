@@ -1,5 +1,5 @@
 use super::{Account, BarRange, Widgets, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Look, Meter, MonitorPick, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, Shot, UpdateInfo};
-use super::{History, HistoryBand, HistoryCell, HistoryChoice, HistoryCycle, HistoryDot, HistoryHit, HistoryKpi, HistoryLine, HistoryMark, HistoryTick};
+use super::{History, HistoryBand, HistoryCell, HistoryChoice, HistoryCycle, HistoryDot, HistoryHit, HistoryKpi, HistoryLine, HistoryMark, HistorySeries, HistoryTick};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use usagi_core::{monitors, tr};
@@ -777,7 +777,37 @@ fn history_cycle(c: &Value) -> HistoryCycle {
         selected: flag(c, "selected"),
         start_at: optional(c, "startAt", 1.0),
         end_at: optional(c, "endAt", 1.0),
+        meter: text(c, "meter").into(),
+        color_index: color_index(c),
     }
+}
+
+/// 요약 한 칸 (겹쳐 볼 때는 계열 색 번호)
+fn history_kpi(k: &Value) -> HistoryKpi {
+    HistoryKpi {
+        label: text(k, "label").into(),
+        value: text(k, "value").into(),
+        unit: text(k, "unit").into(),
+        sub: text(k, "sub").into(),
+        tone: text(k, "tone").into(),
+        color_index: color_index(k),
+    }
+}
+
+/// 알림 기준선 한 줄 (겹쳐 볼 때는 그 그래프의 계열 색 번호)
+fn history_alert_line(l: &Value) -> HistoryLine {
+    HistoryLine {
+        at: number(l, "at").clamp(0.0, 100.0),
+        label: text(l, "label").into(),
+        warn: flag(l, "warn"),
+        default: flag(l, "default"),
+        color_index: color_index(l),
+    }
+}
+
+/// 여러 그래프를 겹쳐 볼 때의 색 번호 (0~). 한 그래프만 보거나 없으면 -1
+fn color_index(v: &Value) -> i32 {
+    v["colorIndex"].as_i64().filter(|n| *n >= 0).map_or(-1, |n| n.min(99) as i32)
 }
 
 fn strings(v: &Value) -> Vec<SharedString> {
@@ -1029,66 +1059,44 @@ fn apply_history(view: &SettingsView, state: &Value) {
         label: text(a, "name").into(),
         provider: text(a, "provider").into(),
         has: flag(a, "has"),
+        selected: false,
+        color_index: -1,
     }).collect()));
-    g.set_meters(rows(g.get_meters(), list(&h["meters"]).iter().map(|m| HistoryChoice {
-        key: text(m, "key").into(),
-        label: text(m, "label").into(),
-        provider: SharedString::new(),
-        has: true,
+    let series = history_series(h, left);
+    let selected = history_selected(h);
+    g.set_meters(rows(g.get_meters(), list(&h["meters"]).iter().map(|m| {
+        let key = text(m, "key");
+        let at = selected.iter().position(|s| s == key);
+        HistoryChoice {
+            key: key.into(),
+            label: text(m, "label").into(),
+            provider: SharedString::new(),
+            has: true,
+            selected: at.is_some(),
+            // 계열 색 번호 (본체가 준 계열 색, 없으면 고른 순서)
+            color_index: at.map_or(-1, |i| series.iter().find(|s| s.key == key).map_or(i as i32, |s| s.color_index)),
+        }
     }).collect()));
     g.set_has_data(flag(h, "hasData"));
     g.set_empty(text(h, "empty").into());
     g.set_span(text(h, "span").into());
-    g.set_kpis(rows(g.get_kpis(), list(&h["kpis"]).iter().map(|k| HistoryKpi {
-        label: text(k, "label").into(),
-        value: text(k, "value").into(),
-        unit: text(k, "unit").into(),
-        sub: text(k, "sub").into(),
-        tone: text(k, "tone").into(),
-    }).collect()));
-    let hits = history_hits(h);
-    let mut samples: Vec<HistoryCell> = list(&h["samples"]).iter().map(history_cell).collect();
-    attach_hit_tips(&mut samples, &hits);
-    let cuts: Vec<(f32, usize)> = list(&h["drops"])
-        .iter()
-        .filter_map(|d| Some((number(d, "at").clamp(0.0, 1.0), usize::try_from(d["cut"].as_u64()?).ok()?)))
-        .collect();
-    let paths = line_paths(&samples, &cuts, left);
-    // 빈칸: 앞뒤 점 가운데까지 (선이 끊기는 곳과 맞게)
-    g.set_gaps(rows(g.get_gaps(), gap_bands(&samples)));
-    if let Some(line) = changed_path(&g.get_line(), paths.line) {
-        g.set_line(line);
-    }
-    if let Some(area) = changed_path(&g.get_area(), paths.area) {
-        g.set_area(area);
-    }
-    if let Some(bridge) = changed_path(&g.get_bridge(), paths.bridge) {
-        g.set_bridge(bridge);
-    }
-    if let Some(drops) = changed_path(&g.get_drops(), paths.drops) {
-        g.set_drops(drops);
-    }
-    g.set_drop_dots(rows(g.get_drop_dots(), paths.dots));
-    g.set_samples(rows(g.get_samples(), samples));
+    g.set_kpis(rows(g.get_kpis(), list(&h["kpis"]).iter().map(history_kpi).collect()));
+    // 칸 수·빈칸·마우스 칸은 첫 계열 기준 (모든 계열이 같은 칸 격자)
+    let first: Vec<HistoryCell> = series.first().map(|s| s.cells.clone()).unwrap_or_default();
+    g.set_gaps(rows(g.get_gaps(), gap_bands(&first)));
+    g.set_samples(rows(g.get_samples(), first));
+    g.set_series_key(series.iter().map(|s| s.key.as_str()).collect::<Vec<_>>().join(",").into());
+    g.set_series(series_rows(g.get_series(), series));
     g.set_markers(rows(g.get_markers(), list(&h["markers"]).iter().map(|m| HistoryMark {
         at: number(m, "at").clamp(0.0, 1.0),
         kind: text(m, "kind").into(),
     }).collect()));
     // 켜 둔 알림 기준이 없으면 선도 없음 (기본 주의선을 보내더라도 그리지 않음)
     let alert_lines = if history_has_alerts(h) { list(&h["alertLines"]) } else { &[] };
-    g.set_alert_lines(rows(g.get_alert_lines(), alert_lines.iter().map(|l| HistoryLine {
-        at: number(l, "at").clamp(0.0, 100.0),
-        label: text(l, "label").into(),
-        warn: flag(l, "warn"),
-        default: flag(l, "default"),
-    }).collect()));
+    g.set_alert_lines(rows(g.get_alert_lines(), alert_lines.iter().map(history_alert_line).collect()));
     g.set_ticks(rows(g.get_ticks(), list(&h["ticks"]).iter().map(|t| HistoryTick { label: text(t, "label").into(), at: number(t, "at").clamp(0.0, 1.0) }).collect()));
     g.set_now_at(h["nowAt"].as_f64().filter(|a| (0.0..=1.0).contains(a)).map_or(-1.0, |a| a as f32));
     g.set_cycles(rows(g.get_cycles(), list(&h["cycles"]).iter().map(history_cycle).collect()));
-    g.set_hits(rows(g.get_hits(), hits));
-    let (peak_at, peak_val) = history_peak(h);
-    g.set_peak_at(peak_at);
-    g.set_peak_val(peak_val);
     // 직접 지정 고르기 (직접 지정일 때만 목록이 옴)
     let custom = &h["custom"];
     g.set_days(rows(g.get_days(), strings(&custom["days"])));
@@ -1098,6 +1106,100 @@ fn apply_history(view: &SettingsView, state: &Value) {
     g.set_from_hour(index(custom, "fromHour"));
     g.set_to_day(index(custom, "toDay"));
     g.set_to_hour(index(custom, "toHour").max(1));
+}
+
+/// 고른 그래프 키 (`selectedMeters`, 없으면 `meter` 하나)
+fn history_selected(h: &Value) -> Vec<String> {
+    let given: Vec<String> = list(&h["selectedMeters"]).iter().filter_map(Value::as_str).map(str::to_owned).collect();
+    if !given.is_empty() {
+        return given;
+    }
+    let meter = text(h, "meter");
+    if meter.is_empty() { Vec::new() } else { vec![meter.to_owned()] }
+}
+
+/// 그래프 한 계열 (그리기 명령까지 계산한 값)
+#[derive(Debug, Default, PartialEq)]
+struct SeriesData {
+    key: String,
+    label: String,
+    color_index: i32,
+    cells: Vec<HistoryCell>,
+    paths: LinePaths,
+    hits: Vec<HistoryHit>,
+    peak: (f32, f32),
+}
+
+/// 한 계열: 칸·리셋 낙차·한도 도달·최고 사용률 (`src`는 계열 하나, 또는 예전 본체의 기록 값 자체)
+/// `slots`가 있으면 칸 수를 그만큼으로 맞춤 (모자라면 값 없는 칸, 넘치면 버림)
+fn series_data(key: &str, label: &str, color_index: i32, src: &Value, left: bool, slots: Option<usize>) -> SeriesData {
+    let hits = history_hits(src);
+    let mut cells: Vec<HistoryCell> = list(&src["samples"]).iter().map(history_cell).collect();
+    if let Some(n) = slots {
+        cells.resize_with(n, HistoryCell::default);
+    }
+    attach_hit_tips(&mut cells, &hits);
+    let cuts: Vec<(f32, usize)> = list(&src["drops"])
+        .iter()
+        .filter_map(|d| Some((number(d, "at").clamp(0.0, 1.0), usize::try_from(d["cut"].as_u64()?).ok()?)))
+        .collect();
+    let paths = line_paths(&cells, &cuts, left);
+    SeriesData { key: key.into(), label: label.into(), color_index, cells, paths, hits, peak: history_peak(src) }
+}
+
+/// 겹쳐 그릴 계열들 (`series`, 고른 순서). 없으면 위쪽 값(samples·drops·hits·peak)으로 하나 (색 0).
+/// 둘 이상이면 아래 영역은 그리지 않음 (겹친 영역이 선을 가리지 않게)
+fn history_series(h: &Value, left: bool) -> Vec<SeriesData> {
+    let given = list(&h["series"]);
+    let mut out: Vec<SeriesData> = if given.is_empty() {
+        let meter = text(h, "meter");
+        let label = list(&h["meters"]).iter().find(|m| text(m, "key") == meter).map_or(meter, |m| text(m, "label"));
+        vec![series_data(meter, label, 0, h, left, None)]
+    } else {
+        // 칸 격자는 첫 계열 기준 (본체는 모든 계열을 같은 칸 수로 보냄. 어긋나도 마우스 칸·선 위치가 맞게)
+        let slots = list(&given[0]["samples"]).len();
+        given
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let color = s["colorIndex"].as_i64().filter(|n| *n >= 0).map_or(i as i32, |n| n.min(99) as i32);
+                series_data(text(s, "key"), text(s, "label"), color, s, left, Some(slots))
+            })
+            .collect()
+    };
+    if out.len() > 1 {
+        for s in &mut out {
+            s.paths.area.clear();
+        }
+    }
+    out
+}
+
+/// 계열 목록을 Slint 값으로. 같은 자리의 예전 목록·그리기 명령은 바뀌었을 때만 바꿈 (같은 Path를 다시 넣지 않게)
+fn series_rows(current: ModelRc<HistorySeries>, next: Vec<SeriesData>) -> ModelRc<HistorySeries> {
+    let values = next
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let old = current.row_data(i).unwrap_or_default();
+            let path = |old: &SharedString, next: String| changed_path(old, next).unwrap_or_else(|| old.clone());
+            HistorySeries {
+                key: s.key.into(),
+                label: s.label.into(),
+                color_index: s.color_index,
+                line: path(&old.line, s.paths.line),
+                area: path(&old.area, s.paths.area),
+                bridge: path(&old.bridge, s.paths.bridge),
+                drops: path(&old.drops, s.paths.drops),
+                drop_dots: rows(old.drop_dots, s.paths.dots),
+                hits: rows(old.hits, s.hits),
+                peak_at: s.peak.0,
+                peak_val: s.peak.1,
+                cells: rows(old.cells, s.cells),
+            }
+        })
+        .collect();
+    rows(current, values)
 }
 
 /// 기록이 없는 구간 (지나간 시간만, 0~1). 아직 오지 않은 시간은 비워 둠.
@@ -1585,6 +1687,94 @@ mod tests {
         assert_eq!((outside.start_at, outside.end_at), (-1.0, -1.0));
         assert_eq!(history_peak(&json!({"peakAt": -1.0, "peakVal": -1.0})), (-1.0, -1.0), "-1은 0으로 바꾸지 않음");
         assert_eq!(history_cycle(&json!({"startAt": 0.0, "endAt": 0.5})).start_at, 0.0, "왼쪽 끝에서 시작하는 주기");
+    }
+
+    #[test]
+    fn history_series_reads_every_selected_meter_on_one_grid() {
+        let series = |key: &str, color: i64, peak: f64| json!({
+            "key": key, "label": format!("{key} 이름"), "colorIndex": color,
+            "samples": [{"has": true, "peak": peak}, {"has": false}, {"has": true, "peak": peak, "hit": true}],
+            "drops": [], "hits": [{"at": 0.9, "tip": "한도 도달 14:00"}], "peakAt": 0.5, "peakVal": peak,
+        });
+        let h = json!({
+            "meter": "5h", "selectedMeters": ["5h", "7d"],
+            "series": [series("5h", 0, 40.0), series("7d", 1, 70.0)],
+            "kpis": [{"label": "최고", "colorIndex": 1}, {"label": "평균"}],
+            "alertLines": [{"at": 80, "meter": "7d", "colorIndex": 1}, {"at": 50, "colorIndex": -1}],
+            "cycles": [{"period": "이번 주기", "meter": "7d 이름", "colorIndex": 1}],
+        });
+        assert_eq!(history_selected(&h), ["5h", "7d"]);
+        let out = history_series(&h, false);
+        assert_eq!(out.len(), 2);
+        assert_eq!((out[0].key.as_str(), out[0].label.as_str(), out[0].color_index), ("5h", "5h 이름", 0));
+        assert_eq!((out[1].key.as_str(), out[1].color_index, out[1].peak), ("7d", 1, (0.5, 70.0)));
+        assert!(out.iter().all(|s| s.cells.len() == 3), "모두 같은 칸 격자");
+        assert!(out.iter().all(|s| !s.paths.line.is_empty() && s.paths.area.is_empty()), "둘 이상이면 선만, 아래 영역 없음");
+        assert_eq!(out[1].cells[2].hit_tip, "한도 도달 14:00", "계열마다 한도 도달 말풍선");
+        assert_eq!(out[1].paths.line, line_paths(&out[1].cells, &[], false).line);
+        assert_eq!(history_kpi(&h["kpis"][0]).color_index, 1);
+        assert_eq!(history_kpi(&h["kpis"][1]).color_index, -1, "없으면 그래프 하나 보기");
+        let line = history_alert_line(&h["alertLines"][0]);
+        assert_eq!((line.at, line.color_index), (80.0, 1));
+        assert_eq!(history_alert_line(&h["alertLines"][1]).color_index, -1);
+        let cycle = history_cycle(&h["cycles"][0]);
+        assert_eq!((cycle.meter.as_str(), cycle.color_index), ("7d 이름", 1));
+        assert_eq!(history_cycle(&json!({"period": "x"})).color_index, -1);
+        assert_eq!(history_cycle(&json!({"colorIndex": "1"})).color_index, -1, "글자는 무시");
+        // 색 번호가 없으면 순서대로
+        let unnumbered = json!({"series": [{"key": "a", "samples": [{"has": true, "peak": 1}]}, {"key": "b", "samples": [{"has": true, "peak": 2}]}]});
+        assert_eq!(history_series(&unnumbered, false).iter().map(|s| s.color_index).collect::<Vec<_>>(), [0, 1]);
+        // 하나만 고르면 아래 영역도 그림
+        let one = json!({"selectedMeters": ["5h"], "series": [series("5h", 0, 40.0)]});
+        assert!(!history_series(&one, false)[0].paths.area.is_empty());
+    }
+
+    #[test]
+    fn history_series_keep_the_first_series_slot_count() {
+        let h = json!({"series": [
+            {"key": "a", "samples": [{"has": true, "peak": 10}, {"has": true, "peak": 20}, {"has": true, "peak": 30}]},
+            {"key": "b", "samples": [{"has": true, "peak": 50}]},
+            {"key": "c", "samples": [{"has": true, "peak": 1}, {"has": true, "peak": 2}, {"has": true, "peak": 3}, {"has": true, "peak": 4}]},
+        ]});
+        let out = history_series(&h, false);
+        assert!(out.iter().all(|s| s.cells.len() == 3), "모든 계열이 첫 계열 칸 수");
+        assert!(out[1].cells[0].has && !out[1].cells[1].has && !out[1].cells[2].has, "모자란 칸은 값 없음");
+        assert_eq!(out[2].cells[2].peak, 3.0, "넘치는 칸은 버림");
+        assert_eq!(out[1].paths.line, line_paths(&out[1].cells, &[], false).line);
+    }
+
+    #[test]
+    fn history_series_falls_back_to_the_single_meter_fields() {
+        let h = json!({
+            "meter": "5h", "meters": [{"key": "5h", "label": "5시간"}, {"key": "7d", "label": "주간"}],
+            "samples": [{"has": true, "peak": 30}, {"has": true, "peak": 60}],
+            "drops": [{"at": 0.5, "cut": 1}], "hits": [{"at": 0.75, "tip": "도달"}], "peakAt": 0.75, "peakVal": 60,
+        });
+        assert_eq!(history_selected(&h), ["5h"], "selectedMeters가 없으면 meter 하나");
+        assert!(history_selected(&json!({})).is_empty());
+        let out = history_series(&h, false);
+        assert_eq!(out.len(), 1);
+        let s = &out[0];
+        assert_eq!((s.key.as_str(), s.label.as_str(), s.color_index, s.peak), ("5h", "5시간", 0, (0.75, 60.0)));
+        let cells: Vec<HistoryCell> = list(&h["samples"]).iter().map(history_cell).collect();
+        let expected = line_paths(&cells, &[(0.5, 1)], false);
+        assert_eq!(s.paths, expected, "예전 본체 값으로 같은 그림 (아래 영역 포함)");
+        assert!(!s.paths.area.is_empty() && !s.paths.drops.is_empty());
+        assert_eq!(s.cells[1].hit_tip, "도달");
+        assert_eq!(history_series(&json!({"meter": "5h", "series": []}), false).len(), 1, "빈 series도 대체");
+    }
+
+    #[test]
+    fn history_redraws_when_selected_meters_or_series_change() {
+        let base = json!({"history": {"meter": "5h", "selectedMeters": ["5h"], "series": [{"key": "5h", "samples": [{"peak": 5}]}]}, "prefs": {}});
+        let mut last = None;
+        assert!(history_changed(&mut last, &base, "", false));
+        assert!(!history_changed(&mut last, &base, "", false));
+        let two = json!({"history": {"meter": "5h", "selectedMeters": ["5h", "7d"], "series": [{"key": "5h", "samples": [{"peak": 5}]}]}, "prefs": {}});
+        assert!(history_changed(&mut last, &two, "", false), "고른 그래프");
+        let more = json!({"history": {"meter": "5h", "selectedMeters": ["5h", "7d"], "series": [{"key": "5h", "samples": [{"peak": 5}]}, {"key": "7d", "samples": [{"peak": 9}]}]}, "prefs": {}});
+        assert!(history_changed(&mut last, &more, "", false), "계열");
+        assert!(!history_changed(&mut last, &more, "", false));
     }
 
     #[test]

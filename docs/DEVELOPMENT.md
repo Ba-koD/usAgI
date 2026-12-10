@@ -353,3 +353,13 @@ Get-Content "$env:USERPROFILE\.usagi\update-signing.key" -Raw | gh secret set UP
 확인: `gh api repos/Ba-koD/usAgI/environments`, `gh api repos/Ba-koD/usAgI/rulesets`, `gh secret list -R Ba-koD/usAgI` (저장소 수준에 `UPDATE_SIGNING_KEY`가 없어야 함).
 
 저장소를 다시 만들 때: 서명 키를 등록하기 전에 게시가 돌지 않도록 Actions를 끈 채 `main`과 태그를 올리면, Actions를 켠 뒤에도 워크플로가 등록되지 않아 수동 실행이 안 됨. 워크플로 파일이 바뀐 커밋을 `main`에 올려야 등록됨 (문서만 바뀐 커밋으로는 안 됨). 릴리스는 예전 제목·본문·파일 그대로 오래된 순서로 다시 만들고 마지막 버전만 최신으로 지정 (본문의 체크섬·서명이 그대로라 설치본의 업데이트 확인은 영향 없음)
+
+## 기록의 여러 그래프 선택
+
+기록 화면의 선택: 활성 계정에 대해 `prefs.historyMeters` 문자열 배열에 저장. `historyMeterToggle` 명령은 하나 이상 남기면서 그래프를 선택·해제하고 표시 순서로 정렬. 기존 `prefs.historyMeter`는 첫 선택을 가리킴. 이전 `historyMeter` 명령은 단일 선택으로 변경, 계정 변경 시 선택 초기화.
+
+기록 JSON: 기존 단일 그래프 필드와 `selectedMeters`·`series` 제공. `series`의 각 항목은 `key`, `label`, `colorIndex`, `samples`, `drops`, `hits`, `peakAt`, `peakVal` 포함. 모든 선택 그래프는 같은 `frameStart`·`frameEnd`와 샘플 칸을 공유. 이번 주기는 첫 선택의 창, 전체 기간은 선택 그래프 중 가장 오래된 기록 기준. 맨 위의 단일 그래프 필드는 첫 선택의 값으로 유지. 여러 그래프 선택 시 알림선·마일스톤·KPI·최근 주기를 합치고 `meter`·`colorIndex`로 출처 표시. 계정 단위 리필·쿠폰·크레딧 마일스톤은 한 번만 표시하고 리셋만 그래프별로 표시.
+
+## 소프트웨어 렌더러 사본
+
+`vendor/i-slint-renderer-software`: Slint 1.19.1의 소프트웨어 렌더러 사본. Windows `ReusedBuffer` 부분 다시 그리기에서 겹치는 더티 사각형에 반투명 Path를 두 번 합성하던 문제를 `path.rs`의 겹치지 않는 사각형 분해로 수정. 원본 체크섬, 수정 범위, Slint 업그레이드 절차는 `vendor/i-slint-renderer-software/USAGI.md` 참고. upstream의 warn 수준 `unexpected_cfgs` `check-cfg` 표 유지. 단위 테스트는 `cargo test --manifest-path vendor/i-slint-renderer-software/Cargo.toml --features path` 실행.

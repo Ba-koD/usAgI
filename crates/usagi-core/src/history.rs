@@ -1090,7 +1090,11 @@ impl Recorder {
                 return value.clone();
             }
         }
-        let stored = read_with(&self.path, now, retention);
+        let stored = if effective_range(opts.range, retention) == Range::All && opts.selected_meters.len() >= 2 {
+            read_all_with(&self.path, now, retention).unwrap_or_else(|_| read_with(&self.path, now, retention))
+        } else {
+            read_with(&self.path, now, retention)
+        };
         let oldest = if matches!(opts.range, Range::Custom(..)) && retention == Retention::Unlimited {
             self.oldest_stored_point(retention, now)
         } else {
@@ -1174,6 +1178,15 @@ impl Range {
     }
 }
 
+fn effective_range(range: Range, retention: Retention) -> Range {
+    match (range, retention) {
+        (Range::All, Retention::Days30) | (Range::Quarter | Range::Year, Retention::Days30) => Range::Month,
+        (Range::All | Range::Year, Retention::Days90) => Range::Quarter,
+        (Range::All, Retention::Year1) => Range::Year,
+        (range, _) => range,
+    }
+}
+
 /// 그래프에 표시할 마일스톤 (설정 `historyMsReset`·`historyMsRefill`·`historyMsCoupon`·`historyMsAlerts`, 기본 모두 켜짐)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Marks {
@@ -1198,6 +1211,8 @@ pub struct Options {
     pub account: String,
     /// 그래프 이름 (없으면 가장 짧은 창)
     pub meter: String,
+    /// Selected meter keys; empty means the legacy single `meter` selection.
+    pub selected_meters: Vec<String>,
     /// 남은 양으로 보기 (설정 `historyBasis` "left")
     pub left: bool,
     pub marks: Marks,
@@ -1205,7 +1220,7 @@ pub struct Options {
 
 impl Options {
     pub fn new(range: Range) -> Self {
-        Options { range, account: String::new(), meter: String::new(), left: false, marks: Marks::default() }
+        Options { range, account: String::new(), meter: String::new(), selected_meters: Vec::new(), left: false, marks: Marks::default() }
     }
 }
 
@@ -1941,12 +1956,108 @@ pub fn view_with(points: &[Point], events: &[Event], accounts: &[Account], opts:
 }
 
 fn view_with_oldest(points: &[Point], events: &[Event], accounts: &[Account], opts: &Options, retention: Retention, oldest: Option<f64>, now: f64) -> Value {
-    let range = match (opts.range, retention) {
-        (Range::All, Retention::Days30) | (Range::Quarter | Range::Year, Retention::Days30) => Range::Month,
-        (Range::All | Range::Year, Retention::Days90) => Range::Quarter,
-        (Range::All, Retention::Year1) => Range::Year,
-        (range, _) => range,
-    };
+    let initial = single_view_with_oldest(points, events, accounts, opts, retention, now, ViewHints { oldest, shared: None, multi: false, account_events: true });
+    let available: Vec<String> = initial["meters"].as_array().into_iter().flatten().filter_map(|m| m["key"].as_str().map(str::to_owned)).collect();
+    let mut selected: Vec<String> = available.iter().filter(|m| opts.selected_meters.contains(m)).cloned().collect();
+    if selected.is_empty() && !available.is_empty() {
+        selected.push(initial["meter"].as_str().unwrap_or(&available[0]).to_owned());
+    }
+    let mut views = Vec::new();
+    let mut shared = None;
+    if selected.len() >= 2 {
+        if initial["range"] == "all" {
+            let account = initial["account"].as_str().unwrap_or("");
+            let first = points.iter().filter(|p| p.account_id == account && selected.contains(&p.meter) && p.ts <= now)
+                .map(|p| p.ts).min_by(f64::total_cmp).unwrap_or(now - KEEP_SECS).min(now - DAY);
+            shared = Some((first, now));
+        } else if initial["range"] == "cycle" {
+            let first_opts = Options { meter: selected[0].clone(), ..opts.clone() };
+            let first = single_view_with_oldest(points, events, accounts, &first_opts, retention, now, ViewHints { oldest, shared: None, multi: false, account_events: true });
+            shared = Some((first["frameStart"].as_f64().unwrap_or(now), first["frameEnd"].as_f64().unwrap_or(now)));
+        }
+    }
+    let multi = selected.len() >= 2;
+    for (idx, key) in selected.iter().enumerate() {
+        let meter_opts = Options { meter: key.clone(), ..opts.clone() };
+        views.push(single_view_with_oldest(points, events, accounts, &meter_opts, retention, now, ViewHints { oldest, shared, multi, account_events: idx == 0 }));
+    }
+    let mut out = views.first().cloned().unwrap_or(initial);
+    out["selectedMeters"] = json!(selected);
+    out["series"] = Value::Array(views.iter().enumerate().map(|(idx, view)| json!({
+        "key": selected[idx], "label": texts::meter_label(&selected[idx]), "colorIndex": idx,
+        "samples": view["samples"],
+        "drops": view["drops"].as_array().into_iter().flatten().map(|drop| {
+            let mut drop = drop.clone();
+            drop["cell"] = drop["cut"].clone();
+            drop
+        }).collect::<Vec<_>>(),
+        "hits": view["hits"],
+        "peakAt": view["peakAt"], "peakVal": view["peakVal"],
+    })).collect());
+    if multi {
+        out["hasData"] = json!(views.iter().any(|v| v["hasData"] == true));
+        if out["hasData"] == true { out["empty"] = json!(""); }
+        let mut markers = Vec::new();
+        let mut kpis = Vec::new();
+        let mut cycles = Vec::new();
+        for (idx, view) in views.iter().enumerate() {
+            let label = texts::meter_label(&selected[idx]);
+            for marker in view["markers"].as_array().into_iter().flatten() {
+                let mut marker = marker.clone();
+                let reset = marker["kind"] == "reset";
+                marker["meter"] = json!(if reset { label.as_str() } else { "" });
+                marker["colorIndex"] = json!(if reset { idx as i32 } else { -1 });
+                markers.push(marker);
+            }
+            let peak = view["peakVal"].as_f64().filter(|v| *v >= 0.0);
+            let avg = view["kpis"][1]["value"].as_str().and_then(|v| v.parse::<i64>().ok());
+            let hits = view["hits"].as_array().map_or(0, Vec::len);
+            let title = if opts.left { crate::tr!(format!("{label} 최저"), format!("{label} lowest")) }
+                else { crate::tr!(format!("{label} 최고"), format!("{label} peak")) };
+            let sub = match avg {
+                Some(avg) if hits > 0 => crate::tr!(format!("평균 {avg}% · 도달 {hits}회"), format!("Average {avg}% · {hits} hits")),
+                Some(avg) => crate::tr!(format!("평균 {avg}%"), format!("Average {avg}%")),
+                None => crate::tr!("기록 없음", "No data").to_owned(),
+            };
+            let tone = if hits > 0 { "danger" } else if peak.is_some_and(|p| if opts.left { p <= 20.0 } else { p >= 80.0 }) { "warn" } else { "" };
+            if idx < 4 {
+                kpis.push(json!({ "label": title, "value": peak.map_or("—".to_owned(), |p| format!("{:.0}", p)),
+                    "unit": if peak.is_some() { "%" } else { "" }, "sub": sub, "tone": tone, "colorIndex": idx as i32 }));
+            }
+            for cycle in view["cycles"].as_array().into_iter().flatten() {
+                let mut cycle = cycle.clone();
+                cycle["meter"] = json!(label);
+                cycle["colorIndex"] = json!(idx as i32);
+                cycles.push(cycle);
+            }
+        }
+        cycles.sort_by(|a, b| {
+            let end = |v: &Value| v["span"].as_str().and_then(|s| s.rsplit(':').next()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            end(b).cmp(&end(a))
+        });
+        cycles.truncate(6);
+        markers.sort_by(|a, b| a["at"].as_f64().unwrap_or_default().total_cmp(&b["at"].as_f64().unwrap_or_default()));
+        out["markers"] = json!(markers);
+        out["kpis"] = json!(kpis);
+        out["cycles"] = json!(cycles);
+    } else {
+        for item in out["kpis"].as_array_mut().into_iter().flatten() { item["colorIndex"] = json!(-1); }
+        for item in out["cycles"].as_array_mut().into_iter().flatten() { item["colorIndex"] = json!(-1); item["meter"] = json!(""); }
+    }
+    out
+}
+
+#[derive(Clone, Copy)]
+struct ViewHints {
+    oldest: Option<f64>,
+    shared: Option<(f64, f64)>,
+    multi: bool,
+    account_events: bool,
+}
+
+fn single_view_with_oldest(points: &[Point], events: &[Event], accounts: &[Account], opts: &Options, retention: Retention, now: f64, hints: ViewHints) -> Value {
+    let ViewHints { oldest, shared, multi, account_events } = hints;
+    let range = effective_range(opts.range, retention);
     let (left, marks) = (opts.left, opts.marks);
     let show = |ratio: f64| if left { 1.0 - ratio } else { ratio };
     let names = account_names(accounts);
@@ -1963,7 +2074,12 @@ fn view_with_oldest(points: &[Point], events: &[Event], accounts: &[Account], op
     let windows = cycles(series, now);
     let window = windows.last().map(|c| (c.start(meter), c.resets_at));
     let frame_window = if range == Range::All { Some((series.iter().find(|p| p.ts <= now).map_or(now - KEEP_SECS, |p| p.ts.min(now - DAY)), now)) } else { window };
-    let frame = frame(range, frame_window, now);
+    let frame = match (range, shared) {
+        (Range::All, Some((start, end))) => long_frame(start, end, now),
+        (Range::Cycle, Some((start, end))) if end > start => span_frame(start, end, now),
+        (Range::Cycle, Some(_)) => None,
+        _ => frame(range, frame_window, now),
+    };
     let account_id = picked.map_or("", |i| accounts[i].id.as_str());
     let mine: Vec<&Event> = events.iter().filter(|e| e.account_id == account_id).collect();
     let refills: Vec<f64> = mine.iter().filter(|e| e.event == EventKind::Refill).map(|e| e.ts).collect();
@@ -1994,10 +2110,11 @@ fn view_with_oldest(points: &[Point], events: &[Event], accounts: &[Account], op
     if frame.is_some() {
         if split && marks.reset {
             for b in bounds.iter().filter(|b| !b.refill) {
-                flags.push(Flag { ts: b.at, kind: "reset", text: crate::tr!(format!("한도 리셋 · {}", moment(b.at, now)), format!("Limit reset · {}", moment(b.at, now))) });
+                let text = crate::tr!(format!("한도 리셋 · {}", moment(b.at, now)), format!("Limit reset · {}", moment(b.at, now)));
+                flags.push(Flag { ts: b.at, kind: "reset", text: if multi { format!("{} · {text}", texts::meter_label(meter)) } else { text } });
             }
         }
-        for e in mine.iter().filter(|e| e.ts >= start && e.ts < end) {
+        for e in mine.iter().filter(|e| account_events && e.ts >= start && e.ts < end) {
             let (kind, on) = match e.event {
                 EventKind::Refill => ("refill", marks.refill),
                 EventKind::Coupon | EventKind::Credit => ("coupon", marks.coupon),
@@ -2126,7 +2243,11 @@ fn view_with_oldest(points: &[Point], events: &[Event], accounts: &[Account], op
             "at": place(&fine_slots, *at),
             "cut": fine_slots.partition_point(|s| (s.start + s.end) / 2.0 < *at),
         })).collect::<Vec<_>>(),
-        "markers": flags.iter().map(|f| json!({ "at": place(&fine_slots, f.ts), "kind": f.kind })).collect::<Vec<_>>(),
+        "markers": flags.iter().map(|f| {
+            let mut mark = json!({ "at": place(&fine_slots, f.ts), "kind": f.kind });
+            if multi { mark["text"] = json!(f.text); }
+            mark
+        }).collect::<Vec<_>>(),
         "cycles": shown.iter().rev().take(MAX_CYCLES).map(|c| {
             let from = c.start(meter);
             json!({
@@ -2679,6 +2800,75 @@ mod tests {
         assert_eq!(labels, ["90분", "5시간", "Claude·GPT 5시간", "주간", "Fable 주간"]);
     }
 
+    #[test]
+    fn selected_meters_share_a_frame_and_keep_single_meter_fallback() {
+        let now = noon() + HOUR;
+        let account = account("claude-1", "claude", "");
+        let points = vec![
+            pt(now - 3.0 * DAY, "claude-1", "주간", 0.35, Some(now + DAY)),
+            pt(now - HOUR, "claude-1", "5시간", 0.92, Some(now + HOUR)),
+            pt(now - HOUR, "claude-1", "주간", 0.50, Some(now + DAY)),
+        ];
+        let opts = Options { meter: "주간".into(), selected_meters: vec!["주간".into(), "5시간".into()], ..Options::new(Range::All) };
+        let page = view_with(&points, &[], std::slice::from_ref(&account), &opts, Retention::Unlimited, now);
+        assert_eq!(page["selectedMeters"], json!(["5시간", "주간"]));
+        assert_eq!(page["series"][0]["colorIndex"], 0);
+        assert_eq!(page["series"][1]["colorIndex"], 1);
+        assert_eq!(page["series"][0]["samples"].as_array().unwrap().len(), page["series"][1]["samples"].as_array().unwrap().len());
+        assert_eq!(page["samples"], page["series"][0]["samples"]);
+        assert!(page["frameStart"].as_f64().unwrap() <= now - 3.0 * DAY);
+        assert_eq!(page["kpis"].as_array().unwrap().len(), 2);
+        let single = view(&points, &[], &[account], &Options { meter: "5시간".into(), ..Options::new(Range::Day) }, now);
+        assert_eq!(single["selectedMeters"], json!(["5시간"]));
+        assert_eq!(single["samples"], single["series"][0]["samples"]);
+        assert_eq!(single["kpis"][0]["colorIndex"], -1);
+    }
+
+    #[test]
+    fn multi_meter_milestones_keep_account_events_once_and_reset_labels_per_meter() {
+        let now = noon() + HOUR;
+        let points = vec![
+            pt(now - 5.0 * HOUR, "claude-1", "5시간", 0.8, Some(now - 3.0 * HOUR)),
+            pt(now - HOUR, "claude-1", "5시간", 0.2, Some(now + 4.0 * HOUR)),
+            pt(now - 5.0 * HOUR, "claude-1", "주간", 0.3, Some(now + DAY)),
+            pt(now - HOUR, "claude-1", "주간", 0.4, Some(now + DAY)),
+        ];
+        let events = vec![
+            Event::refill(now - 0.5 * HOUR, "claude-1", 1),
+            Event::money(now - 1.5 * HOUR, "claude-1", EventKind::Coupon, 4.2, Some("USD")),
+        ];
+        let accounts = [account("claude-1", "claude", "")];
+        let opts = Options { meter: "5시간".into(), selected_meters: vec!["5시간".into(), "주간".into()], ..Options::new(Range::Day) };
+        let page = view(&points, &events, &accounts, &opts, now);
+        let markers = page["markers"].as_array().unwrap();
+        for kind in ["refill", "coupon"] {
+            let matches: Vec<&Value> = markers.iter().filter(|m| m["kind"] == kind).collect();
+            assert_eq!(matches.len(), 1, "{kind} must be account-wide");
+            assert_eq!(matches[0]["meter"], "");
+            assert_eq!(matches[0]["colorIndex"], -1);
+            assert!(!matches[0]["text"].as_str().unwrap().starts_with("5시간 · "));
+        }
+        let resets: Vec<&Value> = markers.iter().filter(|m| m["kind"] == "reset").collect();
+        assert!(!resets.is_empty());
+        assert!(resets.iter().all(|m| m["meter"] == "5시간" && m["text"].as_str().unwrap().starts_with("5시간 · ")));
+        let second_marks = page["series"][1]["samples"].as_array().unwrap().iter()
+            .filter_map(|s| s["mark"].as_str()).collect::<Vec<_>>().join("\n");
+        assert!(!second_marks.contains("리필권") && !second_marks.contains("쿠폰"));
+
+        let stale = Options { selected_meters: vec!["5시간".into(), "없는 그래프".into()], ..opts };
+        let single = view(&points, &events, &accounts, &stale, now);
+        assert_eq!(single["selectedMeters"], json!(["5시간"]));
+        assert!(single["markers"].as_array().unwrap().iter().all(|m| m.get("text").is_none()));
+    }
+
+    #[test]
+    fn retention_clamps_all_before_full_scan_selection() {
+        assert_eq!(effective_range(Range::All, Retention::Days30), Range::Month);
+        assert_eq!(effective_range(Range::All, Retention::Days90), Range::Quarter);
+        assert_eq!(effective_range(Range::All, Retention::Year1), Range::Year);
+        assert_eq!(effective_range(Range::All, Retention::Unlimited), Range::All);
+    }
+
     /// 오늘 정오 (현지)
     fn noon() -> f64 {
         let t = time::local(time::now());
@@ -2906,6 +3096,21 @@ mod tests {
         assert_eq!(r.view(&accounts, &Options::new(Range::Custom(now - 2.0 * DAY, now)), now + 1.0)["custom"]["fromDay"], json!(2));
         r.record_points(vec![pt(now + 120.0, "claude-1", "5시간", 0.5, Some(now + HOUR))], now + 120.0);
         assert_ne!(r.view(&accounts, &Options::new(Range::Day), now + 121.0), first);
+    }
+
+    #[test]
+    fn cache_key_includes_the_full_meter_selection() {
+        let (_dir, mut recorder) = temp();
+        let now = noon();
+        let accounts = [account("claude-1", "claude", "")];
+        recorder.record_points(vec![
+            pt(now - 60.0, "claude-1", "5시간", 0.3, Some(now + HOUR)),
+            pt(now - 60.0, "claude-1", "주간", 0.4, Some(now + DAY)),
+        ], now);
+        let single = Options { meter: "5시간".into(), selected_meters: vec!["5시간".into()], ..Options::new(Range::Day) };
+        let multiple = Options { selected_meters: vec!["5시간".into(), "주간".into()], ..single.clone() };
+        assert_eq!(recorder.view(&accounts, &single, now)["series"].as_array().unwrap().len(), 1);
+        assert_eq!(recorder.view(&accounts, &multiple, now)["series"].as_array().unwrap().len(), 2);
     }
 
     #[test]

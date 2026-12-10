@@ -394,12 +394,37 @@ impl Controller {
         let opts = history_options(st, now, oldest);
         let mut view = self.history.view_with(&accounts::load(st), &opts, retention, now);
         view["storage"] = storage;
-        // 알림 기준선: 지금 그래프의 사용량 알림 기준 (알림을 끈 그래프는 없음)
-        let key = crate::engine::alert_key(view["account"].as_str().unwrap_or(""), view["meter"].as_str().unwrap_or(""));
-        let alerts = crate::engine::alert_set(st, &key);
-        let at = if alerts.on { alerts.at } else { Vec::new() };
-        view["hasAlerts"] = json!(crate::history::has_alert_lines(&at));
-        view["alertLines"] = json!(crate::history::alert_lines(&at, opts.marks.alerts, opts.left));
+        // 알림 기준선: 선택한 그래프(들)의 사용량 알림 기준 (알림을 끈 그래프는 없음)
+        let selected: Vec<String> = view["selectedMeters"].as_array().into_iter().flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        let account = view["account"].as_str().unwrap_or("");
+        if selected.len() >= 2 {
+            let mut lines = Vec::new();
+            let mut has_alerts = false;
+            for (idx, meter) in selected.iter().enumerate() {
+                let key = crate::engine::alert_key(account, meter);
+                let alerts = crate::engine::alert_set(st, &key);
+                if !alerts.on { continue; }
+                has_alerts |= crate::history::has_alert_lines(&alerts.at);
+                let label = crate::texts::meter_label(meter);
+                for mut line in crate::history::alert_lines(&alerts.at, opts.marks.alerts, opts.left) {
+                    line["label"] = json!(format!("{label} {:.0}%", line["at"].as_f64().unwrap_or_default()));
+                    line["meter"] = json!(label);
+                    line["colorIndex"] = json!(idx as i32);
+                    lines.push(line);
+                }
+            }
+            view["hasAlerts"] = json!(has_alerts);
+            view["alertLines"] = json!(lines);
+        } else {
+            let key = crate::engine::alert_key(account, view["meter"].as_str().unwrap_or(""));
+            let alerts = crate::engine::alert_set(st, &key);
+            let at = if alerts.on { alerts.at } else { Vec::new() };
+            let mut lines = crate::history::alert_lines(&at, opts.marks.alerts, opts.left);
+            for line in &mut lines { line["meter"] = json!(""); line["colorIndex"] = json!(-1); }
+            view["hasAlerts"] = json!(crate::history::has_alert_lines(&at));
+            view["alertLines"] = json!(lines);
+        }
         view["enabled"] = json!(true);
         view["stored"] = json!(stored);
         view
@@ -1069,6 +1094,7 @@ impl Controller {
                     st.set_pref(key, json!(id));
                     if let Some(prefs) = st.0.get_mut("prefs").and_then(|p| p.as_object_mut()) {
                         prefs.remove("historyMeter");
+                        prefs.remove("historyMeters");
                     }
                 }
                 return vec![Effect::Push];
@@ -1076,6 +1102,28 @@ impl Controller {
             "historyMeter" => {
                 if let Some(v) = value.as_str().filter(|v| v.chars().count() <= 64 && !v.chars().any(char::is_control)) {
                     st.set_pref(key, json!(v));
+                    st.set_pref("historyMeters", json!([v]));
+                }
+                return vec![Effect::Push];
+            }
+            "historyMeterToggle" => {
+                if let Some(key) = value.as_str().filter(|v| v.chars().count() <= 64 && !v.chars().any(char::is_control)) {
+                    let opts = history_options(st, time::now(), None);
+                    let page = self.history.view_with(&accounts::load(st), &opts, history_retention(st), time::now());
+                    let available: Vec<String> = page["meters"].as_array().into_iter().flatten()
+                        .filter_map(|m| m["key"].as_str().map(str::to_owned)).collect();
+                    if available.iter().any(|m| m == key) {
+                        let mut selected: Vec<String> = page["selectedMeters"].as_array().into_iter().flatten()
+                            .filter_map(|m| m.as_str().map(str::to_owned)).collect();
+                        if selected.contains(&key.to_owned()) {
+                            if selected.len() > 1 { selected.retain(|m| m != key); }
+                        } else {
+                            selected.push(key.to_owned());
+                        }
+                        selected.sort_by_key(|m| available.iter().position(|v| v == m).unwrap_or(usize::MAX));
+                        st.set_pref("historyMeter", json!(selected[0]));
+                        st.set_pref("historyMeters", json!(selected));
+                    }
                 }
                 return vec![Effect::Push];
             }
@@ -2029,6 +2077,8 @@ fn history_options(st: &State, now: f64, oldest: Option<f64>) -> crate::history:
         range,
         account: st.pref_str("historyAccount", ""),
         meter: st.pref_str("historyMeter", ""),
+        selected_meters: st.0.get("prefs").and_then(|p| p.get("historyMeters")).and_then(Value::as_array)
+            .into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
         left: st.pref_str("historyBasis", "used") == "left",
         marks: Marks {
             reset: st.pref_bool("historyMsReset", true),
@@ -2403,6 +2453,37 @@ mod tests {
         let mut snap = codex_snapshot(now);
         snap.revisions.insert("codex-1".into(), 0);
         snap
+    }
+
+    #[test]
+    fn history_meter_toggle_keeps_order_and_one_selection() {
+        let mut c = ctl("windows", None);
+        seed(&mut c, &["codex-1", "claude-1"]);
+        let now = time::now();
+        let points = ["5시간", "주간"].into_iter().map(|meter| crate::history::Point {
+            ts: now - 60.0, account_id: "codex-1".into(), meter: meter.into(), ratio: 0.4,
+            resets_at: Some(now + 3600.0),
+        }).collect();
+        assert_eq!(c.history.record_points(points, now), 2);
+        let toggle = |c: &mut Controller, meter: &str| { ipc(c, json!({"cmd": "pref", "key": "historyMeterToggle", "value": meter})); };
+        toggle(&mut c, "주간");
+        assert_eq!(c.state().0["prefs"]["historyMeters"], json!(["5시간", "주간"]));
+        assert_eq!(c.state().pref_str("historyMeter", ""), "5시간");
+        ipc(&mut c, json!({"cmd": "pref", "key": "history", "value": true}));
+        c.notices.state.0.insert("alerts".into(), json!({"codex-1:5시간": {"at": [90]}, "codex-1:주간": {"at": [50]}}));
+        let page = c.settings_state(&HostInfo::default())["history"].clone();
+        assert_eq!(page["selectedMeters"], json!(["5시간", "주간"]));
+        assert_eq!(page["alertLines"][0]["label"], "5시간 90%");
+        assert_eq!(page["alertLines"][1]["colorIndex"], 1);
+        assert_eq!(page["hasAlerts"], true);
+        toggle(&mut c, "5시간");
+        assert_eq!(c.state().0["prefs"]["historyMeters"], json!(["주간"]));
+        toggle(&mut c, "주간");
+        assert_eq!(c.state().0["prefs"]["historyMeters"], json!(["주간"]));
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyMeter", "value": "5시간"}));
+        assert_eq!(c.state().0["prefs"]["historyMeters"], json!(["5시간"]));
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyAccount", "value": "claude-1"}));
+        assert!(c.state().0["prefs"].get("historyMeters").is_none());
     }
 
     #[test]

@@ -33,3 +33,25 @@ fn parley_comes_from_the_vendored_copy_without_dictionaries() {
     assert_eq!(engine.len(), 1);
     assert!(engine[0].contains("source = \"registry+"), "parley_engine은 crates.io 원래 판이어야 함");
 }
+
+#[test]
+fn software_renderer_comes_from_the_vendored_copy() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
+    let renderer = package(&lock, "i-slint-renderer-software");
+    assert_eq!(renderer.len(), 1, "software renderer가 하나만 있어야 함");
+    assert!(!renderer[0].contains("source ="), "software renderer 사본이 쓰여야 함");
+
+    let manifest = std::fs::read_to_string(root.join("vendor/i-slint-renderer-software/Cargo.toml")).unwrap();
+    let lines: Vec<&str> = manifest.lines().map(str::trim).filter(|line| !line.starts_with('#')).collect();
+    let version = lines.iter().find_map(|line| line.strip_prefix("version = ")).unwrap();
+    assert!(renderer[0].contains(&format!("version = {version}")));
+    assert!(lines.contains(&"[lints.rust.unexpected_cfgs]"), "upstream의 check-cfg 표가 있어야 함");
+    assert!(lines.contains(&"level = \"warn\""));
+    assert!(lines.contains(&"\"cfg(cbindgen)\","));
+    assert!(lines.contains(&"\"cfg(slint_nightly_test)\","));
+    assert!(!lines.iter().any(|line| line.starts_with("[lints.") && *line != "[lints.rust.unexpected_cfgs]"));
+    let path = std::fs::read_to_string(root.join("vendor/i-slint-renderer-software/path.rs")).unwrap();
+    assert!(path.contains("fn disjoint_boxes(region: &PhysicalRegion)"));
+    assert!(path.contains("for clip_geometry in disjoint_boxes(region)"));
+}

@@ -220,8 +220,8 @@ fn wire_actions(view: &SettingsView) {
             // 갱신 주기(분): 미리 정한 값이나 직접 입력한 값. 화면 위젯 크기·불투명도(%)
             "refresh" | "screenWidgetSize" | "screenWidgetOpacity" => value.parse::<f64>().ok().filter(|m| m.is_finite()).map(|m| json!(m)),
             "monitor" | "side" | "basis" | "theme" | "logo" | "locale" | "widgetView" | "screenWidgetView" | "screenWidgetBack" => Some(json!(value.as_str())),
-            // 기록 페이지 보기: 기간, 계정, 그래프 이름, 사용량·남은 양, 직접 지정 기간, 보관 기간 (마일스톤 켜고 끄기는 참·거짓)
-            "historyRange" | "historyAccount" | "historyMeter" | "historyBasis" | "historySpan" | "historyRetention" => Some(json!(value.as_str())),
+            // 기록 페이지 보기: 기간, 계정, 그래프 이름, 겹쳐 볼 그래프 켜고 끄기, 사용량·남은 양, 직접 지정 기간, 보관 기간 (마일스톤 켜고 끄기는 참·거짓)
+            "historyRange" | "historyAccount" | "historyMeter" | "historyMeterToggle" | "historyBasis" | "historySpan" | "historyRetention" => Some(json!(value.as_str())),
             // 화면 위젯을 처음 위치로
             "screenWidgetAt" => Some(Value::Null),
             _ => value.parse::<bool>().ok().map(Value::Bool),
