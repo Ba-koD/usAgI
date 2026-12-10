@@ -80,6 +80,12 @@ jobs:
       - name: 공통 로직 테스트
         run: cargo test -p usagi-core --locked
 
+      - name: 공통 로직 테스트 (한국어 로케일)
+        if: runner.os == 'Linux'
+        env:
+          LANG: ko_KR.UTF-8
+        run: cargo test -p usagi-core --locked
+
       # 앱과 같은 코드로 실제 GitHub 최신 릴리스를 확인 → 받기 → 체크섬·서명 검증 (설치 적용은 하지 않음).
       # 토큰은 러너끼리 나눠 쓰는 API 요청 한도를 피하려고만 쓰고, 처음 주소(api.github.com)에만 보냄
       - name: 업데이트 실제 확인

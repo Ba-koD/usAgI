@@ -23,11 +23,11 @@ try {
     [IO.File]::WriteAllText($toml, $new)
     Write-Host "Cargo.toml 버전: $ver"
 
-    # 2) 테스트 + 컴파일 확인 (Cargo.lock도 갱신). 릴리스용 최적화 빌드는 CI가 함
-    cargo test -p usagi-core
-    if ($LASTEXITCODE -ne 0) { throw "테스트 실패" }
-    cargo check -p usagi-win -p usagi-settings
-    if ($LASTEXITCODE -ne 0) { throw "컴파일 확인 실패" }
+    # 2) 오프라인 잠금 파일 갱신 후 Windows CI와 같은 검사
+    cargo metadata --offline --format-version 1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Cargo.lock 갱신 실패" }
+    & (Join-Path $PSScriptRoot 'check.ps1')
+    if ($LASTEXITCODE -ne 0) { throw "검사 실패" }
 
     # 3) CHANGELOG에 이 버전 섹션이 있어야 함
     $changelog = Get-Content -Raw -Encoding utf8 (Join-Path $root 'CHANGELOG.md')

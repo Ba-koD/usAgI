@@ -142,7 +142,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       matrix:
-        os: [windows-latest]
+        os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,6 +173,12 @@ jobs:
           save-if: ${{ (github.ref == 'refs/heads/main' || inputs.save_cache) && steps.marker.outputs.cache-hit != 'true' }}
 
       - name: 공통 로직 테스트 (이 OS에서)
+        run: cargo test -p usagi-core --locked
+
+      - name: 공통 로직 테스트 (한국어 로케일)
+        if: runner.os == 'Linux'
+        env:
+          LANG: ko_KR.UTF-8
         run: cargo test -p usagi-core --locked
 
       - name: 의존성 캐시 표시 저장

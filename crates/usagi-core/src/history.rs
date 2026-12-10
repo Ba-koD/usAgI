@@ -2839,25 +2839,31 @@ mod tests {
         ];
         let accounts = [account("claude-1", "claude", "")];
         let opts = Options { meter: "5시간".into(), selected_meters: vec!["5시간".into(), "주간".into()], ..Options::new(Range::Day) };
-        let page = view(&points, &events, &accounts, &opts, now);
-        let markers = page["markers"].as_array().unwrap();
-        for kind in ["refill", "coupon"] {
-            let matches: Vec<&Value> = markers.iter().filter(|m| m["kind"] == kind).collect();
-            assert_eq!(matches.len(), 1, "{kind} must be account-wide");
-            assert_eq!(matches[0]["meter"], "");
-            assert_eq!(matches[0]["colorIndex"], -1);
-            let txt = matches[0]["text"].as_str().unwrap();
-            assert!(!txt.starts_with("5시간 · ") && !txt.starts_with("5-hour · "));
-        }
-        let resets: Vec<&Value> = markers.iter().filter(|m| m["kind"] == "reset").collect();
-        assert!(!resets.is_empty());
-        assert!(resets.iter().all(|m| {
-            let meter = m["meter"].as_str().unwrap_or("");
-            matches!(meter, "5시간" | "5-hour") && m["text"].as_str().unwrap().starts_with(&format!("{meter} · "))
-        }));
-        let second_marks = page["series"][1]["samples"].as_array().unwrap().iter()
-            .filter_map(|s| s["mark"].as_str()).collect::<Vec<_>>().join("\n");
-        assert!(!second_marks.contains("리필권") && !second_marks.contains("Refill") && !second_marks.contains("쿠폰") && !second_marks.contains("Coupon"));
+        let verify_locale = |lang, expected_meter: &str, refill: &str, coupon: &str| {
+            crate::i18n::set(lang);
+            let page = view(&points, &events, &accounts, &opts, now);
+            let markers = page["markers"].as_array().unwrap();
+            for kind in ["refill", "coupon"] {
+                let matches: Vec<&Value> = markers.iter().filter(|m| m["kind"] == kind).collect();
+                assert_eq!(matches.len(), 1, "{kind} must be account-wide");
+                assert_eq!(matches[0]["meter"], "");
+                assert_eq!(matches[0]["colorIndex"], -1);
+                assert!(!matches[0]["text"].as_str().unwrap().starts_with(&format!("{expected_meter} · ")));
+            }
+            let resets: Vec<&Value> = markers.iter().filter(|m| m["kind"] == "reset").collect();
+            assert!(!resets.is_empty());
+            for reset in resets {
+                assert_eq!(reset["meter"], expected_meter);
+                assert!(reset["text"].as_str().unwrap().starts_with(&format!("{expected_meter} · ")));
+            }
+            let second_marks = page["series"][1]["samples"].as_array().unwrap().iter()
+                .filter_map(|s| s["mark"].as_str()).collect::<Vec<_>>().join("\n");
+            assert!(!second_marks.contains(refill));
+            assert!(!second_marks.contains(coupon));
+        };
+        verify_locale(crate::i18n::Lang::Ko, "5시간", "리필권", "쿠폰");
+        verify_locale(crate::i18n::Lang::En, "5-hour", "Refill", "Coupon");
+        crate::i18n::set(crate::i18n::Lang::Ko);
 
         let stale = Options { selected_meters: vec!["5시간".into(), "없는 그래프".into()], ..opts };
         let single = view(&points, &events, &accounts, &stale, now);
