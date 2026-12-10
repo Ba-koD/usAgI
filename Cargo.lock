@@ -5774,7 +5774,7 @@ dependencies = [
 
 [[package]]
 name = "usagi-core"
-version = "0.8.1"
+version = "0.9.0-beta.1"
 dependencies = [
  "jiff",
  "memchr",
@@ -5794,7 +5794,7 @@ dependencies = [
 
 [[package]]
 name = "usagi-mac"
-version = "0.8.1"
+version = "0.9.0-beta.1"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
@@ -5812,7 +5812,7 @@ dependencies = [
 
 [[package]]
 name = "usagi-settings"
-version = "0.8.1"
+version = "0.9.0-beta.1"
 dependencies = [
  "serde_json",
  "slint",
@@ -5823,7 +5823,7 @@ dependencies = [
 
 [[package]]
 name = "usagi-sign"
-version = "0.8.1"
+version = "0.9.0-beta.1"
 dependencies = [
  "minisign",
  "usagi-core",
@@ -5831,7 +5831,7 @@ dependencies = [
 
 [[package]]
 name = "usagi-win"
-version = "0.8.1"
+version = "0.9.0-beta.1"
 dependencies = [
  "embed-resource",
  "flate2",
