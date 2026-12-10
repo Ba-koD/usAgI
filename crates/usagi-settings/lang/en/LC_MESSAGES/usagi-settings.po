@@ -1702,14 +1702,9 @@ msgid "이전 기록 보관 중 · 다시 켜면 이어서 표시"
 msgstr "Earlier history kept · Shown again when turned back on"
 
 #: ui/history.slint
-msgctxt "SourcePanel"
+msgctxt "AccountPicker"
 msgid "계정"
 msgstr "Account"
-
-#: ui/history.slint
-msgctxt "SourcePanel"
-msgid "그래프"
-msgstr "Meter"
 
 #: ui/history.slint
 msgctxt "HistoryChart"
@@ -1742,21 +1737,6 @@ msgid "사용률"
 msgstr "Usage"
 
 #: ui/history.slint
-msgctxt "ChartCard"
-msgid "80% 주의"
-msgstr "80% warning"
-
-#: ui/history.slint
-msgctxt "ChartCard"
-msgid "한도 도달"
-msgstr "Limit reached"
-
-#: ui/history.slint
-msgctxt "ChartCard"
-msgid "기록 없음"
-msgstr "No data"
-
-#: ui/history.slint
 msgctxt "CycleRow"
 msgid "진행 중"
 msgstr "Ongoing"
@@ -1765,6 +1745,31 @@ msgstr "Ongoing"
 msgctxt "CycleRow"
 msgid "한도 도달"
 msgstr "Limit reached"
+
+#: ui/history.slint
+msgctxt "ChartLegend"
+msgid "남은 양"
+msgstr "Remaining"
+
+#: ui/history.slint
+msgctxt "ChartLegend"
+msgid "사용률"
+msgstr "Usage"
+
+#: ui/history.slint
+msgctxt "ChartLegend"
+msgid "알림 기준"
+msgstr "Alert threshold"
+
+#: ui/history.slint
+msgctxt "ChartLegend"
+msgid "한도 도달"
+msgstr "Limit reached"
+
+#: ui/history.slint
+msgctxt "ChartLegend"
+msgid "기록 없음"
+msgstr "No data"
 
 #: ui/history.slint
 msgctxt "CyclesCard"
@@ -1818,11 +1823,6 @@ msgstr "Remaining"
 
 #: ui/history.slint
 msgctxt "ChartCard"
-msgid "마일스톤"
-msgstr "Milestones"
-
-#: ui/history.slint
-msgctxt "ChartCard"
 msgid "한도 리셋"
 msgstr "Limit reset"
 
@@ -1840,16 +1840,6 @@ msgstr "Coupons · credits"
 msgctxt "ChartCard"
 msgid "알림 기준선"
 msgstr "Alert lines"
-
-#: ui/history.slint
-msgctxt "ChartCard"
-msgid "알림 기준"
-msgstr "Alert threshold"
-
-#: ui/history.slint
-msgctxt "ChartCard"
-msgid "20% 주의"
-msgstr "20% warning"
 
 #: ui/history.slint
 msgctxt "CyclesCard"
@@ -1905,6 +1895,16 @@ msgstr "{} usage page"
 msgctxt "MoreRow"
 msgid "그 외"
 msgstr "More"
+
+#: ui/components.slint
+msgctxt "BackRow"
+msgid "뒤로"
+msgstr "Back"
+
+#: ui/components.slint
+msgctxt "BackRow"
+msgid "그 외 공급자"
+msgstr "More providers"
 
 #: ui/components.slint
 msgctxt "ProviderSearch"

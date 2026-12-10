@@ -1872,23 +1872,24 @@ fn event_text(e: &Event, now: f64) -> String {
     }
 }
 
-/// 알림 기준선 (그래프 위 가로 점선): 켜 둔 사용량 기준(1~99%), 없으면 기본 80% 주의선. 남은 양으로 보면 100 - 기준.
-/// 끄면(`show` 거짓) 없음. {at: 그래프 값 0~100, label, warn: 80% 이상 사용 기준, default: 기본 주의선}
+/// 그래프에 설정된 사용량 알림 기준(1~99%)이 있는지. 기준선 표시 여부와 무관.
+pub fn has_alert_lines(at: &[f64]) -> bool {
+    at.iter().any(|v| v.is_finite() && *v >= 1.0 && *v <= 99.0)
+}
+
+/// 그래프에 그릴 사용량 알림 기준선. 설정된 기준이 없으면 빈 배열.
+/// 남은 양 보기에서는 100 − 기준 위치에 표시.
 pub fn alert_lines(at: &[f64], show: bool, left: bool) -> Vec<Value> {
-    if !show {
-        return Vec::new();
-    }
     let mut used: Vec<f64> = at.iter().copied().filter(|v| v.is_finite() && *v >= 1.0 && *v <= 99.0).map(f64::round).collect();
     used.sort_by(f64::total_cmp);
     used.dedup();
-    let default = used.is_empty();
-    if default {
-        used.push(80.0);
+    if used.is_empty() || !show {
+        return Vec::new();
     }
     used.iter()
         .map(|u| {
             let value = if left { 100.0 - u } else { *u };
-            json!({ "at": value, "label": format!("{value}%"), "warn": *u >= 80.0, "default": default })
+            json!({ "at": value, "label": format!("{value}%"), "warn": *u >= 80.0, "default": false })
         })
         .collect()
 }
@@ -3331,14 +3332,21 @@ mod tests {
 
     #[test]
     fn alert_lines_follow_the_graph_settings() {
-        assert_eq!(alert_lines(&[], true, false), [json!({"at": 80.0, "label": "80%", "warn": true, "default": true})]);
-        assert_eq!(alert_lines(&[], true, true), [json!({"at": 20.0, "label": "20%", "warn": true, "default": true})], "남은 양: 20%");
-        let lines = alert_lines(&[90.0, 50.0, 0.0, 100.0, 50.0, f64::NAN], true, false);
-        assert_eq!(lines.iter().map(|l| l["at"].as_f64().unwrap()).collect::<Vec<_>>(), [50.0, 90.0], "1~99%만, 겹치면 하나");
-        assert_eq!((lines[0]["warn"].clone(), lines[1]["warn"].clone(), lines[0]["default"].clone()), (json!(false), json!(true), json!(false)));
+        assert!(!has_alert_lines(&[]));
+        assert!(alert_lines(&[], true, false).is_empty());
+        assert!(alert_lines(&[], true, true).is_empty());
+        assert!(!has_alert_lines(&[0.0, 100.0, f64::NAN, f64::INFINITY]));
+
+        let at = [90.0, 50.0, 0.0, 100.0, 50.0, f64::NAN];
+        assert!(has_alert_lines(&at));
+        assert!(alert_lines(&at, false, false).is_empty());
+        let lines = alert_lines(&at, true, false);
+        assert_eq!(lines, [
+            json!({"at": 50.0, "label": "50%", "warn": false, "default": false}),
+            json!({"at": 90.0, "label": "90%", "warn": true, "default": false}),
+        ]);
         let left = alert_lines(&[90.0, 50.0], true, true);
         assert_eq!(left.iter().map(|l| l["label"].as_str().unwrap()).collect::<Vec<_>>(), ["50%", "10%"]);
-        assert!(alert_lines(&[90.0], false, false).is_empty(), "끄면 없음");
     }
 
     #[test]

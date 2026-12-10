@@ -962,6 +962,24 @@ fn changed_path(current: &SharedString, next: String) -> Option<SharedString> {
     (current.as_str() != next).then(|| next.into())
 }
 
+/// 그래프에 켜 둔 알림 기준이 있음 (없으면 [알림 기준선] 칩과 선 모두 없음)
+fn history_has_alerts(h: &Value) -> bool {
+    flag(h, "hasAlerts")
+}
+
+/// 고른 계정의 이름 (계정 목록에서 id가 같은 것, 없으면 첫 계정 이름·account id 순으로 대체)
+fn history_account_label(h: &Value) -> &str {
+    let account = text(h, "account");
+    let accounts = list(&h["accounts"]);
+    accounts
+        .iter()
+        .find(|a| text(a, "id") == account)
+        .or_else(|| accounts.first())
+        .map(|a| text(a, "name"))
+        .filter(|name| !name.is_empty())
+        .unwrap_or(account)
+}
+
 /// 기록 페이지 (본체가 계산한 값). 꺼져 있으면 켜기 안내만
 fn apply_history(view: &SettingsView, state: &Value) {
     let zoom_back = ZOOM_BACK.get().map_or("", |back| back.range.key());
@@ -994,6 +1012,7 @@ fn apply_history(view: &SettingsView, state: &Value) {
     let left = flag(h, "left");
     g.set_left(left);
     g.set_account(text(h, "account").into());
+    g.set_account_label(history_account_label(h).into());
     g.set_provider(text(h, "provider").into());
     g.set_meter(text(h, "meter").into());
     // 마일스톤 표시 (기본 켜짐)
@@ -1002,8 +1021,8 @@ fn apply_history(view: &SettingsView, state: &Value) {
     g.set_ms_refill(on("historyMsRefill"));
     g.set_ms_coupon(on("historyMsCoupon"));
     g.set_ms_alerts(on("historyMsAlerts"));
-    // 단추 글자 폭 칸을 단추 수에 맞춘 뒤 단추를 바꿈 (화면이 새 단추의 폭을 그 칸에 씀)
-    g.set_account_widths(sized(g.get_account_widths(), list(&h["accounts"]).len()));
+    g.set_has_alerts(history_has_alerts(h));
+    // 칩 글자 폭 칸을 칩 수에 맞춘 뒤 칩을 바꿈 (화면이 새 칩의 폭을 그 칸에 씀)
     g.set_meter_widths(sized(g.get_meter_widths(), list(&h["meters"]).len()));
     g.set_accounts(rows(g.get_accounts(), list(&h["accounts"]).iter().map(|a| HistoryChoice {
         key: text(a, "id").into(),
@@ -1055,7 +1074,9 @@ fn apply_history(view: &SettingsView, state: &Value) {
         at: number(m, "at").clamp(0.0, 1.0),
         kind: text(m, "kind").into(),
     }).collect()));
-    g.set_alert_lines(rows(g.get_alert_lines(), list(&h["alertLines"]).iter().map(|l| HistoryLine {
+    // 켜 둔 알림 기준이 없으면 선도 없음 (기본 주의선을 보내더라도 그리지 않음)
+    let alert_lines = if history_has_alerts(h) { list(&h["alertLines"]) } else { &[] };
+    g.set_alert_lines(rows(g.get_alert_lines(), alert_lines.iter().map(|l| HistoryLine {
         at: number(l, "at").clamp(0.0, 100.0),
         label: text(l, "label").into(),
         warn: flag(l, "warn"),
@@ -1306,6 +1327,24 @@ mod tests {
         // 빈칸 뒤가 아직 오지 않은 시간이면 그 칸 경계까지
         let future = gap_bands(&[cell(5.0, true, false), cell(0.0, false, false), cell(0.0, false, true)]);
         assert_eq!(future.iter().map(|b| (b.from, b.to)).collect::<Vec<_>>(), [(0.5 / 3.0, 2.0 / 3.0)]);
+    }
+
+    #[test]
+    fn history_account_label_matches_selected_account() {
+        let h = json!({"account": "b", "accounts": [{"id": "a", "name": "개인"}, {"id": "b", "name": "회사"}]});
+        assert_eq!(history_account_label(&h), "회사");
+        assert_eq!(history_account_label(&json!({"account": "c", "accounts": [{"id": "a", "name": "개인"}]})), "개인", "목록에 없으면 첫 계정 이름으로 대체");
+        assert_eq!(history_account_label(&json!({"account": "", "accounts": [{"id": "a", "name": "개인"}]})), "개인", "비어 있어도 첫 계정 이름으로 대체");
+        assert_eq!(history_account_label(&json!({"account": "claude-1", "accounts": []})), "claude-1", "목록이 비면 account id로 대체");
+        assert_eq!(history_account_label(&json!({})), "");
+    }
+
+    #[test]
+    fn history_has_alerts_reads_flag_with_safe_default() {
+        assert!(history_has_alerts(&json!({"hasAlerts": true})));
+        assert!(!history_has_alerts(&json!({"hasAlerts": false})));
+        assert!(!history_has_alerts(&json!({})), "없으면 알림 기준선 없음");
+        assert!(!history_has_alerts(&json!({"hasAlerts": "true"})), "글자는 무시");
     }
 
     #[test]

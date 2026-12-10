@@ -389,15 +389,16 @@ impl Controller {
         };
         let storage = self.history.storage_quick(retention, now);
         if !enabled {
-            return json!({ "enabled": false, "stored": stored, "retention": retention.key(), "storage": storage, "frameStart": now, "frameEnd": now });
+            return json!({ "enabled": false, "stored": stored, "retention": retention.key(), "storage": storage, "frameStart": now, "frameEnd": now, "alertLines": [], "hasAlerts": false });
         }
         let opts = history_options(st, now, oldest);
         let mut view = self.history.view_with(&accounts::load(st), &opts, retention, now);
         view["storage"] = storage;
-        // 알림 기준선: 지금 그래프의 사용량 알림 기준 (알림을 끈 그래프는 기본 주의선만)
+        // 알림 기준선: 지금 그래프의 사용량 알림 기준 (알림을 끈 그래프는 없음)
         let key = crate::engine::alert_key(view["account"].as_str().unwrap_or(""), view["meter"].as_str().unwrap_or(""));
         let alerts = crate::engine::alert_set(st, &key);
         let at = if alerts.on { alerts.at } else { Vec::new() };
+        view["hasAlerts"] = json!(crate::history::has_alert_lines(&at));
         view["alertLines"] = json!(crate::history::alert_lines(&at, opts.marks.alerts, opts.left));
         view["enabled"] = json!(true);
         view["stored"] = json!(stored);
@@ -2463,7 +2464,8 @@ mod tests {
             assert_eq!(state["prefs"][key], true, "{key}: 기본 켜짐");
         }
         assert_eq!(state["history"]["left"], false);
-        assert_eq!(state["history"]["alertLines"], json!([{"at": 80.0, "label": "80%", "warn": true, "default": true}]), "알림 기준이 없으면 기본 주의선");
+        assert_eq!(state["history"]["alertLines"], json!([]));
+        assert_eq!(state["history"]["hasAlerts"], false);
         // 사용량·남은 양: 그 둘만
         pref(&mut c, "historyBasis", json!("left"));
         pref(&mut c, "historyBasis", json!("sideways"));
@@ -2472,13 +2474,20 @@ mod tests {
         let state = c.settings_state(&host);
         assert_eq!((state["prefs"]["historyBasis"].clone(), state["history"]["left"].clone()), (json!("left"), json!(true)));
         assert_eq!((state["prefs"]["historyMsReset"].clone(), state["prefs"]["historyMsRefill"].clone()), (json!(false), json!(true)), "켜고 끄기만");
-        assert_eq!(state["history"]["alertLines"][0]["at"], json!(20.0), "남은 양으로 보면 20%");
-        // 그래프의 사용량 알림 기준을 따름 (알림을 끈 그래프는 기본선), 끄면 없음
+        assert_eq!(state["history"]["alertLines"], json!([]));
+        assert_eq!(state["history"]["hasAlerts"], false);
+        // 알림 기준선은 선택한 그래프의 사용량 알림 기준을 그대로 따름
         c.notices.state.0.insert("alerts".into(), json!({"codex-1:주간": {"at": [50, 90]}}));
         let lines = |c: &Controller| c.settings_state(&host)["history"]["alertLines"].as_array().unwrap().iter().map(|l| l["at"].as_f64().unwrap()).collect::<Vec<_>>();
         assert_eq!(lines(&c), [50.0, 10.0], "사용량 기준 50%·90% → 남은 양 50%·10%");
+        assert_eq!(c.settings_state(&host)["history"]["hasAlerts"], true);
+        pref(&mut c, "historyMsAlerts", json!(false));
+        assert!(lines(&c).is_empty());
+        assert_eq!(c.settings_state(&host)["history"]["hasAlerts"], true);
+        pref(&mut c, "historyMsAlerts", json!(true));
         c.notices.state.0.insert("alerts".into(), json!({"codex-1:주간": {"on": false, "at": [50, 90]}}));
-        assert_eq!(lines(&c), [20.0]);
+        assert!(lines(&c).is_empty());
+        assert_eq!(c.settings_state(&host)["history"]["hasAlerts"], false);
         pref(&mut c, "historyMsAlerts", json!(false));
         assert!(lines(&c).is_empty());
         // 직접 지정: 처음 고르면 지금 시간 칸까지 24시간, 기간을 바꾸면 직접 지정으로

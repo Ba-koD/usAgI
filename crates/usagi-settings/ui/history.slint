@@ -1,8 +1,9 @@
-// 사용량 기록 페이지. 꺼져 있으면 켜기 안내, 켜져 있으면 계정 → 그래프 고르기, 기간·사용량/남은 양, 요약 4개,
-// 선 그래프(마일스톤 표시, 끌어서 확대·눌러서 하루 보기), 최근 리셋 주기. 값은 본체가 계산해 보냄 (그래프 선·영역·빈칸 연결선·리셋 낙차는 그리기 명령 문자열로)
+// 사용량 기록 페이지. 꺼져 있으면 켜기 안내, 켜져 있으면 도구 줄([계정 ▾] · 그래프 칩 · 기간 · 사용량/남은 양),
+// 그래프 카드(요약 띠, 선 그래프, 끌어서 확대·눌러서 하루 보기, 마일스톤 칩·범례), 최근 리셋 주기. 값은 본체가 계산해 보냄 (그래프 선·영역·빈칸 연결선·리셋 낙차는 그리기 명령 문자열로)
 // 머리줄의 [보관·정리] 단추: 보관 기간과 기록 파일 정리
 import { Theme, Motion, CenterItem, ClickTarget, UiButton, Segments, Toggle } from "style.slint";
-import { Actions, Brand, Dropdown, Fold, Panel, PopupFrame, RoundIcon, Caption, Hint, Section, Rule } from "components.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Actions, Brand, Debug, Dropdown, Fold, Panel, PopupFrame, RoundIcon, Caption, Hint, Section, Rule } from "components.slint";
 
 // 계정·그래프 고르기 한 칸 (provider는 계정만)
 export struct HistoryChoice { key: string, label: string, provider: string, has: bool }
@@ -23,7 +24,7 @@ export struct HistoryCycle { period: string, peak: float, hit: bool, ongoing: bo
 export struct HistoryHit { at: float, tip: string }
 // 마일스톤 세로선: 위치(0~1)와 종류 (reset 한도 리셋 | refill 리필권 사용 | coupon 쿠폰·크레딧 사용)
 export struct HistoryMark { at: float, kind: string }
-// 알림 기준선: 그래프 값(0~100), 글자, 80% 이상 사용 기준(주황), 알림 기준이 없어 넣은 기본 주의선
+// 알림 기준선: 그래프 값(0~100), 글자, 80% 이상 사용 기준(주황), 기본 주의선 (지금은 보내지 않음)
 export struct HistoryLine { at: float, label: string, warn: bool, default: bool }
 // 리셋 낙차의 점: 가로(0~1), 그래프 값(0~100), 채움(새 주기의 시작점) / 빈 점(끝난 주기의 마지막 값)
 export struct HistoryDot { x: float, value: float, filled: bool }
@@ -56,8 +57,9 @@ export global History {
     in property <string> meter;
     in property <[HistoryChoice]> accounts;
     in property <[HistoryChoice]> meters;
-    // 고르기 단추마다 잰 글자 폭 (본체가 단추 수만큼 0으로 채워 두고, 화면이 재서 채움: 단추 수 제한 없음)
-    in-out property <[length]> account-widths;
+    // 고른 계정의 이름 (계정 고르기 단추)
+    in property <string> account-label;
+    // 그래프 칩마다 잰 글자 폭 (본체가 칩 수만큼 0으로 채워 두고, 화면이 재서 채움: 칩 수 제한 없음)
     in-out property <[length]> meter-widths;
     in property <bool> has-data;
     // 값이 없을 때 그래프 가운데 글자
@@ -95,6 +97,8 @@ export global History {
     in property <bool> ms-refill: true;
     in property <bool> ms-coupon: true;
     in property <bool> ms-alerts: true;
+    // 그래프에 켜 둔 알림 기준이 있음 (없으면 [알림 기준선] 칩과 선 모두 없음)
+    in-out property <bool> has-alerts;
     // 직접 지정 고르기: 날짜(오늘부터 30일 전까지), 시작 시각(0~23시), 끝 시각(1~24시), 지금 고른 칸 (끝 시각은 1~24)
     in property <[string]> days;
     in property <[string]> start-hours;
@@ -139,15 +143,19 @@ export component RecordSwitch inherits HorizontalLayout {
 }
 
 // 머리줄 [보관·정리] 단추: 저장된 크기를 보여 주고, 누르면 보관 기간·정리 미리 보기·정리·전체 삭제 팝업
-export component StorageButton inherits Rectangle {
+export component StorageButton inherits UiButton {
     in property <bool> compact;
     private property <string> title: History.stored && History.storage-size != "" ? @tr("{} · 정리", History.storage-size) : @tr("보관·정리");
     // 지울 기록이 있음 (보관 기간을 줄이면 확인)
     private property <bool> has-records: History.stored || History.storage-points > 0 || History.storage-events > 0;
     pure function retention-key(i: int) -> string { return i == 0 ? "30d" : i == 1 ? "90d" : i == 2 ? "1y" : "all"; }
-    width: button.preferred-width; height: button.preferred-height;
-    button := UiButton { text: root.compact ? "" : root.title; icon: @image-url("icons/file.svg"); label: @tr("기록 보관 및 정리");
-        clicked => { Actions.command("storagePreview"); pop.show(); } }
+    private property <string> dbg: Debug.open;
+    changed dbg => { if root.dbg == "storage" { Actions.command("storagePreview"); pop.show(); } }
+    // 단추 자체가 UiButton (높이 34px, 좁으면 34×34 정사각형)이라 팝업이 단추 아래 6px에 뜸
+    text: root.compact ? "" : root.title;
+    icon: @image-url("icons/file.svg");
+    label: @tr("기록 보관 및 정리");
+    clicked => { Actions.command("storagePreview"); pop.show(); }
     // 단추 오른쪽 끝에 맞춰 아래로 펼침 (pending을 팝업 본문에 두어 바깥 클릭으로 닫혀도 확인 상태가 남지 않음)
     pop := PopupWindow {
         close-policy: close-on-click-outside;
@@ -179,10 +187,15 @@ export component StorageButton inherits Rectangle {
                             }
                         } }
                     Hint { text: @tr("30일 지난 기록은 일별로 자동 축약"); wrap: word-wrap; }
+                }
+                // 가운데 칸 (높이 고정): 보관 기간 줄이기 확인 | 정리 미리 보기 | 계산 중 | 기록 없음
+                // PopupWindow는 show() 때 높이가 정해지므로 어떤 상태에서도 이 칸 높이는 그대로
+                Rectangle { height: 88px;
                     if content.pending >= 0: Rectangle {
+                        width: parent.width - 4px; x: 0;
                         background: Theme.warn.with-alpha(Theme.dark ? 0.16 : 0.1); border-radius: 8px; border-width: 1px; border-color: Theme.warn.with-alpha(0.45);
-                        height: confirm.preferred-height;
-                        confirm := VerticalLayout { padding: 10px; spacing: 8px;
+                        clip: true;
+                        VerticalLayout { padding-left: 10px; padding-right: 10px; spacing: 6px; alignment: center;
                             Text { text: @tr("보관 기간을 줄이면 그보다 오래된 기록은 다음 정리 때 영구 삭제"); color: Theme.ink; font-size: Theme.size-small; wrap: word-wrap; }
                             HorizontalLayout { alignment: end; spacing: Theme.gap-s;
                                 UiButton { small: true; ghost: true; text: @tr("취소"); clicked => { content.pending = -1; } }
@@ -195,27 +208,26 @@ export component StorageButton inherits Rectangle {
                             }
                         }
                     }
-                }
-                // 정리 미리 보기: 지금 크기 → 정리 뒤 크기, 줄어드는 양
-                if History.stored && History.storage-size != "" && History.storage-after != "": Rectangle {
-                    background: Theme.raised; border-radius: 10px; border-width: 1px; border-color: Theme.line;
-                    height: preview.preferred-height;
-                    preview := VerticalLayout { padding: 12px; spacing: 4px;
-                        HorizontalLayout { spacing: Theme.gap-s;
-                            Hint { text: @tr("현재 → 정리 후"); wrap: no-wrap; vertical-alignment: center; }
-                            Rectangle { horizontal-stretch: 1; }
-                            Caption { text: History.storage-size + " → " + History.storage-after; font-weight: 600; wrap: no-wrap; }
+                    // 정리 미리 보기: 지금 크기 → 정리 뒤 크기, 줄어드는 양 (계산 중이면 같은 상자에 안내)
+                    if content.pending < 0 && History.stored: Rectangle {
+                        width: parent.width - 4px; x: 0;
+                        background: Theme.raised; border-radius: 10px; border-width: 1px; border-color: Theme.line;
+                        clip: true;
+                        VerticalLayout { padding-left: 12px; padding-right: 12px; spacing: 4px; alignment: center;
+                            if History.storage-after == "": Hint { text: @tr("정리 가능 용량 계산 중…"); wrap: no-wrap; vertical-alignment: center; }
+                            if History.storage-after != "": HorizontalLayout { spacing: Theme.gap-s;
+                                Hint { text: @tr("현재 → 정리 후"); wrap: no-wrap; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Caption { text: History.storage-size + " → " + History.storage-after; font-weight: 600; wrap: no-wrap; }
+                            }
+                            if History.storage-after != "" && History.storage-saved != "": Text { text: History.storage-saved; horizontal-alignment: right; font-size: Theme.size-small; font-weight: 600;
+                                color: History.storage-can-compact ? Theme.good : Theme.faint; }
                         }
-                        if History.storage-saved != "": Text { text: History.storage-saved; horizontal-alignment: right; font-size: Theme.size-small; font-weight: 600;
-                            color: History.storage-can-compact ? Theme.good : Theme.faint; }
                     }
-                }
-                // 미리 보기 계산 중 (같은 상자 자리를 잡아 두어 팝업 높이가 흔들리지 않음)
-                if History.stored && History.storage-after == "": Rectangle {
-                    background: Theme.raised; border-radius: 10px; border-width: 1px; border-color: Theme.line;
-                    height: waiting.preferred-height;
-                    waiting := VerticalLayout { padding: 12px;
-                        Hint { text: @tr("정리 가능 용량 계산 중…"); wrap: no-wrap; vertical-alignment: center; }
+                    if content.pending < 0 && !History.stored: Rectangle {
+                        width: parent.width - 4px; x: 0;
+                        border-radius: 10px; border-width: 1px; border-color: Theme.line;
+                        Hint { x: 12px; width: parent.width - 24px; text: @tr("저장된 기록 없음"); wrap: no-wrap; horizontal-alignment: center; vertical-alignment: center; }
                     }
                 }
                 HorizontalLayout { alignment: end; spacing: Theme.gap-s; padding-right: 4px;
@@ -342,32 +354,8 @@ component PillRows inherits Rectangle {
     }
 }
 
-// 계정 줄과 그래프 줄: 이름 칸(64px)은 둘 다 왼쪽 맞춤, 두 줄 사이 가는 선
-component SourcePanel inherits Panel {
-    in property <length> room;
-    private property <length> label-width: 64px;
-    private property <length> pill-room: root.room - 2 * Theme.gap-l - root.label-width - Theme.gap-m;
-    inset: Theme.gap-l; inset-y: 14px; gap: 12px;
-    HorizontalLayout { spacing: Theme.gap-m;
-        VerticalLayout { width: root.label-width; padding-top: 7px; alignment: start;
-            Hint { text: @tr("계정"); wrap: no-wrap; overflow: elide; }
-        }
-        PillRows { horizontal-stretch: 1; items: History.accounts; current: History.account; widths <=> History.account-widths;
-            room: root.pill-room;
-            picked(key) => { Actions.pref("historyAccount", key); } }
-    }
-    if History.meters.length > 0: Rule {}
-    if History.meters.length > 0: HorizontalLayout { spacing: Theme.gap-m;
-        VerticalLayout { width: root.label-width; padding-top: 5px; alignment: start;
-            Hint { text: @tr("그래프"); wrap: no-wrap; overflow: elide; }
-        }
-        PillRows { horizontal-stretch: 1; compact: true; items: History.meters; current: History.meter; widths <=> History.meter-widths;
-            room: root.pill-room;
-            picked(key) => { Actions.pref("historyMeter", key); } }
-    }
-}
-
-component KpiCard inherits Rectangle {
+// 요약 한 칸 (그래프 카드 안 요약 띠): 이름 위, 큰 값 + 단위 + 설명 아래
+component KpiCell inherits Rectangle {
     in property <HistoryKpi> kpi;
     // 마우스를 올리면 그래프에서 강조할 것 (peak | hit, 없으면 "")
     in property <string> kind;
@@ -386,36 +374,49 @@ component KpiCard inherits Rectangle {
         if root.lit-kind != "" && History.highlight-kind == root.lit-kind { History.highlight-kind = root.pointed ? root.kind : ""; }
         root.lit-kind = root.pointed ? root.kind : "";
     }
-    background: Theme.card; border-radius: 12px; border-width: 1px;
-    border-color: root.pointed ? (root.kind == "hit" ? Theme.danger : Theme.accent).with-alpha(0.55) : Theme.line;
-    animate border-color { duration: 120ms; }
+    background: !root.pointed ? transparent : root.kind == "hit" ? Theme.danger.with-alpha(0.12) : Theme.soft;
+    animate background { duration: 120ms; }
     area := TouchArea { mouse-cursor: default; }
-    VerticalLayout { padding-left: Theme.gap-l; padding-right: Theme.gap-m; padding-top: 14px; padding-bottom: 14px; spacing: 4px; alignment: center;
-        Text { text: root.kpi.label; color: Theme.faint; font-size: Theme.size-small; overflow: elide; }
-        HorizontalLayout { spacing: 3px; alignment: start;
-            Text { text: root.kpi.value; color: History.tone(root.kpi.tone); font-size: 26px; font-weight: 600; overflow: elide; vertical-alignment: bottom; }
-            if root.kpi.unit != "": VerticalLayout { alignment: end; padding-bottom: 4px;
-                Text { text: root.kpi.unit; color: Theme.sub; font-size: Theme.size-row; }
+    VerticalLayout { padding-left: 12px; padding-right: 10px; padding-top: 6px; padding-bottom: 6px; spacing: 1px; alignment: center;
+        Text { text: root.kpi.label; color: Theme.faint; font-size: Theme.size-tiny; overflow: elide; min-width: 0px; }
+        HorizontalLayout { spacing: 3px;
+            Text { text: root.kpi.value; color: History.tone(root.kpi.tone); font-size: 20px; font-weight: 600; overflow: elide; vertical-alignment: bottom; }
+            if root.kpi.unit != "": VerticalLayout { alignment: end; padding-bottom: 3px;
+                Text { text: root.kpi.unit; color: Theme.sub; font-size: Theme.size-small; }
+            }
+            VerticalLayout { horizontal-stretch: 1; min-width: 0px; alignment: end; padding-bottom: 3px; padding-left: 5px;
+                Text { text: root.kpi.sub; color: Theme.faint; font-size: Theme.size-tiny; overflow: elide; min-width: 0px; }
             }
         }
-        Text { text: root.kpi.sub; color: Theme.faint; font-size: Theme.size-tiny; overflow: elide; }
     }
 }
 
-// 요약 4개: 넓으면 한 줄, 좁으면 2×2
-component KpiGrid inherits Rectangle {
+// 그래프 카드 안 요약 띠: 넓으면 한 줄, 좁으면(540px 미만) 2×2. 칸 사이 가는 선
+component KpiStrip inherits Rectangle {
     in property <bool> stacked;
-    private property <length> gap: Theme.gap-m;
-    private property <length> card-height: 100px;
-    private property <int> per-row: root.stacked ? 2 : 4;
-    private property <length> card-width: (root.width - (root.per-row - 1) * root.gap) / root.per-row;
-    height: root.stacked ? 2 * root.card-height + root.gap : root.card-height;
-    for item[i] in History.kpis: KpiCard {
-        kpi: item; width: root.card-width; height: root.card-height;
+    private property <length> cell-height: 54px;
+    private property <int> count: History.kpis.length;
+    private property <int> per-row: root.stacked ? 2 : max(1, root.count);
+    private property <int> row-count: ceil(root.count / root.per-row);
+    // 테두리 1px 안쪽에 칸을 둠 (마우스를 올린 칸의 바탕이 테두리를 덮지 않게)
+    private property <length> cell-width: (root.width - 2px - (root.per-row - 1) * 1px) / root.per-row;
+    height: root.row-count * root.cell-height + max(0, root.row-count - 1) * 1px + 2px;
+    background: Theme.raised; border-radius: 8px; border-width: 1px; border-color: Theme.line;
+    clip: true;
+    for c in root.per-row - 1: Rectangle {
+        x: 1px + (c + 1) * root.cell-width + c * 1px; y: 1px; width: 1px; height: root.height - 2px;
+        background: Theme.line;
+    }
+    for r in root.row-count - 1: Rectangle {
+        x: 1px; y: 1px + (r + 1) * root.cell-height + r * 1px; width: root.width - 2px; height: 1px;
+        background: Theme.line;
+    }
+    for item[i] in History.kpis: KpiCell {
+        kpi: item; width: root.cell-width; height: root.cell-height;
         // 첫 칸 최고 사용률(최저 남은 양), 셋째 칸 한도 도달 (이번 주기 보기에는 없음)
         kind: i == 0 ? "peak" : i == 2 && History.range != 0 ? "hit" : "";
-        x: mod(i, root.per-row) * (root.card-width + root.gap);
-        y: floor(i / root.per-row) * (root.card-height + root.gap);
+        x: 1px + mod(i, root.per-row) * (root.cell-width + 1px);
+        y: 1px + floor(i / root.per-row) * (root.cell-height + 1px);
     }
 }
 
@@ -443,7 +444,7 @@ component HistoryChart inherits Rectangle {
     in property <bool> small;
     private property <length> axis: 40px;
     private property <length> top: 10px;
-    private property <length> plot-height: root.small ? 180px : 220px;
+    private property <length> plot-height: root.small ? 172px : 204px;
     private property <length> plot-width: max(1px, root.width - root.axis - 4px);
     private property <int> count: History.samples.length;
     private property <length> pitch: root.count > 0 ? root.plot-width / root.count : 1px;
@@ -490,7 +491,7 @@ component HistoryChart inherits Rectangle {
             x: 0; y: (1 - v / 100) * parent.height; width: parent.width; height: 1px;
             background: Theme.line2.with-alpha(0.55);
         }
-        // 알림 기준선 (켜 둔 사용량 알림 기준, 없으면 80% 주의선. 남은 양이면 100 - 기준)
+        // 알림 기준선 (켜 둔 사용량 알림 기준만. 남은 양이면 100 - 기준)
         // 마우스를 그 선 가까이 올리거나 [알림 기준선] 칩에 올리면 굵게
         for line in History.alert-lines: alert-line := Rectangle {
             property <bool> near: touch.has-hover && abs(touch.mouse-y - (1 - line.at / 100) * parent.height) <= 5px;
@@ -712,43 +713,77 @@ component MilestoneChip inherits ClickTarget {
     }
 }
 
+component ResetChip inherits MilestoneChip { text: @tr("ChartCard" => "한도 리셋"); kind: "reset"; tint: Theme.good; on: History.ms-reset;
+    clicked => { Actions.pref("historyMsReset", History.ms-reset ? "false" : "true"); } }
+component RefillChip inherits MilestoneChip { text: @tr("ChartCard" => "리필권 사용"); kind: "refill"; tint: Theme.warn; on: History.ms-refill;
+    clicked => { Actions.pref("historyMsRefill", History.ms-refill ? "false" : "true"); } }
+component CouponChip inherits MilestoneChip { text: @tr("ChartCard" => "쿠폰·크레딧"); kind: "coupon"; tint: Theme.violet; on: History.ms-coupon;
+    clicked => { Actions.pref("historyMsCoupon", History.ms-coupon ? "false" : "true"); } }
+// 알림 기준선 칩: 켜 둔 알림 기준이 있을 때만 (꺼도 칩은 남아 다시 켤 수 있음)
+component AlertsChip inherits MilestoneChip { text: @tr("ChartCard" => "알림 기준선"); kind: "alerts"; tint: Theme.accent; on: History.ms-alerts;
+    clicked => { Actions.pref("historyMsAlerts", History.ms-alerts ? "false" : "true"); } }
+
+// 범례: 선·한도 도달 점·기록 없음 칸
+component ChartLegend inherits HorizontalLayout {
+    alignment: start; spacing: 14px;
+    LegendItem { color: Theme.accent; kind: 0; text: History.left ? @tr("남은 양") : @tr("사용률"); }
+    if History.alert-lines.length > 0: LegendItem { kind: 1; color: Theme.accent; text: @tr("알림 기준"); }
+    LegendItem { text: @tr("한도 도달"); color: Theme.danger; kind: 3; }
+    LegendItem { text: @tr("기록 없음"); color: Theme.track; kind: 2; }
+}
+
+// 그래프 카드: 제목·기간 + 확대 안내, 요약 띠, 그래프, 아래 마일스톤 칩과 범례
 component ChartCard inherits Panel {
     in property <bool> small;
+    in property <length> room;
     // 리필권·쿠폰·크레딧은 Claude·Codex만
     private property <bool> wallet: Brand.has-wallet(History.provider);
-    inset: Theme.gap-l; inset-y: 14px; gap: Theme.gap-m;
+    private property <bool> zoomed: History.zoom-back != "" && History.range == 4;
+    // 넓고(720px 이상) 칩이 넷이 아니면 칩과 범례를 한 줄에, 아니면 칩 줄 아래 범례 줄
+    private property <bool> one-row: root.room >= 720px && !(root.wallet && History.has-alerts);
+    // 좁고 칩이 넷이면 칩을 둘씩 두 줄
+    private property <bool> split: root.small && root.wallet && History.has-alerts;
+    inset: 14px; inset-y: 12px; gap: 10px;
     HorizontalLayout { spacing: Theme.gap-m;
-        VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 2px;
+        HorizontalLayout { horizontal-stretch: 1; min-width: 0px; spacing: Theme.gap-s;
             Section { text: History.left ? @tr("남은 양") : @tr("사용률"); wrap: no-wrap; }
-            Hint { text: History.span; wrap: no-wrap; overflow: elide; }
+            Hint { text: History.span; wrap: no-wrap; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
         }
         // 확대해서 온 직접 지정이면 [원래 기간으로], 아니면 끌기·누르기 안내
-        if History.zoom-back != "" && History.range == 4: CenterItem { UiButton { small: true; icon: @image-url("icons/reset.svg");
+        if root.zoomed: CenterItem { UiButton { small: true; icon: @image-url("icons/reset.svg");
             text: @tr("원래 기간으로"); clicked => { Actions.unzoom-history(); } } }
-        if !(History.zoom-back != "" && History.range == 4) && !root.small && History.has-data && History.zoomable: CenterItem { Hint {
+        if !root.zoomed && !root.small && History.has-data && History.zoomable: CenterItem { Hint {
             text: History.range == 2 || History.range == 3 || History.range == 5 ? @tr("드래그로 구간 확대 · 누르면 그날 하루") : @tr("드래그로 구간 확대");
             wrap: no-wrap; } }
     }
-    HorizontalLayout { alignment: start; spacing: 6px;
-        if !root.small: CenterItem { Hint { text: @tr("마일스톤"); wrap: no-wrap; } }
-        if !root.small: Rectangle { width: 2px; }
-        MilestoneChip { text: @tr("한도 리셋"); kind: "reset"; tint: Theme.good; on: History.ms-reset;
-            clicked => { Actions.pref("historyMsReset", History.ms-reset ? "false" : "true"); } }
-        if root.wallet: MilestoneChip { text: @tr("리필권 사용"); kind: "refill"; tint: Theme.warn; on: History.ms-refill;
-            clicked => { Actions.pref("historyMsRefill", History.ms-refill ? "false" : "true"); } }
-        if root.wallet: MilestoneChip { text: @tr("쿠폰·크레딧"); kind: "coupon"; tint: Theme.violet; on: History.ms-coupon;
-            clicked => { Actions.pref("historyMsCoupon", History.ms-coupon ? "false" : "true"); } }
-        MilestoneChip { text: @tr("알림 기준선"); kind: "alerts"; tint: Theme.accent; on: History.ms-alerts;
-            clicked => { Actions.pref("historyMsAlerts", History.ms-alerts ? "false" : "true"); } }
-    }
+    if History.kpis.length > 0: KpiStrip { stacked: root.room < 540px; }
     HistoryChart { small: root.small; }
-    HorizontalLayout { alignment: start; spacing: Theme.gap-l; padding-left: 40px;
-        LegendItem { color: Theme.accent; kind: 0; text: History.left ? @tr("남은 양") : @tr("사용률"); }
-        if History.alert-lines.length > 0: LegendItem { kind: 1;
-            color: History.alert-lines[0].default ? Theme.warn : Theme.accent;
-            text: !History.alert-lines[0].default ? @tr("알림 기준") : History.left ? @tr("20% 주의") : @tr("80% 주의"); }
-        if !root.small: LegendItem { text: @tr("한도 도달"); color: Theme.danger; kind: 3; }
-        LegendItem { text: @tr("기록 없음"); color: Theme.track; kind: 2; }
+    if root.one-row: HorizontalLayout { spacing: Theme.gap-m;
+        HorizontalLayout { alignment: start; spacing: 6px;
+            ResetChip {}
+            if root.wallet: RefillChip {}
+            if root.wallet: CouponChip {}
+            if History.has-alerts: AlertsChip {}
+        }
+        Rectangle { horizontal-stretch: 1; }
+        CenterItem { ChartLegend {} }
+    }
+    if !root.one-row: VerticalLayout { spacing: 8px;
+        if !root.split: HorizontalLayout { alignment: start; spacing: 6px;
+            ResetChip {}
+            if root.wallet: RefillChip {}
+            if root.wallet: CouponChip {}
+            if History.has-alerts: AlertsChip {}
+        }
+        if root.split: HorizontalLayout { alignment: start; spacing: 6px;
+            ResetChip {}
+            AlertsChip {}
+        }
+        if root.split: HorizontalLayout { alignment: start; spacing: 6px;
+            RefillChip {}
+            CouponChip {}
+        }
+        ChartLegend {}
     }
 }
 
@@ -788,7 +823,7 @@ component CycleRow inherits ClickTarget {
     changed band => { root.sync(); }
     label: root.cycle.period;
     accessible-checkable: true; accessible-checked: root.picked;
-    min-height: 40px; border-radius: 8px;
+    min-height: 36px; border-radius: 8px;
     background: root.picked ? Theme.soft : root.hovered ? Theme.track : transparent;
     border-width: root.focused ? 1px : 0px; border-color: Theme.accent;
     animate background { duration: 120ms; }
@@ -819,7 +854,7 @@ component CycleRow inherits ClickTarget {
 
 component CyclesCard inherits Panel {
     in property <bool> small;
-    inset: Theme.gap-l; inset-y: 14px; gap: 4px;
+    inset: Theme.gap-l; inset-y: 12px; gap: 4px;
     HorizontalLayout { spacing: Theme.gap-m; padding-bottom: 6px;
         Section { text: @tr("최근 리셋 주기"); wrap: no-wrap; vertical-alignment: center; }
         Rectangle { horizontal-stretch: 1; }
@@ -886,21 +921,108 @@ component CustomSpan inherits Panel {
         hour-picked(i) => { Actions.pref("historySpan", "to:" + History.to-day + ":" + (i + 1)); } }
 }
 
-// 기간(왼쪽)과 사용량·남은 양(오른쪽). 좁으면 두 줄. 직접 지정이면 아래에 기간 고르기
+// 계정 목록 팝업의 한 줄: 로고 + 이름 (기록이 없는 계정은 흐리게), 지금 계정은 강조와 체크
+component AccountRow inherits ClickTarget {
+    in property <HistoryChoice> item;
+    private property <bool> active: root.item.key == History.account;
+    label: root.item.label;
+    accessible-checkable: true; accessible-checked: root.active;
+    height: 34px; border-radius: 8px;
+    border-width: root.focused ? 1px : 0px; border-color: Theme.accent;
+    background: root.active ? Theme.soft : root.hovered ? Theme.track : transparent;
+    animate background { duration: 120ms; }
+    HorizontalLayout { padding-left: 10px; padding-right: 10px; spacing: 8px;
+        CenterItem { Image { width: 16px; height: 16px; source: History.logo(root.item.provider); colorize: History.brand(root.item.provider);
+            opacity: !root.item.has && !root.active ? 0.5 : 1; } }
+        Text { horizontal-stretch: 1; min-width: 0px; text: root.item.label; overflow: elide; vertical-alignment: center; accessible-role: none;
+            font-size: Theme.size-body; font-weight: root.active ? 600 : 500;
+            color: root.active ? Theme.accent : root.item.has ? Theme.ink : Theme.faint; }
+        if root.active: CenterItem { Image { width: 14px; height: 14px; source: @image-url("icons/check.svg"); colorize: Theme.accent; } }
+    }
+}
+
+// 계정 고르기 단추: 지금 계정의 로고·이름, 누르면 계정 목록 팝업.
+// PopupWindow는 show() 때 높이가 정해지므로 열기 직전에 줄 수(1~6)를 스냅샷해 열린 채 계정이 늘어도 잘리지 않고 스크롤
+component AccountPicker inherits ClickTarget {
+    private property <int> opened-rows: 1;
+    private property <length> list-height: root.opened-rows * 34px + max(0, root.opened-rows - 1) * 2px;
+    private property <string> current: History.account-label;
+    private property <string> dbg: Debug.open;
+    function open() {
+        root.opened-rows = clamp(History.accounts.length, 1, 6);
+        pop.show();
+    }
+    changed dbg => { if root.dbg == "history-accounts" { root.open(); } }
+    label: @tr("계정");
+    accessible-value: root.current;
+    height: 32px; border-radius: 8px; border-width: 1px; background: Theme.raised;
+    border-color: root.focused ? Theme.accent : root.hovered ? Theme.line-hot : Theme.line;
+    animate border-color { duration: 150ms; }
+    clicked => { root.open(); }
+    HorizontalLayout { padding-left: 10px; padding-right: 10px; spacing: 6px;
+        CenterItem { Image { width: 16px; height: 16px; source: History.logo(History.provider); colorize: History.brand(History.provider); } }
+        Text { text: root.current; max-width: 170px; overflow: elide; vertical-alignment: center; accessible-role: none;
+            font-size: Theme.size-body; font-weight: 600; color: Theme.ink; }
+        CenterItem { Image { width: 12px; height: 12px; source: @image-url("icons/fold.svg"); colorize: Theme.faint; } }
+    }
+    pop := PopupWindow {
+        close-policy: close-on-click-outside;
+        x: 0; y: root.height + 6px; width: 248px; height: root.list-height + 12px;
+        PopupFrame {
+            dismiss => { pop.close(); }
+            Rectangle { x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px; clip: true;
+                list := ScrollView {
+                    x: 0; y: 0; width: parent.width; height: parent.height;
+                    content-width: self.visible-width;
+                    horizontal-scrollbar-policy: always-off;
+                    VerticalLayout { width: list.visible-width; spacing: 2px; alignment: start;
+                        for item in History.accounts: AccountRow { item: item;
+                            clicked => { Actions.pref("historyAccount", item.key); pop.close(); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 위 도구 줄: [계정 ▾] | 그래프 칩 … [사용량|남은 양], 아래 줄에 기간.
+// 좁으면(560px 미만) 사용량·남은 양은 기간 아래 줄
+component HistoryToolbar inherits Panel {
+    in property <length> room;
+    private property <bool> wide: root.room >= 560px;
+    private property <bool> has-meters: History.meters.length > 0;
+    // 그래프 칩이 쓸 폭: 안쪽 폭 - 계정 단추 - 구분선과 양옆 간격 - (넓으면) 간격 + 사용량·남은 양
+    private property <length> meter-room: max(0px, root.room - 2 * 12px - picker.preferred-width - (2 * Theme.gap-s + 1px)
+        - (root.wide ? Theme.gap-s + probe.preferred-width : 0px));
+    inset: 12px; inset-y: 10px; gap: 8px;
+    Rectangle { height: top.preferred-height;
+        // 사용량·남은 양 폭 재기 (보이지 않고 자리도 차지하지 않음)
+        Rectangle { x: 0; y: 0; width: 0px; height: 0px; clip: true; visible: false;
+            probe := BasisSegments {}
+        }
+        top := HorizontalLayout { x: 0; y: 0; width: parent.width; height: parent.height; spacing: Theme.gap-s;
+            CenterItem { picker := AccountPicker {} }
+            if root.has-meters: CenterItem { Rectangle { width: 1px; height: 18px; background: Theme.line; } }
+            if root.has-meters: CenterItem { horizontal-stretch: 1;
+                PillRows { compact: true; items: History.meters; current: History.meter; widths <=> History.meter-widths;
+                    room: root.meter-room;
+                    picked(key) => { Actions.pref("historyMeter", key); } }
+            }
+            if !root.has-meters: Rectangle { horizontal-stretch: 1; }
+            if root.wide: CenterItem { BasisSegments {} }
+        }
+    }
+    HorizontalLayout { alignment: start; RangeSegments {} }
+    if !root.wide: HorizontalLayout { alignment: start; BasisSegments {} }
+}
+
+// 도구 줄과, 직접 지정이면 그 아래 펼쳐지는 기간 고르기
 component ViewControls inherits VerticalLayout {
     in property <length> room;
-    private property <bool> stacked: root.room < 540px;
     private property <float> custom: History.range == 4 ? 1 : 0;
     animate custom { duration: Motion.resizing ? 0ms : 200ms; easing: ease-out; }
-    if !root.stacked: HorizontalLayout { alignment: space-between;
-        RangeSegments {}
-        BasisSegments {}
-    }
-    if root.stacked: VerticalLayout { spacing: Theme.gap-s;
-        HorizontalLayout { alignment: start; RangeSegments {} }
-        HorizontalLayout { alignment: start; BasisSegments {} }
-    }
-    if root.custom > 0: Fold { k: root.custom; gap: 10px;
+    HistoryToolbar { room: root.room; }
+    if root.custom > 0: Fold { k: root.custom; gap: Theme.gap-s;
         CustomSpan { room: root.room; }
     }
 }
@@ -912,15 +1034,13 @@ export component HistoryPage inherits VerticalLayout {
     // 기간·계정·그래프·보는 기간을 바꾸면 그래프 강조를 지움 (예전 구간·종류가 남지 않게)
     private property <string> view: History.range + "|" + History.account + "|" + History.meter + "|" + History.span;
     changed view => { History.highlight-kind = ""; History.highlight-from = -1; History.highlight-to = -1; }
-    spacing: Theme.gap-l;
+    spacing: Theme.gap-m;
     if !History.on: OffPanel { small: root.small; }
     if History.on && History.accounts.length == 0: Panel { inset: 32px; gap: 8px;
         Caption { text: @tr("연결된 계정 없음"); font-size: Theme.size-section; horizontal-alignment: center; }
         Hint { text: @tr("사용량 페이지에서 계정을 추가하면 다음 사용량 확인부터 기록"); horizontal-alignment: center; }
     }
-    if History.on && History.accounts.length > 0: SourcePanel { room: root.room; }
     if History.on && History.accounts.length > 0: ViewControls { room: root.room; }
-    if History.on && History.accounts.length > 0: KpiGrid { stacked: root.room < 640px; }
-    if History.on && History.accounts.length > 0: ChartCard { small: root.small; }
+    if History.on && History.accounts.length > 0: ChartCard { small: root.small; room: root.room; }
     if History.on && History.cycles.length > 0: CyclesCard { small: root.small; }
 }
