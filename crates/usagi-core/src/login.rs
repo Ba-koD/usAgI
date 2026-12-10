@@ -141,6 +141,27 @@ pub(crate) fn program_candidates(provider: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let home = crate::logs::home_dir();
     match provider {
+        "copilot" | "grok" | "gemini" | "sqlite3" => {
+            let command = match provider { "copilot" => "gh", other => other };
+            out.push(PathBuf::from(command));
+            if cfg!(windows) { out.push(PathBuf::from(format!("{command}.exe"))); out.push(PathBuf::from(format!("{command}.cmd"))); }
+            if let Some(h) = &home {
+                out.push(h.join(".local/bin").join(command));
+                if provider == "grok" { out.push(h.join(".grok/bin").join(if cfg!(windows) { "grok.exe" } else { "grok" })); }
+            }
+            if cfg!(windows) && provider == "gemini" {
+                if let Some(appdata) = std::env::var_os("APPDATA") { out.push(PathBuf::from(appdata).join("npm/gemini.cmd")); }
+            }
+            if !cfg!(windows) {
+                out.push(PathBuf::from("/opt/homebrew/bin").join(command));
+                out.push(PathBuf::from("/usr/local/bin").join(command));
+            }
+        }
+        "cursor" => {
+            out.push(PathBuf::from("cursor-agent"));
+            if cfg!(windows) { out.push(PathBuf::from("cursor-agent.cmd")); }
+            if let Some(h) = &home { out.push(h.join(".local/bin/cursor-agent")); }
+        }
         "claude" => {
             out.push(PathBuf::from("claude"));
             if let Some(h) = &home {
@@ -478,6 +499,15 @@ pub(crate) fn file_status(provider: &str, dir: &Path) -> Option<LoginStatus> {
     match provider {
         "claude" => claude_file_status(dir, time::now()),
         "codex" => crate::codex::file_login_status(dir),
+        "copilot" => Some(LoginStatus { logged_in: Some(crate::copilot::has_credential()), checked_at: time::now(), ..Default::default() }),
+        "cursor" => {
+            let state = crate::cursor::credential_state();
+            Some(LoginStatus { logged_in: match state { crate::cursor::CredentialState::Available => Some(true), crate::cursor::CredentialState::Encrypted => None, crate::cursor::CredentialState::Missing => Some(false) }, checked_at: time::now(),
+                error: (state == crate::cursor::CredentialState::Encrypted).then(|| crate::tr!("Cursor 3.x 암호화 토큰은 보안상 직접 읽지 않음", "Cursor 3.x encrypted local token is not read for security").into()),
+                ..Default::default() })
+        },
+        "grok" => Some(LoginStatus { logged_in: if crate::grok::has_credential() { Some(true) } else { None }, checked_at: time::now(), ..Default::default() }),
+        "gemini" => Some(LoginStatus { logged_in: Some(crate::gemini_cli::has_credential()), checked_at: time::now(), ..Default::default() }),
         _ => None,
     }
 }
@@ -491,12 +521,23 @@ pub(crate) fn cli_name(provider: &str) -> &'static str {
     match provider {
         "claude" => "Claude Code CLI",
         crate::antigravity::PROVIDER => "Antigravity",
+        "copilot" => "GitHub CLI",
+        "cursor" => "Cursor",
+        "grok" => "Grok Build CLI",
+        "gemini" => "Gemini CLI",
         _ => "Codex CLI",
     }
 }
 
 /// CLI가 없을 때 보여 줄 직접 설치 방법 (각 회사의 공식 설치 프로그램)
 pub fn install_hint(provider: &str) -> String {
+    match provider {
+        "copilot" => return crate::tr!("GitHub CLI 설치: https://cli.github.com/ · 설치 후 gh auth login", "Install GitHub CLI: https://cli.github.com/ · then run gh auth login").into(),
+        "cursor" => return crate::tr!("Cursor 설치·로그인: https://cursor.com/downloads", "Install and sign in to Cursor: https://cursor.com/downloads").into(),
+        "grok" => return crate::tr!("Grok Build CLI 설치: https://x.ai/grok/build · 설치 후 grok login", "Install Grok Build CLI: https://x.ai/grok/build · then run grok login").into(),
+        "gemini" => return crate::tr!("Gemini CLI 설치: https://github.com/google-gemini/gemini-cli · 설치 후 gemini 로그인", "Install Gemini CLI: https://github.com/google-gemini/gemini-cli · then sign in with gemini").into(),
+        _ => {}
+    }
     let (name, script) = match (provider, cfg!(windows)) {
         ("claude", true) => ("Claude Code CLI", "irm https://claude.ai/install.ps1 | iex"),
         ("claude", false) => ("Claude Code CLI", "curl -fsSL https://claude.ai/install.sh | bash"),
@@ -617,6 +658,7 @@ pub fn status(acc: &Account) -> LoginStatus {
             None => run(acc, &["login", "status"]).map(|t| parse_codex(&t)),
         },
         crate::antigravity::PROVIDER => return crate::antigravity::login_status(acc),
+        "copilot" | "cursor" | "grok" | "gemini" => return file_status(&acc.provider, &acc.path()).unwrap_or_default(),
         _ => return LoginStatus::default(),
     };
     result.unwrap_or_else(|e| LoginStatus { logged_in: None, checked_at: time::now(), error: Some(e), ..Default::default() })

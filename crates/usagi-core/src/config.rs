@@ -16,8 +16,8 @@ notify = true
 [data]
 # Claude Code 로그 폴더를 더 읽을 때 (사용 중인지 표시용). 보통 빈 값.
 claude_dirs = []
-# 표시할 공급자: "claude", "codex", "antigravity"
-providers = ["claude", "codex", "antigravity"]
+# 표시할 공급자: "claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"
+providers = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"]
 "#;
 
 /// 영어 화면일 때 새로 만드는 설정 파일 (키는 같음)
@@ -32,8 +32,8 @@ notify = true
 [data]
 # Extra Claude Code log folders to read (for the in-use indicator). Usually empty.
 claude_dirs = []
-# Providers to show: "claude", "codex", "antigravity"
-providers = ["claude", "codex", "antigravity"]
+# Providers to show: "claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"
+providers = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"]
 "#;
 
 #[derive(Clone, Debug)]
@@ -51,6 +51,8 @@ impl Config {
     pub fn shows(&self, provider: &str) -> bool {
         self.providers.iter().any(|p| p == provider)
             || (provider == crate::antigravity::PROVIDER && self.providers == ["claude", "codex"])
+            || (matches!(provider, "copilot" | "cursor" | "grok" | "gemini")
+                && (self.providers == ["claude", "codex"] || self.providers == ["claude", "codex", "antigravity"]))
     }
 }
 
@@ -61,7 +63,7 @@ impl Default for Config {
             notify: true,
             claude_dirs: Vec::new(),
             poll_seconds: 3.0,
-            providers: vec!["claude".into(), "codex".into(), crate::antigravity::PROVIDER.into()],
+            providers: vec!["claude".into(), "codex".into(), crate::antigravity::PROVIDER.into(), "copilot".into(), "cursor".into(), "grok".into(), "gemini".into()],
             error: None,
         }
     }
@@ -522,10 +524,20 @@ fn back_up_unparsable(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<(
 }
 
 pub(crate) fn write_json(path: &std::path::Path, value: &impl serde::Serialize) -> std::io::Result<()> {
+    write_with(path, |file| Ok(serde_json::to_writer(file, value)?))
+}
+
+/// 파일 내용 전체를 새로 씀 (같은 폴더의 임시 파일에 쓰고 바꿔치기: 중간에 꺼져도 예전 파일이나 새 파일 중 하나)
+pub(crate) fn write_bytes(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_with(path, |file| std::io::Write::write_all(file, bytes))
+}
+
+/// 같은 폴더의 임시 파일에 `write`로 쓰고 바꿔치기 (내용이 커도 메모리에 모으지 않고 쓸 때)
+pub(crate) fn write_with(path: &std::path::Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer(tmp.as_file_mut(), value)?;
+    write(tmp.as_file_mut())?;
     // A short-lived file lock on Windows can block replacement.
     let mut retries = [8, 25].into_iter();
     loop {
@@ -885,7 +897,7 @@ mod tests {
             assert_eq!(f.alerts.tired_percent, Some(80.0));
             assert_eq!(f.alerts.notify, Some(true));
             assert_eq!(f.data.claude_dirs, Some(Vec::new()));
-            assert_eq!(f.data.providers, Some(vec!["claude".to_string(), "codex".to_string(), "antigravity".to_string()]));
+            assert_eq!(f.data.providers, Some(["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"].map(str::to_string).to_vec()));
         }
     }
 }

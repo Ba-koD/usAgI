@@ -1,4 +1,5 @@
 use super::{Account, BarRange, Widgets, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Look, Meter, MonitorPick, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, Shot, UpdateInfo};
+use super::{History, HistoryBand, HistoryCell, HistoryChoice, HistoryCycle, HistoryDot, HistoryHit, HistoryKpi, HistoryLine, HistoryMark, HistoryTick};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use usagi_core::{monitors, tr};
@@ -13,7 +14,7 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 
 /// 로그인 안내의 공급자: 계정 id ("codex-2") 또는 새 계정이면 공급자 이름 ("antigravity")
 fn login_provider(id: &str) -> &'static str {
-    ["antigravity", "codex"].into_iter().find(|p| id.starts_with(p)).unwrap_or("claude")
+    ["antigravity", "codex", "copilot", "cursor", "grok", "gemini"].into_iter().find(|p| id.starts_with(p)).unwrap_or("claude")
 }
 
 fn flag(v: &Value, key: &str) -> bool {
@@ -38,6 +39,20 @@ fn rows<T: Clone + PartialEq + 'static>(current: ModelRc<T>, values: Vec<T>) -> 
             Some(old) if old != value => model.set_row_data(i, value),
             _ => {}
         }
+    }
+    current
+}
+
+/// 잰 글자 폭을 담을 칸을 `count`개로 맞춤 (남는 칸은 그대로 두고, 새 칸은 0 = 아직 재지 않음)
+fn sized(current: ModelRc<f32>, count: usize) -> ModelRc<f32> {
+    let Some(model) = current.as_any().downcast_ref::<VecModel<f32>>() else {
+        return ModelRc::new(VecModel::from(vec![0.0; count]));
+    };
+    while model.row_count() > count {
+        model.remove(model.row_count() - 1);
+    }
+    while model.row_count() < count {
+        model.push(0.0);
     }
     current
 }
@@ -373,6 +388,10 @@ fn tab_names(accounts: &[Value]) -> Vec<String> {
     let plain = |a: &Value| text(a, "label").is_empty().then(|| match text(a, "provider") {
         "codex" => "Codex",
         "antigravity" => "Antigravity",
+        "copilot" => "Copilot",
+        "cursor" => "Cursor",
+        "grok" => "Grok",
+        "gemini" => "Gemini",
         _ => "Claude",
     });
     (0..accounts.len())
@@ -582,6 +601,7 @@ pub fn apply(view: &SettingsView, state: &Value) {
         .into(),
         autostart: flag(prefs, "autostart"),
         auto_update: flag(prefs, "autoUpdate"),
+        beta_updates: flag(prefs, "betaUpdates"),
     });
     let old = view.get_accounts();
     let accounts: Vec<Account> = list(&state["accounts"])
@@ -687,6 +707,498 @@ pub fn apply(view: &SettingsView, state: &Value) {
     view.set_portable(flag(state, "portable"));
     view.set_location_note(location_note(state).into());
     view.set_can_install(!text(&state["location"], "installDir").is_empty());
+    apply_history(view, state);
+}
+
+fn number(v: &Value, key: &str) -> f32 {
+    v[key].as_f64().filter(|n| n.is_finite()).unwrap_or(0.0) as f32
+}
+
+fn history_cell(v: &Value) -> HistoryCell {
+    HistoryCell {
+        tip: text(v, "tip").into(),
+        avg: number(v, "avg"),
+        peak: number(v, "peak"),
+        has: flag(v, "has"),
+        hit: flag(v, "hit"),
+        now: flag(v, "now"),
+        future: flag(v, "future"),
+        mark: text(v, "mark").into(),
+        hit_tip: SharedString::new(),
+    }
+}
+
+/// 한도 도달 점이 든 칸에 그 말풍선을 붙임 (칸 i는 i/n ~ (i+1)/n, 오른쪽 끝 1.0은 마지막 칸). 한 칸에 여럿이면 줄마다 하나 (같은 글자는 한 번)
+fn attach_hit_tips(cells: &mut [HistoryCell], hits: &[HistoryHit]) {
+    let n = cells.len();
+    for cell in cells.iter_mut() {
+        cell.hit_tip = SharedString::new();
+    }
+    if n == 0 {
+        return;
+    }
+    for hit in hits.iter().filter(|h| !h.tip.is_empty()) {
+        let i = ((hit.at * n as f32).floor() as usize).min(n - 1);
+        let tip = &mut cells[i].hit_tip;
+        if tip.is_empty() {
+            *tip = hit.tip.clone();
+        } else if !tip.lines().any(|line| line == hit.tip.as_str()) {
+            *tip = format!("{tip}\n{}", hit.tip).into();
+        }
+    }
+}
+
+/// 있으면 0~max 안으로. 없거나, 숫자가 아니거나, 음수(본체의 "없음" -1)면 -1 (표시 안 함)
+fn optional(v: &Value, key: &str, max: f32) -> f32 {
+    v[key].as_f64().filter(|n| n.is_finite() && *n >= 0.0).map_or(-1.0, |n| (n as f32).min(max))
+}
+
+/// 한도 도달 점: 주기마다 하나 (위치 0~1, 말풍선 글자). 없으면 빈 목록
+fn history_hits(h: &Value) -> Vec<HistoryHit> {
+    list(&h["hits"]).iter().map(|hit| HistoryHit { at: number(hit, "at").clamp(0.0, 1.0), tip: text(hit, "tip").into() }).collect()
+}
+
+/// 최고 사용률(남은 양이면 최저 남은 양)의 위치(0~1)와 값(0~100). 모르면 (-1, -1)
+fn history_peak(h: &Value) -> (f32, f32) {
+    match (optional(h, "peakAt", 1.0), optional(h, "peakVal", 100.0)) {
+        (at, value) if at >= 0.0 && value >= 0.0 => (at, value),
+        _ => (-1.0, -1.0),
+    }
+}
+
+/// 최근 리셋 주기 한 줄. 그래프 위 구간(startAt~endAt, 0~1)은 모르면 -1
+fn history_cycle(c: &Value) -> HistoryCycle {
+    HistoryCycle {
+        period: text(c, "period").into(),
+        peak: number(c, "peak"),
+        hit: flag(c, "hit"),
+        ongoing: flag(c, "ongoing"),
+        span: text(c, "span").into(),
+        selected: flag(c, "selected"),
+        start_at: optional(c, "startAt", 1.0),
+        end_at: optional(c, "endAt", 1.0),
+    }
+}
+
+fn strings(v: &Value) -> Vec<SharedString> {
+    list(v).iter().map(|s| SharedString::from(s.as_str().unwrap_or_default())).collect()
+}
+
+fn index(v: &Value, key: &str) -> i32 {
+    v[key].as_i64().map_or(0, |n| n.clamp(0, 99) as i32)
+}
+
+/// 기록 그래프의 기간 종류 (확대·하루 보기 계산용)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeKey {
+    Cycle,
+    Day,
+    Week,
+    Month,
+    Quarter,
+    Year,
+    All,
+    Custom,
+}
+
+impl RangeKey {
+    pub fn of(key: &str) -> Self {
+        match key {
+            "cycle" => Self::Cycle,
+            "7d" => Self::Week,
+            "30d" => Self::Month,
+            "90d" => Self::Quarter,
+            "1y" => Self::Year,
+            "all" => Self::All,
+            "custom" => Self::Custom,
+            _ => Self::Day,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Cycle => "cycle",
+            Self::Day => "24h",
+            Self::Week => "7d",
+            Self::Month => "30d",
+            Self::Quarter => "90d",
+            Self::Year => "1y",
+            Self::All => "all",
+            Self::Custom => "custom",
+        }
+    }
+
+    /// 한 번 누르면 그날 하루로 들어가는 기간 (7일 이상)
+    pub fn drills_into_days(self) -> bool {
+        matches!(self, Self::Week | Self::Month | Self::Quarter | Self::Year | Self::All)
+    }
+}
+
+/// 지금 보는 그래프의 틀: 왼쪽·오른쪽 끝 (epoch 초)과 기간 종류
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HistoryFrame {
+    pub start: f64,
+    pub end: f64,
+    pub range: RangeKey,
+}
+
+/// 확대하기 전의 기간 ([원래 기간으로]): 기간 종류와, 직접 지정이었으면 그 시작·끝 (epoch 초)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoomBack {
+    pub range: RangeKey,
+    pub span: Option<(f64, f64)>,
+}
+
+thread_local! {
+    /// 마지막으로 받은 그래프 틀 (화면 스레드에서만 씀)
+    pub static HISTORY_FRAME: std::cell::Cell<Option<HistoryFrame>> = const { std::cell::Cell::new(None) };
+    /// 드래그·하루 보기로 확대하기 전의 기간. 기간을 직접 바꾸면 잊음
+    pub static ZOOM_BACK: std::cell::Cell<Option<ZoomBack>> = const { std::cell::Cell::new(None) };
+}
+
+/// 기간 고르기 칸: 0 이번 주기 · 1 24시간 · 2 7일 · 3 30일 · 4 직접 지정 · 5 긴 기간 (90일 | 1년 | 전체)
+fn range_index(key: &str) -> i32 {
+    match key {
+        "cycle" => 0,
+        "7d" => 2,
+        "30d" => 3,
+        "custom" => 4,
+        "90d" | "1y" | "all" => 5,
+        _ => 1,
+    }
+}
+
+/// 보관 기간: 0 30일 · 1 90일 · 2 1년 · 3 무제한. 기록 값(`retention`)이 없으면 설정(`historyRetention`), 둘 다 없으면 30일.
+/// 글자("90d") 또는 날 수(90, 0은 무제한)
+fn retention_index(h: &Value, prefs: &Value) -> i32 {
+    let read = |v: &Value| -> Option<i32> {
+        if let Some(key) = v.as_str() {
+            return match key.trim() {
+                "30d" => Some(0),
+                "90d" => Some(1),
+                "1y" | "365d" => Some(2),
+                "all" | "unlimited" | "forever" => Some(3),
+                _ => None,
+            };
+        }
+        let days = v.as_f64().filter(|d| d.is_finite())?;
+        Some(match days {
+            d if d <= 0.0 => 3,
+            d if d <= 30.0 => 0,
+            d if d <= 90.0 => 1,
+            d if d <= 366.0 => 2,
+            _ => 3,
+        })
+    };
+    read(&h["retention"]).or_else(|| read(&prefs["historyRetention"])).unwrap_or(0)
+}
+
+/// 기록 파일 크기와 정리 미리 보기 (없으면 빈 글자·0)
+#[derive(Debug, Default, PartialEq)]
+struct HistoryStorage {
+    size: String,
+    points: i32,
+    events: i32,
+    after: String,
+    saved: String,
+    removed: i32,
+    can_compact: bool,
+}
+
+fn history_storage(v: &Value) -> HistoryStorage {
+    let count = |key: &str| v[key].as_f64().filter(|n| n.is_finite()).map_or(0, |n| n.clamp(0.0, f64::from(i32::MAX)) as i32);
+    HistoryStorage {
+        size: text(v, "sizeText").into(),
+        points: count("points"),
+        events: count("events"),
+        after: text(v, "afterSizeText").into(),
+        saved: text(v, "savedText").into(),
+        removed: count("removed"),
+        can_compact: flag(v, "canCompact"),
+    }
+}
+
+/// 그래프 틀 (`frameStart`~`frameEnd`, epoch 초). 없거나 거꾸로면 None
+fn history_frame(h: &Value) -> Option<(f64, f64)> {
+    let at = |key: &str| h[key].as_f64().filter(|t| t.is_finite() && *t > 0.0);
+    let (start, end) = (at("frameStart")?, at("frameEnd")?);
+    (end > start).then_some((start, end))
+}
+
+/// 기록 페이지를 다시 그릴지 가르는 값: 기록, 마일스톤 표시 설정, 보관 설정, 돌아갈 기간, 언어
+#[derive(Debug, Default, PartialEq)]
+struct HistoryFingerprint {
+    history: Value,
+    milestones: [Option<bool>; 4],
+    retention: Value,
+    zoom_back: &'static str,
+    english: bool,
+}
+
+const MILESTONE_PREFS: [&str; 4] = ["historyMsReset", "historyMsRefill", "historyMsCoupon", "historyMsAlerts"];
+
+thread_local! {
+    /// 마지막으로 그린 기록 페이지의 값 (같으면 다시 계산·대입하지 않음)
+    static LAST_HISTORY: std::cell::RefCell<Option<HistoryFingerprint>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 지난번과 같은 기록이면 false. 다르면 새 값을 기억하고 true (복사는 바뀌었을 때만)
+fn history_changed(last: &mut Option<HistoryFingerprint>, state: &Value, zoom_back: &'static str, english: bool) -> bool {
+    let h = &state["history"];
+    let prefs = &state["prefs"];
+    let milestones = MILESTONE_PREFS.map(|key| prefs[key].as_bool());
+    let retention = &prefs["historyRetention"];
+    if let Some(prev) = last.as_ref() {
+        if prev.history == *h && prev.milestones == milestones && prev.retention == *retention && prev.zoom_back == zoom_back && prev.english == english {
+            return false;
+        }
+    }
+    *last = Some(HistoryFingerprint { history: h.clone(), milestones, retention: retention.clone(), zoom_back, english });
+    true
+}
+
+/// 그리기 명령이 바뀌었을 때만 Slint에 넣음 (같은 Path를 다시 넣으면 소프트웨어 렌더러가 다시 그림)
+fn changed_path(current: &SharedString, next: String) -> Option<SharedString> {
+    (current.as_str() != next).then(|| next.into())
+}
+
+/// 기록 페이지 (본체가 계산한 값). 꺼져 있으면 켜기 안내만
+fn apply_history(view: &SettingsView, state: &Value) {
+    let zoom_back = ZOOM_BACK.get().map_or("", |back| back.range.key());
+    let english = usagi_core::i18n::lang() == usagi_core::i18n::Lang::En;
+    if !LAST_HISTORY.with_borrow_mut(|last| history_changed(last, state, zoom_back, english)) {
+        return;
+    }
+    let h = &state["history"];
+    let prefs = &state["prefs"];
+    let g = view.global::<History>();
+    g.set_on(flag(h, "enabled"));
+    g.set_stored(flag(h, "stored"));
+    let range = text(h, "range");
+    g.set_range(range_index(range));
+    g.set_retention(retention_index(h, prefs));
+    let storage = history_storage(&h["storage"]);
+    g.set_storage_size(storage.size.into());
+    g.set_storage_points(storage.points);
+    g.set_storage_events(storage.events);
+    g.set_storage_after(storage.after.into());
+    g.set_storage_saved(storage.saved.into());
+    g.set_storage_removed(storage.removed);
+    g.set_storage_can_compact(storage.can_compact);
+    // 그래프 틀 (epoch 초, f64 그대로 여기에만 둠: Slint float는 32비트라 10자리 시각이 뭉개짐)
+    let frame = history_frame(h);
+    HISTORY_FRAME.set(frame.map(|(start, end)| HistoryFrame { start, end, range: RangeKey::of(range) }));
+    g.set_zoomable(frame.is_some());
+    // 확대해서 온 직접 지정이면 돌아갈 기간 (기간을 직접 바꾸면 lib.rs에서 잊음)
+    g.set_zoom_back(zoom_back.into());
+    let left = flag(h, "left");
+    g.set_left(left);
+    g.set_account(text(h, "account").into());
+    g.set_provider(text(h, "provider").into());
+    g.set_meter(text(h, "meter").into());
+    // 마일스톤 표시 (기본 켜짐)
+    let on = |key: &str| prefs[key].as_bool().unwrap_or(true);
+    g.set_ms_reset(on("historyMsReset"));
+    g.set_ms_refill(on("historyMsRefill"));
+    g.set_ms_coupon(on("historyMsCoupon"));
+    g.set_ms_alerts(on("historyMsAlerts"));
+    // 단추 글자 폭 칸을 단추 수에 맞춘 뒤 단추를 바꿈 (화면이 새 단추의 폭을 그 칸에 씀)
+    g.set_account_widths(sized(g.get_account_widths(), list(&h["accounts"]).len()));
+    g.set_meter_widths(sized(g.get_meter_widths(), list(&h["meters"]).len()));
+    g.set_accounts(rows(g.get_accounts(), list(&h["accounts"]).iter().map(|a| HistoryChoice {
+        key: text(a, "id").into(),
+        label: text(a, "name").into(),
+        provider: text(a, "provider").into(),
+        has: flag(a, "has"),
+    }).collect()));
+    g.set_meters(rows(g.get_meters(), list(&h["meters"]).iter().map(|m| HistoryChoice {
+        key: text(m, "key").into(),
+        label: text(m, "label").into(),
+        provider: SharedString::new(),
+        has: true,
+    }).collect()));
+    g.set_has_data(flag(h, "hasData"));
+    g.set_empty(text(h, "empty").into());
+    g.set_span(text(h, "span").into());
+    g.set_kpis(rows(g.get_kpis(), list(&h["kpis"]).iter().map(|k| HistoryKpi {
+        label: text(k, "label").into(),
+        value: text(k, "value").into(),
+        unit: text(k, "unit").into(),
+        sub: text(k, "sub").into(),
+        tone: text(k, "tone").into(),
+    }).collect()));
+    let hits = history_hits(h);
+    let mut samples: Vec<HistoryCell> = list(&h["samples"]).iter().map(history_cell).collect();
+    attach_hit_tips(&mut samples, &hits);
+    let cuts: Vec<(f32, usize)> = list(&h["drops"])
+        .iter()
+        .filter_map(|d| Some((number(d, "at").clamp(0.0, 1.0), usize::try_from(d["cut"].as_u64()?).ok()?)))
+        .collect();
+    let paths = line_paths(&samples, &cuts, left);
+    // 빈칸: 앞뒤 점 가운데까지 (선이 끊기는 곳과 맞게)
+    g.set_gaps(rows(g.get_gaps(), gap_bands(&samples)));
+    if let Some(line) = changed_path(&g.get_line(), paths.line) {
+        g.set_line(line);
+    }
+    if let Some(area) = changed_path(&g.get_area(), paths.area) {
+        g.set_area(area);
+    }
+    if let Some(bridge) = changed_path(&g.get_bridge(), paths.bridge) {
+        g.set_bridge(bridge);
+    }
+    if let Some(drops) = changed_path(&g.get_drops(), paths.drops) {
+        g.set_drops(drops);
+    }
+    g.set_drop_dots(rows(g.get_drop_dots(), paths.dots));
+    g.set_samples(rows(g.get_samples(), samples));
+    g.set_markers(rows(g.get_markers(), list(&h["markers"]).iter().map(|m| HistoryMark {
+        at: number(m, "at").clamp(0.0, 1.0),
+        kind: text(m, "kind").into(),
+    }).collect()));
+    g.set_alert_lines(rows(g.get_alert_lines(), list(&h["alertLines"]).iter().map(|l| HistoryLine {
+        at: number(l, "at").clamp(0.0, 100.0),
+        label: text(l, "label").into(),
+        warn: flag(l, "warn"),
+        default: flag(l, "default"),
+    }).collect()));
+    g.set_ticks(rows(g.get_ticks(), list(&h["ticks"]).iter().map(|t| HistoryTick { label: text(t, "label").into(), at: number(t, "at").clamp(0.0, 1.0) }).collect()));
+    g.set_now_at(h["nowAt"].as_f64().filter(|a| (0.0..=1.0).contains(a)).map_or(-1.0, |a| a as f32));
+    g.set_cycles(rows(g.get_cycles(), list(&h["cycles"]).iter().map(history_cycle).collect()));
+    g.set_hits(rows(g.get_hits(), hits));
+    let (peak_at, peak_val) = history_peak(h);
+    g.set_peak_at(peak_at);
+    g.set_peak_val(peak_val);
+    // 직접 지정 고르기 (직접 지정일 때만 목록이 옴)
+    let custom = &h["custom"];
+    g.set_days(rows(g.get_days(), strings(&custom["days"])));
+    g.set_start_hours(rows(g.get_start_hours(), strings(&custom["startHours"])));
+    g.set_end_hours(rows(g.get_end_hours(), strings(&custom["endHours"])));
+    g.set_from_day(index(custom, "fromDay"));
+    g.set_from_hour(index(custom, "fromHour"));
+    g.set_to_day(index(custom, "toDay"));
+    g.set_to_hour(index(custom, "toHour").max(1));
+}
+
+/// 기록이 없는 구간 (지나간 시간만, 0~1). 아직 오지 않은 시간은 비워 둠.
+/// 앞뒤에 값이 있으면 그 점의 가운데까지 (선이 끊기는 곳과 맞게), 아니면 칸 경계
+fn gap_bands(cells: &[HistoryCell]) -> Vec<HistoryBand> {
+    let n = cells.len();
+    let band = |from: usize, to: usize| {
+        let start = if from > 0 && cells[from - 1].has { from as f32 - 0.5 } else { from as f32 };
+        let end = if to < n && cells[to].has { to as f32 + 0.5 } else { to as f32 };
+        HistoryBand { from: start / n as f32, to: end / n as f32 }
+    };
+    let mut bands = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, cell) in cells.iter().enumerate() {
+        let missing = !cell.has && !cell.future;
+        match (missing, start) {
+            (true, None) => start = Some(i),
+            (false, Some(from)) => {
+                bands.push(band(from, i));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = start {
+        bands.push(band(from, n));
+    }
+    bands
+}
+
+/// 선 그래프 그리기 명령 (가로 = 점 번호 + 0.5, 세로 = 100 - 값): 선, 아래 영역, 빈칸 앞뒤를 잇는 점선, 리셋 낙차 점선과 그 점들
+#[derive(Debug, Default, PartialEq)]
+struct LinePaths {
+    line: String,
+    area: String,
+    bridge: String,
+    drops: String,
+    dots: Vec<HistoryDot>,
+}
+
+/// 값이 없는 칸에서 선이 끊기고, 홀로 있는 점은 짧은 가로선. 빈칸은 같은 주기 안에서만 점선으로 이음.
+/// `cuts`(리셋 경계: 가로 위치 0~1, 새 주기의 첫 점 번호)마다 톱니처럼: 끝난 주기는 경계까지 마지막 값 그대로 가서
+/// 기준선(사용량 0%, `left`면 남은 양 100%)까지 점선으로 내려오고, 새 주기는 경계의 기준선에서 시작.
+/// - 주기마다 끊어 그릴 때 (`cuts`가 있음): 빈칸이 리셋에 걸쳐 있으면 점선으로 잇지 않음 (앞 주기 값과 새 주기 값을 잇지 않게)
+/// - 추이만 그릴 때 (`cuts`가 비어 있음, 7일·30일 × 5시간): 점이 여러 주기의 최고값 추이라 빈칸은 리셋과 상관없이 점선으로 이음.
+///   일부러 그렇게 둠 (리셋마다 끊으면 5시간 창에서 5시간 넘는 빈칸은 점선으로 이어질 수 없음)
+fn line_paths(cells: &[HistoryCell], cuts: &[(f32, usize)], left: bool) -> LinePaths {
+    use std::fmt::Write;
+    let n = cells.len() as f32;
+    let base = if left { 0.0 } else { 100.0 };
+    let mut out = LinePaths::default();
+    let mut run: Vec<(f32, f32)> = Vec::new();
+    let mut before: Option<(f32, f32)> = None;
+    let flush = |run: &mut Vec<(f32, f32)>, out: &mut LinePaths| {
+        let points: Vec<(f32, f32)> = match run.as_slice() {
+            [] => return,
+            [(x, y)] => vec![(x - 0.35, *y), (x + 0.35, *y)],
+            many => many.to_vec(),
+        };
+        let (first, last) = (points[0], points[points.len() - 1]);
+        let _ = write!(out.area, "M {:.2} 100 ", first.0);
+        for (i, (x, y)) in points.iter().enumerate() {
+            let _ = write!(out.line, "{} {x:.2} {y:.2} ", if i == 0 { "M" } else { "L" });
+            let _ = write!(out.area, "L {x:.2} {y:.2} ");
+        }
+        let _ = write!(out.area, "L {:.2} 100 Z ", last.0);
+        run.clear();
+    };
+    let mut next = 0;
+    for (i, cell) in cells.iter().enumerate() {
+        while next < cuts.len() && cuts[next].1 <= i {
+            let x = cuts[next].0 * n;
+            next += 1;
+            match run.last().copied() {
+                // 끝난 주기: 경계까지 마지막 값 그대로, 기준선까지 낙차. 뒤가 빈칸이면 새 주기는 기준선에서 이어짐
+                Some((_, y)) => {
+                    run.push((x, y));
+                    flush(&mut run, &mut out);
+                    let _ = write!(out.drops, "M {x:.2} {y:.2} L {x:.2} {base:.2} ");
+                    out.dots.push(HistoryDot { x: x / n, value: 100.0 - y, filled: false });
+                    out.dots.push(HistoryDot { x: x / n, value: 100.0 - base, filled: true });
+                    before = Some((x, base));
+                }
+                // 경계 앞이 빈칸: 다른 주기와 잇지 않음
+                None => before = None,
+            }
+            if cell.has {
+                run.push((x, base));
+            }
+        }
+        if !cell.has {
+            if let Some(&end) = run.last() {
+                before = Some(end);
+            }
+            flush(&mut run, &mut out);
+            continue;
+        }
+        let point = (i as f32 + 0.5, 100.0 - cell.peak.clamp(0.0, 100.0));
+        if run.is_empty() {
+            if let Some((x, y)) = before {
+                let _ = write!(out.bridge, "M {x:.2} {y:.2} L {:.2} {:.2} ", point.0, point.1);
+            }
+        }
+        run.push(point);
+    }
+    // 마지막 점 뒤의 경계: 끝난 주기만 경계까지 가서 낙차
+    for (at, _) in &cuts[next..] {
+        let x = at * n;
+        if let Some((_, y)) = run.last().copied() {
+            run.push((x, y));
+            flush(&mut run, &mut out);
+            let _ = write!(out.drops, "M {x:.2} {y:.2} L {x:.2} {base:.2} ");
+            out.dots.push(HistoryDot { x: x / n, value: 100.0 - y, filled: false });
+            out.dots.push(HistoryDot { x: x / n, value: 100.0 - base, filled: true });
+        }
+    }
+    flush(&mut run, &mut out);
+    for text in [&mut out.line, &mut out.area, &mut out.bridge, &mut out.drops] {
+        let trimmed = text.trim_end().len();
+        text.truncate(trimmed);
+    }
+    out
 }
 
 /// 내려받기·임시 폴더에서 실행 중일 때 등록하지 않는 것과 이유, 옮기는 방법 (없으면 빈 글자)
@@ -766,6 +1278,169 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn cell(peak: f32, has: bool, future: bool) -> HistoryCell {
+        HistoryCell { peak, has, future, ..Default::default() }
+    }
+
+    #[test]
+    fn history_line_breaks_at_gaps_and_bridges_them() {
+        let cells = [cell(10.0, true, false), cell(20.0, true, false), cell(0.0, false, false), cell(0.0, false, false), cell(50.0, true, false), cell(0.0, false, true)];
+        let paths = line_paths(&cells, &[], false);
+        assert_eq!(paths.line, "M 0.50 90.00 L 1.50 80.00 M 4.15 50.00 L 4.85 50.00", "홀로 있는 점은 짧은 가로선");
+        assert_eq!(paths.area, "M 0.50 100 L 0.50 90.00 L 1.50 80.00 L 1.50 100 Z M 4.15 100 L 4.15 50.00 L 4.85 50.00 L 4.85 100 Z");
+        assert_eq!(paths.bridge, "M 1.50 80.00 L 4.50 50.00", "빈칸 앞뒤 값만 이음");
+        assert_eq!((paths.drops.as_str(), paths.dots.len()), ("", 0), "리셋이 없으면 낙차 없음");
+        assert_eq!(gap_bands(&cells).len(), 1, "아직 오지 않은 시간은 빈칸으로 보지 않음");
+        assert_eq!(line_paths(&[], &[], false), LinePaths::default());
+        assert!(gap_bands(&[]).is_empty());
+    }
+
+    #[test]
+    fn line_gaps_meet_the_neighbor_points() {
+        let cells = [cell(10.0, true, false), cell(20.0, true, false), cell(0.0, false, false), cell(0.0, false, false), cell(50.0, true, false), cell(0.0, false, true)];
+        let line = gap_bands(&cells);
+        assert_eq!((line[0].from, line[0].to), (1.5 / 6.0, 4.5 / 6.0), "선이 끊기는 점 가운데부터 다시 시작하는 점 가운데까지");
+        // 앞뒤에 값이 없으면 (처음·끝) 칸 경계
+        let edges = gap_bands(&[cell(0.0, false, false), cell(5.0, true, false), cell(0.0, false, false)]);
+        assert_eq!(edges.iter().map(|b| (b.from, b.to)).collect::<Vec<_>>(), [(0.0, 1.5 / 3.0), (1.5 / 3.0, 1.0)]);
+        // 빈칸 뒤가 아직 오지 않은 시간이면 그 칸 경계까지
+        let future = gap_bands(&[cell(5.0, true, false), cell(0.0, false, false), cell(0.0, false, true)]);
+        assert_eq!(future.iter().map(|b| (b.from, b.to)).collect::<Vec<_>>(), [(0.5 / 3.0, 2.0 / 3.0)]);
+    }
+
+    #[test]
+    fn history_ranges_retention_and_frame_read_with_safe_defaults() {
+        for (key, index) in [("cycle", 0), ("24h", 1), ("7d", 2), ("30d", 3), ("custom", 4), ("90d", 5), ("1y", 5), ("all", 5), ("", 1), ("??", 1)] {
+            assert_eq!(range_index(key), index, "{key}");
+        }
+        for key in ["cycle", "24h", "7d", "30d", "90d", "1y", "all", "custom"] {
+            assert_eq!(RangeKey::of(key).key(), key);
+        }
+        assert!(RangeKey::of("all").drills_into_days() && !RangeKey::of("24h").drills_into_days() && !RangeKey::of("custom").drills_into_days());
+        let none = json!({});
+        assert_eq!(retention_index(&none, &none), 0, "모르면 30일");
+        assert_eq!(retention_index(&json!({"retention": "1y"}), &json!({"historyRetention": "90d"})), 2, "기록 값이 먼저");
+        assert_eq!(retention_index(&none, &json!({"historyRetention": "90d"})), 1);
+        assert_eq!(retention_index(&json!({"retention": "all"}), &none), 3);
+        assert_eq!(retention_index(&json!({"retention": "x"}), &json!({"historyRetention": "all"})), 3, "모르는 글자는 설정으로");
+        for (days, index) in [(30, 0), (90, 1), (365, 2), (0, 3), (1000, 3)] {
+            assert_eq!(retention_index(&json!({"retention": days}), &none), index, "{days}일");
+        }
+        // 그래프 틀: f64 그대로, 없거나 거꾸로면 없음
+        assert_eq!(history_frame(&json!({"frameStart": 1_796_900_000.0, "frameEnd": 1_797_504_800.0})), Some((1_796_900_000.0, 1_797_504_800.0)));
+        assert_eq!(history_frame(&json!({"frameStart": 1_796_900_000})), None);
+        assert_eq!(history_frame(&json!({"frameStart": 10.0, "frameEnd": 5.0})), None);
+        assert_eq!(history_frame(&json!({"frameStart": -1, "frameEnd": -1})), None);
+    }
+
+    #[test]
+    fn history_redraws_only_when_its_inputs_change() {
+        let state = json!({"history": {"samples": [{"peak": 5}]}, "prefs": {"historyMsReset": true, "other": 1}});
+        let mut last = None;
+        assert!(history_changed(&mut last, &state, "", false), "처음은 그림");
+        assert!(!history_changed(&mut last, &state, "", false), "같은 값이면 건너뜀");
+        let other_pref = json!({"history": {"samples": [{"peak": 5}]}, "prefs": {"historyMsReset": true, "other": 2}});
+        assert!(!history_changed(&mut last, &other_pref, "", false), "기록과 상관없는 설정은 무시");
+        assert!(history_changed(&mut last, &other_pref, "7d", false), "돌아갈 기간");
+        assert!(history_changed(&mut last, &other_pref, "7d", true), "언어");
+        let ms_off = json!({"history": {"samples": [{"peak": 5}]}, "prefs": {"historyMsReset": false}});
+        assert!(history_changed(&mut last, &ms_off, "7d", true), "마일스톤 표시");
+        let new_sample = json!({"history": {"samples": [{"peak": 6}]}, "prefs": {"historyMsReset": false}});
+        assert!(history_changed(&mut last, &new_sample, "7d", true), "새 기록");
+        assert!(!history_changed(&mut last, &new_sample, "7d", true));
+
+        let current = SharedString::from("M 0 0");
+        assert_eq!(changed_path(&current, "M 0 0".into()), None, "같은 선은 다시 넣지 않음");
+        assert_eq!(changed_path(&current, "M 1 0".into()), Some(SharedString::from("M 1 0")));
+    }
+
+    #[test]
+    fn storage_preview_reads_with_safe_defaults() {
+        let s = history_storage(&json!({"sizeText": "1.72 MB", "points": 5120, "events": 42, "afterSizeText": "0.41 MB", "savedText": "1.31 MB 줄어듦", "removed": 3900, "canCompact": true}));
+        assert_eq!(s, HistoryStorage { size: "1.72 MB".into(), points: 5120, events: 42, after: "0.41 MB".into(), saved: "1.31 MB 줄어듦".into(), removed: 3900, can_compact: true });
+        assert_eq!(history_storage(&Value::Null), HistoryStorage::default(), "예전 본체: 빈 값");
+        assert_eq!(history_storage(&json!({"points": -5, "removed": 1e12, "canCompact": "yes"})), HistoryStorage { points: 0, removed: i32::MAX, ..HistoryStorage::default() });
+    }
+
+    #[test]
+    fn resets_draw_a_sawtooth_and_bridges_stay_inside_a_cycle() {
+        // 10 → 50 → 90%, 리셋(3/8 위치, 새 주기 첫 점 3), 0 → 20%, 빈칸 둘, 40%
+        let cells = [
+            cell(10.0, true, false), cell(50.0, true, false), cell(90.0, true, false), cell(0.0, true, false), cell(20.0, true, false),
+            cell(0.0, false, false), cell(0.0, false, false), cell(40.0, true, false),
+        ];
+        let paths = line_paths(&cells, &[(0.375, 3)], false);
+        assert_eq!(paths.line, "M 0.50 90.00 L 1.50 50.00 L 2.50 10.00 L 3.00 10.00 M 3.00 100.00 L 3.50 100.00 L 4.50 80.00 M 7.15 60.00 L 7.85 60.00",
+            "끝난 주기는 경계까지 마지막 값, 새 주기는 경계의 0%에서");
+        assert_eq!(paths.drops, "M 3.00 10.00 L 3.00 100.00", "경계에서 기준선까지 점선");
+        assert_eq!(paths.dots, [HistoryDot { x: 0.375, value: 90.0, filled: false }, HistoryDot { x: 0.375, value: 0.0, filled: true }]);
+        assert_eq!(paths.bridge, "M 4.50 80.00 L 7.50 60.00", "같은 주기 안의 빈칸만 이음");
+        // 남은 양: 기준선은 100%
+        let left = [cell(90.0, true, false), cell(10.0, true, false), cell(100.0, true, false), cell(80.0, true, false)];
+        let paths = line_paths(&left, &[(0.5, 2)], true);
+        assert_eq!(paths.line, "M 0.50 10.00 L 1.50 90.00 L 2.00 90.00 M 2.00 0.00 L 2.50 0.00 L 3.50 20.00");
+        assert_eq!(paths.drops, "M 2.00 90.00 L 2.00 0.00");
+        assert_eq!(paths.dots[1], HistoryDot { x: 0.5, value: 100.0, filled: true });
+    }
+
+    #[test]
+    fn no_bridge_across_a_reset_hidden_in_a_gap() {
+        // 값 → 빈칸 → (리셋) → 새 주기: 앞 주기와 잇지 않고 새 주기는 경계의 0%에서
+        let cells = [cell(10.0, true, false), cell(50.0, true, false), cell(0.0, false, false), cell(0.0, false, false), cell(30.0, true, false), cell(40.0, true, false)];
+        let paths = line_paths(&cells, &[(4.0 / 6.0, 4)], false);
+        assert_eq!(paths.bridge, "");
+        assert_eq!(paths.drops, "", "끝난 주기의 마지막 값을 모르면 낙차 없음");
+        assert!(paths.line.ends_with("M 4.00 100.00 L 4.50 70.00 L 5.50 60.00"), "{}", paths.line);
+        // 리셋 바로 뒤가 빈칸: 낙차를 그리고, 새 주기는 기준선에서 다음 값까지 이음 (같은 주기)
+        let cells = [cell(10.0, true, false), cell(50.0, true, false), cell(0.0, false, false), cell(30.0, true, false)];
+        let paths = line_paths(&cells, &[(0.5, 2)], false);
+        assert_eq!(paths.drops, "M 2.00 50.00 L 2.00 100.00");
+        assert_eq!(paths.bridge, "M 2.00 100.00 L 3.50 70.00");
+        // 마지막 점 뒤의 경계: 끝난 주기만 경계까지
+        let paths = line_paths(&[cell(10.0, true, false), cell(60.0, true, false)], &[(1.0, 2)], false);
+        assert_eq!(paths.line, "M 0.50 90.00 L 1.50 40.00 L 2.00 40.00");
+        assert_eq!(paths.drops, "M 2.00 40.00 L 2.00 100.00");
+    }
+
+    #[test]
+    fn a_gap_straddling_a_reset_is_bridged_only_in_trend_mode() {
+        // 50% → 빈칸 셋 (그 가운데 3.3에서 리셋, 새 주기 첫 점 3) → 30% → 빈칸 → 40%
+        let cells = [
+            cell(10.0, true, false), cell(50.0, true, false), cell(0.0, false, false), cell(0.0, false, false), cell(0.0, false, false),
+            cell(30.0, true, false), cell(0.0, false, false), cell(40.0, true, false),
+        ];
+        let n = cells.len() as f32;
+        // 주기마다 끊어 그림: 리셋에 걸친 빈칸은 잇지 않고, 새 주기 안의 빈칸만 이음. 끝난 주기의 끝을 모르니 낙차도 없음
+        let split = line_paths(&cells, &[(3.3 / n, 3)], false);
+        assert_eq!(split.bridge, "M 5.50 70.00 L 7.50 60.00", "다른 주기의 값을 잇지 않음");
+        assert!(!split.bridge.contains("1.50 50.00"), "앞 주기의 마지막 값에서 나가는 점선 없음");
+        assert_eq!((split.drops.as_str(), split.dots.len()), ("", 0));
+        assert_eq!(split.line, "M 0.50 90.00 L 1.50 50.00 M 5.15 70.00 L 5.85 70.00 M 7.15 60.00 L 7.85 60.00");
+        // 추이만: 같은 빈칸이라도 이음 (일부러)
+        let trend = line_paths(&cells, &[], false);
+        assert_eq!(trend.bridge, "M 1.50 50.00 L 5.50 70.00 M 5.50 70.00 L 7.50 60.00");
+        // 리셋이 빈칸 끝 칸에 있어도 (새 주기 첫 점이 빈칸) 앞 주기와 잇지 않음
+        let late = line_paths(&cells, &[(4.6 / n, 5)], false);
+        assert!(!late.bridge.contains("1.50 50.00"), "{}", late.bridge);
+    }
+
+    #[test]
+    fn pill_width_slots_follow_the_number_of_pills() {
+        // 처음: 0으로 채운 새 칸 (16개 넘어도)
+        let widths = sized(ModelRc::default(), 20);
+        assert_eq!(widths.row_count(), 20);
+        widths.set_row_data(19, 80.0);
+        widths.set_row_data(3, 40.0);
+        // 늘면 잰 폭은 그대로 두고 뒤에 0, 줄면 뒤에서 버림 (같은 모델)
+        let grown = sized(widths.clone(), 25);
+        assert_eq!((grown.row_count(), grown.row_data(19), grown.row_data(24)), (25, Some(80.0), Some(0.0)));
+        let shrunk = sized(grown, 4);
+        assert_eq!(shrunk.iter().collect::<Vec<_>>(), [0.0, 0.0, 0.0, 40.0]);
+        assert_eq!(widths.row_count(), 4, "같은 모델을 고침 (화면이 쓴 폭이 이어짐)");
+        // 20개도 줄마다 들어가는 만큼 (60 + 6 + 60 + 6 + 60 = 192 ≤ 200: 세 개씩)
+        assert_eq!(crate::chip_rows(&[60.0; 20], 200.0, 200.0, 6.0), [0, 3, 6, 9, 12, 15, 18, 20]);
+    }
+
     #[test]
     fn alert_chips_fill_each_row() {
         assert_eq!(crate::chip_rows(&[], 100.0, 136.0, 6.0), [0, 0]);
@@ -809,6 +1484,9 @@ mod tests {
     fn tabs_number_only_accounts_that_would_look_the_same() {
         let a = |provider: &str, label: &str| json!({"provider": provider, "label": label});
         assert_eq!(tab_names(&[a("claude", ""), a("codex", ""), a("claude", "회사"), a("claude", "")]), ["Claude 1", "Codex", "회사", "Claude 2"]);
+        let all = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"].map(|p| a(p, ""));
+        assert_eq!(tab_names(&all), ["Claude", "Codex", "Antigravity", "Copilot", "Cursor", "Grok", "Gemini"]);
+        assert_eq!(tab_names(&[a("gemini", ""), a("gemini", ""), a("grok", "")]), ["Gemini 1", "Gemini 2", "Grok"]);
     }
 
     #[test]
@@ -817,6 +1495,57 @@ mod tests {
         assert_eq!(login_provider("antigravity-2"), "antigravity");
         assert_eq!(login_provider("codex"), "codex");
         assert_eq!(login_provider("claude-1"), "claude");
+        for p in ["copilot", "cursor", "grok", "gemini"] {
+            assert_eq!(login_provider(p), p);
+            assert_eq!(login_provider(&format!("{p}-3")), p);
+        }
+        assert_eq!(login_provider("claude"), "claude");
+        assert_eq!(login_provider(""), "claude", "모르는 id는 Claude");
+    }
+
+    #[test]
+    fn hit_tips_land_in_the_cell_that_holds_the_dot() {
+        let hit = |at: f32, tip: &str| HistoryHit { at, tip: tip.into() };
+        let mut cells = vec![cell(0.0, true, false); 4];
+        attach_hit_tips(&mut cells, &[hit(0.3, "A"), hit(1.0, "C"), hit(0.8, "")]);
+        let tips: Vec<String> = cells.iter().map(|c| c.hit_tip.to_string()).collect();
+        assert_eq!(tips, ["", "A", "", "C"], "1.0은 마지막 칸, 빈 말풍선은 무시");
+        // 넓은 칸 하나에 두 주기의 한도 도달: 둘 다 줄을 나눠 표시, 같은 글자는 한 번
+        attach_hit_tips(&mut cells, &[hit(0.3, "A"), hit(0.45, "B"), hit(0.4, "A")]);
+        assert_eq!(cells[1].hit_tip, "A\nB");
+        assert!(cells[0].hit_tip.is_empty() && cells[3].hit_tip.is_empty(), "다시 붙이면 예전 말풍선은 지움");
+        attach_hit_tips(&mut cells, &[]);
+        assert!(cells.iter().all(|c| c.hit_tip.is_empty()), "점이 없어지면 말풍선도 지움");
+        attach_hit_tips(&mut [], &[hit(0.5, "A")]);
+    }
+
+    #[test]
+    fn history_hits_peak_and_cycle_spans_read_with_safe_defaults() {
+        let h = json!({
+            "hits": [{"at": 0.25, "tip": "12월 9일 오후 3시 한도 도달"}, {"at": 1.4, "tip": ""}, {"at": -0.2}],
+            "peakAt": 0.6, "peakVal": 97.5,
+        });
+        let hits = history_hits(&h);
+        assert_eq!(hits.iter().map(|x| x.at).collect::<Vec<_>>(), [0.25, 1.0, 0.0], "위치는 0~1로");
+        assert_eq!(hits[0].tip, "12월 9일 오후 3시 한도 도달");
+        assert_eq!(hits[2].tip, "", "말풍선이 없으면 빈 글자");
+        assert_eq!(history_peak(&h), (0.6, 97.5));
+        assert_eq!(history_peak(&json!({"peakAt": 2.0, "peakVal": 140.0})), (1.0, 100.0), "범위 밖은 안으로");
+        // 예전 본체 (새 값이 없음): 빈 목록과 -1
+        let old = json!({"cycles": [{"period": "12월 1일 ~ 12월 8일", "peak": 80.0, "hit": true}]});
+        assert!(history_hits(&old).is_empty());
+        assert_eq!(history_peak(&old), (-1.0, -1.0));
+        assert_eq!(history_peak(&json!({"peakAt": 0.5})), (-1.0, -1.0), "값 하나만 있으면 표시 안 함");
+        assert_eq!(history_peak(&json!({"peakAt": null, "peakVal": "x"})), (-1.0, -1.0));
+        let cycle = history_cycle(&old["cycles"][0]);
+        assert_eq!((cycle.start_at, cycle.end_at, cycle.peak, cycle.hit), (-1.0, -1.0, 80.0, true));
+        let cycle = history_cycle(&json!({"period": "이번 주기", "ongoing": true, "startAt": 0.4, "endAt": 1.2}));
+        assert_eq!((cycle.start_at, cycle.end_at, cycle.ongoing), (0.4, 1.0, true));
+        // 본체는 보는 기간 밖의 주기에 -1을 보냄
+        let outside = history_cycle(&json!({"startAt": -1.0, "endAt": -1.0}));
+        assert_eq!((outside.start_at, outside.end_at), (-1.0, -1.0));
+        assert_eq!(history_peak(&json!({"peakAt": -1.0, "peakVal": -1.0})), (-1.0, -1.0), "-1은 0으로 바꾸지 않음");
+        assert_eq!(history_cycle(&json!({"startAt": 0.0, "endAt": 0.5})).start_at, 0.0, "왼쪽 끝에서 시작하는 주기");
     }
 
     #[test]

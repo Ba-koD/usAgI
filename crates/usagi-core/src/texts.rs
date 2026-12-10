@@ -71,7 +71,15 @@ pub fn short_meter_label(label: &str) -> String {
     };
     match label.rsplit_once(' ') {
         None => window(label),
-        Some((group, w)) => format!("{}{}{}", initials(group), if group.contains('·') { " " } else { "" }, window(w)),
+        Some((group, w)) => {
+            let short = match group.to_ascii_lowercase().as_str() {
+                "copilot" => "Cp", "premium" => "Pr", "chat" => "Ch", "completions" => "Co",
+                "cursor" => "Cu", "auto" => "Au", "api" => "Ap", "grok" => "Gk",
+                "gemini" => "Gm", "gemini pro" => "GP", "gemini flash" => "GF", "gemini lite" => "GL",
+                _ => return format!("{}{}{}", initials(group), if group.contains('·') { " " } else { "" }, window(w)),
+            };
+            format!("{short}{}", window(w))
+        }
     }
 }
 
@@ -161,8 +169,57 @@ pub fn fmt_hm(seconds: f64) -> String {
 
 /// 영어 시각: 4:20 PM / 12:05 AM
 fn clock_en(hour: u32, minute: u32) -> String {
-    let h12 = if hour % 12 == 0 { 12 } else { hour % 12 };
+    let h12 = if hour.is_multiple_of(12) { 12 } else { hour % 12 };
     format!("{h12}:{minute:02} {}", if hour < 12 { "AM" } else { "PM" })
+}
+
+/// 한국어 시각: 오후 4시 20분 / 오전 9시 / 자정 / 정오
+fn clock_ko(hour: u32, minute: u32) -> String {
+    match (hour, minute) {
+        (0, 0) => "자정".to_string(),
+        (12, 0) => "정오".to_string(),
+        (h, m) => {
+            let ampm = match h {
+                0 => "밤",
+                12 => "낮",
+                h if h < 12 => "오전",
+                _ => "오후",
+            };
+            let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+            if m == 0 {
+                format!("{ampm} {h12}시")
+            } else {
+                format!("{ampm} {h12}시 {m}분")
+            }
+        }
+    }
+}
+
+/// 지금 언어의 시각만: 오후 4시 20분 / 4:20 PM
+pub(crate) fn clock(hour: u32, minute: u32) -> String {
+    if crate::i18n::is_en() {
+        clock_en(hour, minute)
+    } else {
+        clock_ko(hour, minute)
+    }
+}
+
+/// 요일 한 글자: 목 / Thu (weekday: 월=0)
+pub(crate) fn weekday(weekday: u32) -> &'static str {
+    if crate::i18n::is_en() {
+        WD_EN[weekday as usize % 7]
+    } else {
+        WD[weekday as usize % 7]
+    }
+}
+
+/// 짧은 날짜: 12/4 / Dec 4
+pub(crate) fn short_date(t: &time::Parts) -> String {
+    if crate::i18n::is_en() {
+        format!("{} {}", MONTH_EN[(t.month as usize + 11) % 12], t.day)
+    } else {
+        format!("{}/{}", t.month, t.day)
+    }
 }
 
 /// 영어 날짜: Nov 25 (Wed)
@@ -192,24 +249,7 @@ pub fn fmt_clock(ts: f64, now: f64) -> String {
             _ => format!("{} {clock}", date_en(&t)),
         };
     }
-    let clock = match (t.hour, t.minute) {
-        (0, 0) => "자정".to_string(),
-        (12, 0) => "정오".to_string(),
-        (h, m) => {
-            let ampm = match h {
-                0 => "밤",
-                12 => "낮",
-                h if h < 12 => "오전",
-                _ => "오후",
-            };
-            let h12 = if h % 12 == 0 { 12 } else { h % 12 };
-            if m == 0 {
-                format!("{ampm} {h12}시")
-            } else {
-                format!("{ampm} {h12}시 {m}분")
-            }
-        }
-    };
+    let clock = clock_ko(t.hour, t.minute);
     match t.day_number() - n.day_number() {
         0 => clock,
         1 => format!("내일 {clock}"),
@@ -556,6 +596,10 @@ mod tests {
         assert_eq!(meter_label("5시간"), "5-hour");
         assert_eq!(meter_label("주간"), "Weekly");
         assert_eq!(meter_label("Fable 주간"), "Fable weekly");
+        assert_eq!(meter_label("Copilot 30일"), "Copilot 30-day");
+        assert_eq!(meter_label("Cursor 30일"), "Cursor 30-day");
+        assert_eq!(meter_label("Grok 주간"), "Grok weekly");
+        assert_eq!(meter_label("Gemini Pro 5시간"), "Gemini Pro 5-hour");
         assert_eq!(meter_label("Claude·GPT 5시간"), "Claude·GPT 5-hour");
         for (label, short) in [("5시간", "5h"), ("주간", "7d"), ("Fable 주간", "F7d"), ("Claude·GPT 5시간", "C/G 5h"), ("3시간", "3h"), ("2일", "2d")] {
             assert_eq!(short_meter_label(label), short);
@@ -603,5 +647,19 @@ mod tests {
     fn korean_labels_stay_as_stored() {
         assert_eq!(meter_label("3시간"), "3시간");
         assert_eq!(tired_notice("Codex", "주간", 0.8, None), ("사용량 알림".into(), "Codex 주간 한도의 80% 사용.".into()));
+    }
+
+    #[test]
+    fn provider_short_meter_labels_are_distinct() {
+        let labels = [
+            "Copilot 30일", "Premium 30일", "Chat 30일", "Completions 30일",
+            "Cursor 30일", "Auto 30일", "API 30일", "Grok 30일",
+            "Gemini Pro 30일", "Gemini Flash 30일", "Gemini Lite 30일",
+        ];
+        let short: std::collections::HashSet<_> = labels.iter().map(|label| short_meter_label(label)).collect();
+        assert_eq!(short.len(), labels.len(), "{short:?}");
+        assert_eq!(short_meter_label("Copilot 30일"), "Cp30d");
+        assert_eq!(short_meter_label("API 30일"), "Ap30d");
+        assert_eq!(short_meter_label("Gemini Flash 24시간"), "GF24h");
     }
 }

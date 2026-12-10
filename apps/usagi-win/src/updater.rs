@@ -1,6 +1,7 @@
 //! 자동 업데이트 (GitHub Releases).
 //!
 //! 1. 확인: `api.github.com/repos/<저장소>/releases/latest`의 태그를 지금 버전과 비교
+//!    (베타 포함이면 최근 릴리스 목록에서 가장 새 버전)
 //! 2. 받기: `usagi.exe`를 받아 릴리스 본문 또는 기존 첨부의 체크섬과 서명으로 검증 → exe 옆 `usagi.exe.new`
 //! 3. 적용: 실행 중인 exe는 이름은 바꿀 수 있으므로 `usagi.exe` → `usagi.exe.old`, `.new` → `usagi.exe`로 바꾸고
 //!    새 exe를 `--after-update <pid>`로 띄운 뒤 지금 프로세스는 종료.
@@ -15,9 +16,9 @@ pub use usagi_core::update::{Release, REPO};
 
 const ASSET: &str = "usagi.exe";
 
-/// 최신 릴리스 확인. 지금보다 새 버전이면 Some.
-pub fn check() -> Result<Option<Release>, String> {
-    usagi_core::update::check(ASSET)
+/// 최신 릴리스 확인. 지금보다 새 버전이면 Some. beta: 베타(미리보기) 릴리스도 받음
+pub fn check(beta: bool) -> Result<Option<Release>, String> {
+    usagi_core::update::check_with(ASSET, beta)
 }
 
 fn exe_path() -> Result<PathBuf, String> {

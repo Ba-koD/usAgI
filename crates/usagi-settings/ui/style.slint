@@ -231,6 +231,9 @@ export component NavItem inherits ClickTarget {
     in property <image> icon;
     in property <bool> active;
     in property <float> label-opacity;
+    // 꺼져 있는 기능: 아이콘을 흐리게, 오른쪽에 짧은 상태 글자
+    in property <bool> muted;
+    in property <string> badge;
     out property <color> tint: root.active ? Theme.accent : Theme.sub;
     animate tint { duration: 150ms; }
     label: text; height: 40px;
@@ -240,14 +243,19 @@ export component NavItem inherits ClickTarget {
     border-color: Theme.accent; border-width: self.focused ? 1px : 0px; border-radius: 8px;
     Image {
         x: 13px; width: 18px; height: 18px;
-        source: root.icon; colorize: root.tint;
+        source: root.icon; colorize: root.tint; opacity: root.muted && !root.active ? 0.5 : 1;
     }
     // 움직이는 아이콘은 icon을 비우고 여기에
     @children
     Text {
-        x: 44px; width: max(0px, parent.width - self.x - 8px); height: parent.height;
+        x: 44px; width: max(0px, parent.width - self.x - 8px - (root.badge != "" ? badge.width + 6px : 0px)); height: parent.height;
         opacity: root.label-opacity; overflow: clip;
         text: root.text; font-size: Theme.size-body;
-        color: root.active ? Theme.ink : Theme.sub; vertical-alignment: center; accessible-role: none;
+        color: root.active ? Theme.ink : root.muted ? Theme.faint : Theme.sub; vertical-alignment: center; accessible-role: none;
+    }
+    badge := Text {
+        x: parent.width - self.width - 10px; height: parent.height; visible: root.badge != "";
+        opacity: root.label-opacity;
+        text: root.badge; font-size: Theme.size-tiny; color: Theme.faint; vertical-alignment: center; accessible-role: none;
     }
 }

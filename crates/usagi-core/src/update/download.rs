@@ -1,5 +1,6 @@
 //! 업데이트 통신 (Windows·macOS 공통): 최신 릴리스 확인, 새 버전 파일과 검증 정보 받기.
 //!
+//! - 확인: 베타를 받지 않으면 `releases/latest` (응답이 가장 작음), 베타 포함이면 최근 릴리스 목록에서 가장 새 버전
 //! - 처음 주소는 GitHub(`api.github.com`, `github.com`)의 https만. 리다이렉트도 https만, 최대 5번
 //!   (GitHub이 릴리스 파일을 다른 서버로 넘김)
 //! - 리다이렉트마다 프록시를 다시 골라요 ([`crate::net`], PAC는 호스트마다 답이 다를 수 있음)
@@ -8,7 +9,7 @@
 //!
 //! 받은 파일을 어디에 두고 어떻게 바꿔 끼우는지는 플랫폼마다 달라서 각 앱의 updater가 해요.
 
-use super::{latest_api, parse_latest, Release, MAX_ASSET_BYTES, MAX_RELEASE_JSON_BYTES};
+use super::{latest_api, parse_latest, parse_releases, releases_api, Release, MAX_ASSET_BYTES, MAX_RELEASE_JSON_BYTES};
 use std::io::{Read, Write};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -43,15 +44,23 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
 });
 
 /// 최신 릴리스 확인. 지금보다 새 버전이고 이 플랫폼 파일(`asset`)이 있으면 Some.
+/// 베타는 지금 빌드가 베타일 때만 (설정을 따르려면 [`check_with`])
 pub fn check(asset: &str) -> Result<Option<Release>, String> {
-    latest(asset, crate::VERSION, &[])
+    check_with(asset, crate::version::is_prerelease(crate::VERSION))
 }
 
-fn latest(asset: &str, current: &str, headers: &[(&str, &str)]) -> Result<Option<Release>, String> {
+/// `include_prerelease`: 베타(미리보기) 릴리스도 받음 (설정 [`super::beta_updates`])
+pub fn check_with(asset: &str, include_prerelease: bool) -> Result<Option<Release>, String> {
+    newest(asset, crate::VERSION, include_prerelease, &[])
+}
+
+fn newest(asset: &str, current: &str, include_prerelease: bool, headers: &[(&str, &str)]) -> Result<Option<Release>, String> {
+    let url = if include_prerelease { releases_api(REPO) } else { latest_api(REPO) };
     let mut body = Vec::new();
-    let status = get(&latest_api(REPO), "application/vnd.github+json", headers, &mut body, MAX_RELEASE_JSON_BYTES, SMALL_TIMEOUT)?;
+    let status = get(&url, "application/vnd.github+json", headers, &mut body, MAX_RELEASE_JSON_BYTES, SMALL_TIMEOUT)?;
     match status {
-        200 => parse_latest(&body, current, REPO, asset),
+        200 if include_prerelease => parse_releases(&body, current, REPO, asset, true),
+        200 => parse_latest(&body, current, REPO, asset, false),
         404 => Err(crate::tr!("올라온 릴리스 없음", "No release published").into()),
         403 | 429 => Err(crate::tr!("GitHub 요청 한도 초과. 잠시 뒤 다시 확인", "GitHub request limit reached. Check again later").into()),
         s => Err(crate::tr!(format!("업데이트 서버 응답 오류 ({s})"), format!("Update server error ({s})"))),
@@ -353,7 +362,7 @@ mod tests {
     fn real_update_round_trip() -> u64 {
         let token = token_header();
         let headers: Vec<(&str, &str)> = token.iter().map(|t| ("Authorization", t.as_str())).collect();
-        let release = latest(platform_asset(), "0.0.0", &headers).expect("최신 릴리스 확인").expect("릴리스 있음");
+        let release = newest(platform_asset(), "0.0.0", false, &headers).expect("최신 릴리스 확인").expect("릴리스 있음");
         let mut file = tempfile::tempfile().unwrap();
         download(&release, &mut file).expect("새 버전 받기");
         use std::io::Seek;
@@ -368,6 +377,17 @@ mod tests {
     fn real_release_downloads_and_verifies() {
         let size = real_update_round_trip();
         assert!(size > 100 * 1024, "{size} bytes");
+    }
+
+    /// 실제 GitHub 릴리스 목록 (베타 포함 확인): 가장 새 버전은 최신 릴리스와 같거나 그보다 새 베타
+    #[test]
+    #[ignore = "네트워크: 개발 PC에서 직접 실행"]
+    fn real_release_list_includes_the_latest_release() {
+        let token = token_header();
+        let headers: Vec<(&str, &str)> = token.iter().map(|t| ("Authorization", t.as_str())).collect();
+        let latest = newest(platform_asset(), "0.0.0", false, &headers).expect("최신 릴리스 확인").expect("릴리스 있음");
+        let listed = newest(platform_asset(), "0.0.0", true, &headers).expect("릴리스 목록 확인").expect("릴리스 있음");
+        assert!(listed.version == latest.version || crate::version::is_newer(&listed.version, &latest.version), "{} / {}", listed.version, latest.version);
     }
 
     /// 시스템 설정을 건드리지 않고 프록시 경유를 확인 (개발 PC용): 환경 변수 프록시로 실제 업데이트

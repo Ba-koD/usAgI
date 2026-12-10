@@ -54,6 +54,28 @@ impl Connection {
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, result) = mpsc::channel();
         let worker_cancel = cancel.clone();
+        if matches!(provider, "copilot" | "cursor" | "grok" | "gemini") {
+            let profile = match provider {
+                "copilot" => if cfg!(windows) {
+                    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).map(|h| h.join("github-copilot"))
+                } else { crate::logs::home_dir().map(|h| h.join(".config/github-copilot")) },
+                "cursor" => crate::cursor::state_path().and_then(|p| p.parent().map(Path::to_path_buf)),
+                "grok" => crate::logs::home_dir().map(|h| h.join(".grok")),
+                "gemini" => crate::logs::home_dir().map(|h| h.join(".gemini")),
+                _ => None,
+            };
+            let available = match provider {
+                "copilot" => crate::copilot::has_credential() || login::cli_installed("copilot"),
+                "cursor" => profile.as_ref().is_some_and(|p| p.join("state.vscdb").is_file()) || crate::cursor::has_credential(),
+                "grok" => crate::grok::has_credential() || login::cli_installed("grok"),
+                "gemini" => crate::gemini_cli::has_credential() || login::cli_installed("gemini"),
+                _ => false,
+            };
+            let _ = tx.send(if available {
+                profile.map(|profile| Destination::Existing { profile, program: None }).ok_or_else(|| "Local profile unavailable".into())
+            } else { Ok(Destination::NeedsCli) });
+            return Ok(Self { provider, account_id, result, cancel, note: None });
+        }
         if provider == crate::antigravity::PROVIDER {
             // 로그인은 이 PC에 하나 (앱·CLI가 같이 씀): 카드도 하나이고 로그인된 계정을 따라감
             // 다시 로그인(카드의 로그인 버튼): 로그인 창(Antigravity 앱)을 열고 로그인하면 반영

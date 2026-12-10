@@ -1,6 +1,7 @@
 //! macOS 자동 업데이트 (GitHub Releases).
 //!
 //! 1. 확인: `api.github.com/repos/<저장소>/releases/latest`의 태그를 지금 버전과 비교
+//!    (베타 포함이면 최근 릴리스 목록에서 가장 새 버전)
 //! 2. 받기: `usAgI-mac.zip`을 받아 릴리스 본문 또는 기존 첨부의 체크섬과 서명으로 검증 후 임시 폴더에 풀기
 //!    (앱이 직접 쓴 파일이라 격리 표시가 없고, 적용할 때도 한 번 더 지움)
 //! 3. 적용: 지금 `.app`을 `.app.old`로 비켜 두고 새 `.app`을 그 자리에 놓은 뒤, 잠깐 뒤에 새 앱을 열고 종료
@@ -37,9 +38,9 @@ fn brew_has_bundle(cask: &Path, bundle: &Path) -> bool {
     }).is_some_and(|installed| installed == bundle)
 }
 
-/// 최신 릴리스 확인. 지금보다 새 버전이면 Some.
-pub fn check() -> Result<Option<Release>, String> {
-    usagi_core::update::check(ASSET)
+/// 최신 릴리스 확인. 지금보다 새 버전이면 Some. beta: 베타(미리보기) 릴리스도 받음
+pub fn check(beta: bool) -> Result<Option<Release>, String> {
+    usagi_core::update::check_with(ASSET, beta)
 }
 
 /// 지금 실행 중인 .app 묶음

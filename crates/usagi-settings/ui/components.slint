@@ -2,7 +2,7 @@ import { FocusOut, Motion, Theme, CenterItem, ClickTarget, UiButton, Toggle, Seg
 import { ScrollView } from "std-widgets.slint";
 
 // 원형 아이콘 단추 (칩 안의 종류 아이콘·삭제, 팝업 닫기)
-component RoundIcon inherits ClickTarget {
+export component RoundIcon inherits ClickTarget {
     in property <image> icon;
     in property <color> tint: Theme.sub;
     in property <color> hover-bg: Theme.track;
@@ -381,6 +381,9 @@ export global Actions {
     callback rule-row(string, int, int);
     callback save-rule();
     callback delete-rule(string, int);
+    // 알림 삭제 확인 창 (confirm-cmd "confirmAlertDelete"): [삭제] 보류한 삭제 보내기, [취소] 버리기
+    callback confirm-alert-delete();
+    callback cancel-alert-delete();
     callback rule-logic-changed();
     in-out property <string> selected-rule-key;
     in-out property <int> selected-rule-id;
@@ -392,6 +395,12 @@ export global Actions {
     in-out property <[RuleCondition]> rule-conditions;
     in-out property <string> rule-summary;
     callback pref(string, string);
+    // 기록 그래프 확대: 양 끝 (그래프 왼쪽 0 ~ 오른쪽 1), 끌었는지. 끌었으면 그 구간, 한 번 누름이면 (7일 이상 보기에서) 그날 0시 ~ 다음 날 0시
+    callback zoom-history(float, float, bool);
+    // 끄는 동안 고른 구간의 시작·끝 시각 표시 (zoom-history와 같은 정시 계산)
+    pure callback zoom-preview(float, float) -> string;
+    // [원래 기간으로]: 처음 확대하기 전의 기간 (직접 지정이었으면 그 시작·끝)
+    callback unzoom-history();
     // 모니터 하나를 켜고 끔 (목록 순서)
     callback pick-monitor(int);
     // 슬라이더를 끄는 동안 위젯에 미리 그려 봄: 설정 이름과 값. 이름이 ""이면 저장된 설정으로 되돌림
@@ -405,7 +414,12 @@ export global Actions {
     // 알림 칩을 줄마다 들어가는 만큼 놓을 때 각 줄이 시작하는 번호 (마지막은 전체 개수).
     // 칩마다 글자 폭, 칩 개수, 가장 긴 글자 폭(아직 재지 않은 칩), [알림 추가] 폭(없으면 0), 첫 줄 폭, 다음 줄 폭, 간격
     pure callback chip-rows([length], int, length, length, length, length, length) -> [int];
+    // 기록 페이지 고르기 단추를 줄마다 들어가는 만큼 놓을 때 각 줄이 시작하는 번호 (마지막은 전체 개수).
+    // 단추마다 글자 폭, 단추 개수, 가장 긴 글자 폭(아직 재지 않은 단추), 단추의 글자 밖 폭(아이콘·여백), 줄 폭, 간격
+    pure callback pill-rows([length], int, length, length, length, length) -> [int];
     pure callback has-threshold([int], int) -> bool;
+    // 검색: 대소문자를 가리지 않고 글자(첫 값) 안에 찾는 말(둘째 값)이 있는지. 찾는 말이 비어 있으면 참
+    pure callback contains-ci(string, string) -> bool;
     in-out property <string> confirm-cmd;
     in-out property <string> confirm-id;
     in-out property <string> confirm-text;
@@ -419,6 +433,59 @@ export global Actions {
     }
     // 한 페이지 설정 초기화 (widget | alerts | general)
     callback reset-page(string);
+}
+
+// 공급자 한 칸 (계정 추가 고르기·검색): id, 표시 이름, 짧은 설명(로그인 방식), 검색어(다른 이름·한국어 이름)
+export struct ProviderInfo { id: string, name: string, tag: string, keys: string }
+
+// 공급자 로고·색·이름 (사용량 카드, 알림 카드, 위젯 모양 목록, 기록 페이지, 로그인 안내가 함께 씀)
+export global Brand {
+    // 처음 보이는 다섯 (계정 없음 화면·추가 메뉴)
+    out property <[ProviderInfo]> primary: [
+        { id: "claude", name: "Claude", tag: "Claude Code", keys: "anthropic 클로드" },
+        { id: "codex", name: "ChatGPT · Codex", tag: "Codex CLI", keys: "openai chatgpt 챗지피티 코덱스" },
+        { id: "antigravity", name: "Antigravity", tag: @tr("앱 · agy CLI"), keys: "google 구글 안티그래비티" },
+        { id: "copilot", name: "Copilot", tag: "GitHub", keys: "github copilot 깃허브 코파일럿" },
+        { id: "cursor", name: "Cursor", tag: @tr("Cursor 앱"), keys: "커서" },
+    ];
+    // [그 외]를 펼치면 나오는 공급자
+    out property <[ProviderInfo]> more: [
+        { id: "grok", name: "Grok", tag: "grok CLI · OAuth", keys: "xai x.ai 그록" },
+        { id: "gemini", name: "Gemini CLI", tag: @tr("로컬 OAuth"), keys: "google gemini 구글 제미나이" },
+    ];
+    public pure function logo(provider: string) -> image {
+        return provider == "codex" ? @image-url("icons/codex.svg")
+            : provider == "antigravity" ? @image-url("icons/antigravity.svg")
+            : provider == "copilot" ? @image-url("icons/copilot.svg")
+            : provider == "cursor" ? @image-url("icons/cursor.svg")
+            : provider == "grok" ? @image-url("icons/grok.svg")
+            : provider == "gemini" ? @image-url("icons/gemini.svg")
+            : @image-url("icons/claude.svg");
+    }
+    public pure function tint(provider: string) -> color {
+        return provider == "codex" || provider == "grok" || provider == "copilot" || provider == "cursor" ? Theme.ink
+            // 여러 색 로고는 칠하지 않고 SVG 고유 색 그대로 (colorize: transparent = 칠하지 않음)
+            : provider == "antigravity" || provider == "gemini" ? transparent
+            : #d97757;
+    }
+    public pure function name(provider: string) -> string {
+        return provider == "codex" ? "ChatGPT · Codex" : provider == "antigravity" ? "Antigravity" : provider == "copilot" ? "GitHub Copilot"
+            : provider == "cursor" ? "Cursor" : provider == "grok" ? "Grok" : provider == "gemini" ? "Gemini CLI" : "Claude";
+    }
+    // 로그인 안내 제목
+    public pure function connect-title(provider: string) -> string {
+        return provider == "codex" ? @tr("ChatGPT · Codex 계정 연결") : provider == "antigravity" ? @tr("Antigravity 계정 연결")
+            : provider == "copilot" ? @tr("GitHub Copilot 계정 연결") : provider == "cursor" ? @tr("Cursor 계정 연결")
+            : provider == "grok" ? @tr("Grok 계정 연결") : provider == "gemini" ? @tr("Gemini CLI 계정 연결") : @tr("Claude 계정 연결");
+    }
+    // 리필권·쿠폰·크레딧 기록이 있는 공급자
+    public pure function has-wallet(provider: string) -> bool {
+        return provider == "claude" || provider == "codex";
+    }
+    // 검색에 걸리는지: 이름, id, 설명, 다른 이름 중 하나라도
+    public pure function matches(item: ProviderInfo, query: string) -> bool {
+        return Actions.contains-ci(item.name + " " + item.id + " " + item.tag + " " + item.keys, query);
+    }
 }
 
 // 글자: 본문 / 설명 / 페이지 제목 / 구역 제목
@@ -736,8 +803,9 @@ export component SettingRow inherits HorizontalLayout {
     opacity: root.dim-level;
     min-height: 40px; spacing: Theme.gap-l;
     if root.icon.width > 0: CenterItem { Image { width: 18px; height: 18px; source: root.icon; colorize: Theme.sub; } }
-    VerticalLayout { alignment: center; horizontal-stretch: 1; spacing: 3px;
-        Caption { text: root.title; font-size: Theme.size-row; }
+    VerticalLayout { alignment: center; horizontal-stretch: 1; min-width: 0px; spacing: 3px;
+        // 긴 이름(보관된 프로필 등)은 한 줄로 줄여 단추를 밀어내지 않음
+        Caption { text: root.title; font-size: Theme.size-row; min-width: 0px; wrap: no-wrap; overflow: elide; }
         if root.subtitle != "": Hint { text: root.subtitle; color: root.alert ? Theme.danger : Theme.faint; }
     }
     CenterItem {
@@ -856,7 +924,16 @@ component AccountName inherits TextInput {
 component Mark inherits Rectangle {
     in property <int> at; in property <Meter> meter; in property <length> track-width;
     in property <bool> enabled: true;
+    // 그래프 카드에서 마우스를 올린 알림 기준 (눈금이나 같은 % 알림 칩, 없으면 -1)
+    in property <int> hovered-pct: -1;
+    // 이 눈금에 마우스를 올리고 뗌
+    callback hover(bool);
     private property <int> shown: meter.left ? 100 - at : at;
+    private property <bool> pointed: drag.has-hover;
+    changed pointed => { root.hover(root.pointed); }
+    changed at => { if root.pointed { root.hover(true); } }
+    // 강조: 이 눈금이나 같은 % 알림 칩에 마우스를 올림
+    private property <bool> lit: root.hovered-pct == root.at;
     // 사용량 기준 1~100%, 남은 양 기준 0~99%
     private property <int> low: root.meter.left ? 0 : 1;
     private property <int> high: root.meter.left ? 99 : 100;
@@ -872,8 +949,25 @@ component Mark inherits Rectangle {
     forward-focus: keys;
     Rectangle {
         x: (parent.width - self.width) / 2 + (drag.pressed ? root.track-width * (root.value - root.shown) / 100 : 0px);
-        width: 3px; height: 18px; border-radius: 2px;
-        background: keys.has-focus || drag.has-hover ? Theme.accent : Theme.ink; opacity: root.meter.alert-on ? 1 : 0.5;
+        width: root.lit ? 5px : 3px; height: root.lit ? 22px : 18px; border-radius: root.lit ? 2.5px : 2px;
+        background: root.lit || keys.has-focus || drag.has-hover ? Theme.accent : Theme.ink; opacity: root.meter.alert-on || root.lit ? 1 : 0.5;
+        animate width, height { duration: 120ms; easing: ease-out; }
+        animate background { duration: 120ms; }
+    }
+    // 강조 중인 눈금 위의 작은 % 표시 (끄는 동안은 끌어서 바뀔 값)
+    if root.lit: Rectangle {
+        property <float> appear: 0;
+        init => { self.appear = 1; }
+        animate appear { duration: 120ms; easing: ease-out; }
+        width: pct.preferred-width + 12px; height: 20px; border-radius: 10px;
+        // 막대 양 끝(0%·100%)에서는 카드 밖으로 나가지 않게 막대 안으로
+        x: clamp((parent.width - self.width) / 2 + (drag.pressed ? root.track-width * (root.value - root.shown) / 100 : 0px),
+            -root.x, max(-root.x, root.track-width - self.width - root.x));
+        y: -self.height - 3px + (1 - self.appear) * 3px; opacity: self.appear;
+        background: Theme.popover; border-width: 1px; border-color: Theme.accent;
+        drop-shadow-blur: 6px; drop-shadow-offset-y: 1px; drop-shadow-color: Theme.dark ? #00000055 : #00000022;
+        pct := Text { text: (drag.pressed ? root.value : root.shown) + "%"; color: Theme.accent; font-size: Theme.size-tiny; font-weight: 600;
+            horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
     }
     drag := TouchArea { enabled: root.enabled; mouse-cursor: ew-resize;
         pointer-event(e) => {
@@ -897,7 +991,7 @@ component PopupSurface inherits Rectangle {
 }
 
 // 팝업 몸체: 열릴 때 서서히, 살짝 내려오며 (표면 + 내용)
-component PopupFrame inherits Rectangle {
+export component PopupFrame inherits Rectangle {
     callback dismiss();
     private property <bool> resizing: Motion.resizing;
     changed resizing => { if root.resizing { root.dismiss(); } }
@@ -970,8 +1064,34 @@ component MenuCheck inherits ClickTarget {
 component AlertChip inherits Rectangle {
     in property <Meter> meter; in property <AlertItem> item;
     in property <bool> enabled: true;
+    // 그래프 카드에서 마우스를 올린 알림 기준 (막대 눈금이나 % 알림 칩, 없으면 -1). linked가 아니면 쓰지 않음
+    in property <int> hovered-pct: -1;
+    in property <bool> linked;
+    // hovered-pct가 지금 있는 % 알림 기준인지 (지운 기준이 남아 있으면 흐리게 하지 않음)
+    in property <bool> hover-live;
+    // 이 칩의 강조: 새 기준(없으면 -1), 이 칩이 전에 건 기준(없으면 -1). % 알림만
+    callback hover(int, int);
     private property <bool> live: root.item.on && root.meter.alert-on;
     private property <bool> hot: bg.has-hover || ic.hovered || tx.hovered || xx.hovered || ic.focused || tx.focused || xx.focused;
+    private property <bool> pointed: root.item.kind == 0 && (bg.has-hover || ic.hovered || tx.hovered || xx.hovered);
+    // 이 칩이 건 강조 기준 (없으면 -1)
+    private property <int> applied: -1;
+    // 마우스를 올리면 그 기준으로, 떼면 지움. 올린 채로 값이 바뀌면 (80% → 85%) 새 값으로, 종류가 바뀌면 지움
+    function sync() {
+        if root.pointed {
+            root.hover(root.item.value, root.applied); root.applied = root.item.value;
+        } else {
+            root.release();
+        }
+    }
+    function release() { root.hover(-1, root.applied); root.applied = -1; }
+    private property <int> pct-value: root.item.value;
+    changed pointed => { root.sync(); }
+    changed pct-value => { if root.pointed { root.sync(); } }
+    // 같은 % 눈금(또는 이 칩)에 마우스를 올림: 강조, 다른 칩은 흐리게
+    private property <bool> lit: root.linked && root.item.kind == 0 && root.hovered-pct == root.item.value;
+    private property <float> fade: root.linked && root.hover-live && !root.lit ? 0.55 : 1;
+    animate fade { duration: 120ms; easing: ease-out; }
     private property <image> kind-icon: root.item.kind == 0 ? @image-url("icons/gauge.svg") : @image-url("icons/clock.svg");
     // 사용량 알림을 남은 양 기준으로 볼 때 보이는 숫자
     private property <int> shown: root.item.kind == 0 && root.meter.left ? 100 - root.item.value : root.item.value;
@@ -980,10 +1100,10 @@ component AlertChip inherits Rectangle {
     private property <float> appear: Reorder.placed ? 1 : 0;
     init => { root.appear = 1; }
     animate appear { duration: 200ms; easing: ease-out; }
-    opacity: root.appear;
+    opacity: root.appear * root.fade;
     height: 30px; border-radius: 15px; border-width: 1px;
-    border-color: root.hot ? Theme.line-hot : root.live ? Theme.line2 : Theme.line;
-    background: !root.live ? transparent : root.hot ? Theme.raised-hot : Theme.raised;
+    border-color: root.lit ? Theme.accent : root.hot ? Theme.line-hot : root.live ? Theme.line2 : Theme.line;
+    background: root.lit ? Theme.soft : !root.live ? transparent : root.hot ? Theme.raised-hot : Theme.raised;
     animate background, border-color { duration: 120ms; }
     bg := TouchArea { enabled: root.enabled; mouse-cursor: default; }
     HorizontalLayout {
@@ -997,7 +1117,8 @@ component AlertChip inherits Rectangle {
             label: @tr("{} 알림 편집", root.item.text); enabled: root.enabled;
             clicked => { root.open-editor(); }
             HorizontalLayout { padding-left: 1px; padding-right: 1px;
-                Text { text: root.item.text; font-size: Theme.size-small; color: root.live ? Theme.ink : Theme.faint; vertical-alignment: center; }
+                Text { text: root.item.text; font-size: Theme.size-small; vertical-alignment: center;
+                    color: root.lit ? Theme.accent : root.live ? Theme.ink : Theme.faint; font-weight: root.lit ? 600 : 400; }
             }
         }
         CenterItem { xx := RoundIcon {
@@ -1005,7 +1126,7 @@ component AlertChip inherits Rectangle {
             animate width, opacity { duration: 150ms; easing: ease-out; }
             icon: @image-url("icons/x.svg"); tint: self.hovered ? Theme.danger : Theme.faint; hover-bg: Theme.danger.with-alpha(0.12);
             label: @tr("{} 알림 삭제", root.item.text); enabled: root.enabled;
-            clicked => { Actions.alert("delete", root.meter.key, root.item.kind, root.item.value, 0); }
+            clicked => { root.release(); Actions.alert("delete", root.meter.key, root.item.kind, root.item.value, 0); }
         } }
         // ×가 접혀 있을 때 오른쪽 여백을 양쪽과 맞춤
         Rectangle { width: root.hot ? 0px : 5px; animate width { duration: 150ms; easing: ease-out; } }
@@ -1042,7 +1163,7 @@ component AlertChip inherits Rectangle {
                 Rule {}
                 HorizontalLayout { padding-top: 12px; padding-bottom: 12px; padding-left: 10px; padding-right: 16px; spacing: 8px;
                     UiButton { text: @tr("삭제"); icon: @image-url("icons/trash.svg"); danger: true; ghost: true; flush: true; border-width: 0px;
-                        clicked => { Actions.alert("delete", root.meter.key, root.item.kind, root.item.value, 0); editor.close(); } }
+                        clicked => { root.release(); Actions.alert("delete", root.meter.key, root.item.kind, root.item.value, 0); editor.close(); } }
                     Rectangle { horizontal-stretch: 1; }
                     UiButton { text: @tr("취소"); clicked => { editor.close(); } }
                     UiButton { text: @tr("적용"); primary: true; clicked => { root.apply(); editor.close(); } }
@@ -1347,6 +1468,13 @@ component AlertChips inherits Rectangle {
     // 칩을 놓을 폭
     in property <length> room;
     in property <string> add-text: @tr("알림 추가");
+    // 사용량 페이지 그래프 카드: 마우스를 올린 알림 기준(막대 눈금과 같이 씀, 없으면 -1). 알림 페이지는 연결하지 않음
+    in-out property <int> hovered-pct: -1;
+    in property <bool> linked;
+    private property <bool> hover-live: root.hovered-pct >= 0 && Actions.has-threshold(root.meter.thresholds, root.hovered-pct);
+    // 알림을 지우거나 더하면 강조를 지움 (마우스를 다시 올리면 다시 강조)
+    private property <int> alert-count: root.meter.alerts.length;
+    changed alert-count => { root.hovered-pct = -1; }
     // 알림 칩 배치: 칩마다 글자 폭을 재서 줄마다 들어가는 만큼 (첫 줄은 종 단추 30px + 간격 자리를 뺌).
     // 칩 = 글자 + 아이콘·여백 44px, [알림 추가] = 글자 + 42px. 마우스를 올린 칩은 ×가 나오며 17px 넓어져 줄마다 그만큼 남김
     private property <length> chip-gap: 6px;
@@ -1378,7 +1506,11 @@ component AlertChips inherits Rectangle {
             }
             for col in root.chip-starts[row + 1] - root.chip-starts[row]: HorizontalLayout {
                 property <int> at: root.chip-starts[row] + col;
-                if self.at < root.meter.alerts.length: AlertChip { meter: root.meter; item: root.meter.alerts[parent.at]; enabled: root.live; }
+                if self.at < root.meter.alerts.length: AlertChip { meter: root.meter; item: root.meter.alerts[parent.at]; enabled: root.live;
+                    hovered-pct: root.hovered-pct; linked: root.linked; hover-live: root.hover-live;
+                    hover(now, before) => {
+                        if now >= 0 { root.hovered-pct = now; } else if before >= 0 && root.hovered-pct == before { root.hovered-pct = -1; }
+                    } }
                 if root.add-in-grid && self.at == root.meter.alerts.length: AddAlert { meter: root.meter; text: root.add-text; enabled: root.live; }
             }
         }
@@ -1422,6 +1554,8 @@ component MeterCard inherits Rectangle {
     // 계정 카드가 막 나타났을 때만 0에서 차오름. 창 크기 때문에 배치가 바뀌어 새로 만들어질 때는 값 그대로
     in property <bool> intro: true;
     private property <[int]> presets: [50, 60, 70, 75, 80, 85, 90, 95];
+    // 마우스를 올린 알림 기준 (막대 눈금 또는 % 알림 칩, 1~100 사용량 기준, 없으면 -1): 눈금과 칩을 함께 강조
+    private property <int> hovered-pct: -1;
     // 값이 바뀌면 숫자와 막대가 이전 값에서 이어서 움직임 (줄어들 때도 자연스럽게)
     private property <float> target: root.meter.exact ? root.meter.percent : 0;
     private property <float> shown: root.intro ? 0 : root.target;
@@ -1523,7 +1657,9 @@ component MeterCard inherits Rectangle {
                 animate background { duration: 300ms; } }
             if root.k > 0.01 && root.meter.exact: Rectangle {
                 opacity: root.k * (root.alerts-live ? 1 : 0.45);
-                for t in root.meter.thresholds: Mark { at: t; meter: root.meter; track-width: track.width; enabled: root.alerts-live; }
+                for t in root.meter.thresholds: Mark { at: t; meter: root.meter; track-width: track.width; enabled: root.alerts-live;
+                    hovered-pct: root.hovered-pct;
+                    hover(on) => { if on { root.hovered-pct = t; } else if root.hovered-pct == t { root.hovered-pct = -1; } } }
             }
         }
         // 리셋 정보와 알림 줄: 접으면 함께 줄어듦
@@ -1540,7 +1676,8 @@ component MeterCard inherits Rectangle {
                     if root.meter.pace != "": Hint { color: root.meter.runs-out ? Theme.warn : Theme.faint; wrap: no-wrap; overflow: elide; text: root.meter.pace; }
                 }
                 if root.meter.exact: Rule {}
-                if root.meter.exact: AlertChips { meter: root.meter; live: root.alerts-live; room: root.width - 2 * Theme.gap-l; }
+                if root.meter.exact: AlertChips { meter: root.meter; live: root.alerts-live; room: root.width - 2 * Theme.gap-l;
+                    linked: true; hovered-pct <=> root.hovered-pct; }
             }
         }
         places := PopupWindow {
@@ -1790,13 +1927,12 @@ export component AccountCard inherits Panel {
         // 로고: 원래 크기, 글자 칸 전체 높이의 세로 가운데
         CenterItem { ClickTarget {
             // Antigravity는 웹 사용량 페이지가 없어 설치된 앱을 엶
-            label: root.entry.provider == "claude" ? @tr("Claude 사용량 페이지") : root.entry.provider == "antigravity" ? @tr("Antigravity 열기") : @tr("ChatGPT 사용량 페이지");
+            label: root.entry.provider == "claude" ? @tr("Claude 사용량 페이지") : root.entry.provider == "antigravity" ? @tr("Antigravity 열기")
+                : root.entry.provider == "codex" ? @tr("ChatGPT 사용량 페이지") : @tr("{} 사용량 페이지", Brand.name(root.entry.provider));
             width: root.logo-box; height: root.logo-box; clicked => { Actions.account("openUsage", root.entry.provider, ""); }
             Image {
                 width: 40px; height: 40px;
-                source: root.entry.provider == "claude" ? @image-url("icons/claude.svg")
-                    : root.entry.provider == "antigravity" ? @image-url("icons/antigravity.svg") : @image-url("icons/codex.svg");
-                colorize: root.entry.provider == "claude" ? #d97757 : root.entry.provider == "antigravity" ? #4285f4 : Theme.ink;
+                source: Brand.logo(root.entry.provider); colorize: Brand.tint(root.entry.provider);
             }
         } }
         VerticalLayout {
@@ -1921,9 +2057,7 @@ export component AlertCard inherits Panel {
     HorizontalLayout { height: 50px; padding-left: root.side; padding-right: 12px; spacing: Theme.gap-m;
         CenterItem { Image {
             width: 22px; height: 22px;
-            source: root.entry.provider == "claude" ? @image-url("icons/claude.svg")
-                : root.entry.provider == "antigravity" ? @image-url("icons/antigravity.svg") : @image-url("icons/codex.svg");
-            colorize: root.entry.provider == "claude" ? #d97757 : root.entry.provider == "antigravity" ? #4285f4 : Theme.ink;
+            source: Brand.logo(root.entry.provider); colorize: Brand.tint(root.entry.provider);
         } }
         Text { horizontal-stretch: 1; min-width: 0px; text: root.entry.title; color: Theme.ink; font-size: Theme.size-section; font-weight: 600;
             vertical-alignment: center; overflow: elide; }
@@ -2439,8 +2573,8 @@ component LookItem inherits Rectangle {
     HorizontalLayout { padding-left: root.child ? 30px : 12px; padding-right: 12px; spacing: root.child ? 4px : 10px;
         if root.child: CenterItem { CheckTarget { label: @tr("{} 위젯에 표시", root.text); value: root.check; enabled: Widgets.live; clicked => { root.shown(); } } }
         if !root.child: CenterItem { Image { width: 18px; height: 18px; opacity: root.faded ? 0.45 : 1;
-            source: root.provider == "claude" ? @image-url("icons/claude.svg") : root.provider == "antigravity" ? @image-url("icons/antigravity.svg") : root.provider == "codex" ? @image-url("icons/codex.svg") : @image-url("icons/widget.svg");
-            colorize: root.provider == "claude" ? #d97757 : root.provider == "antigravity" ? #4285f4 : root.provider == "codex" ? Theme.ink : Theme.sub; } }
+            source: root.provider == "" ? @image-url("icons/widget.svg") : Brand.logo(root.provider);
+            colorize: root.provider == "" ? Theme.sub : Brand.tint(root.provider); } }
         Text { text: root.text; horizontal-stretch: 1; min-width: 0px; overflow: elide; vertical-alignment: center; color: root.active ? Theme.ink : Theme.sub; opacity: root.faded ? 0.55 : 1;
             font-size: Theme.size-body; accessible-role: none; }
         if root.own: CenterItem { Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent; } }
@@ -2519,35 +2653,99 @@ export component LookPane inherits VerticalLayout {
     }
 }
 
-// 계정 추가 단추와 공급자 고르기 메뉴
+// 공급자 한 줄 (계정 추가 메뉴·검색 결과): [로고] 이름 ··· 로그인 방식
+component ProviderRow inherits ClickTarget {
+    in property <ProviderInfo> info;
+    label: root.info.name;
+    height: 34px; border-radius: 8px;
+    border-width: root.focused ? 1px : 0px; border-color: Theme.accent;
+    background: root.hovered ? Theme.track : transparent;
+    animate background { duration: 120ms; }
+    HorizontalLayout { padding-left: 12px; padding-right: 12px; spacing: 10px;
+        CenterItem { Image { width: 16px; height: 16px; source: Brand.logo(root.info.id); colorize: Brand.tint(root.info.id); } }
+        Text { text: root.info.name; horizontal-stretch: 1; min-width: 0px; overflow: elide; vertical-alignment: center;
+            color: Theme.ink; font-size: Theme.size-body; font-weight: 500; accessible-role: none; }
+        Text { text: root.info.tag; vertical-alignment: center; color: Theme.faint; font-size: Theme.size-tiny; accessible-role: none; }
+    }
+}
+
+// [그 외] 펼치기 한 줄 (계정 추가 메뉴)
+component MoreRow inherits ClickTarget {
+    in property <bool> open;
+    label: @tr("그 외");
+    accessible-role: button;
+    height: 34px; border-radius: 8px;
+    border-width: root.focused ? 1px : 0px; border-color: Theme.accent;
+    background: root.open ? Theme.soft : root.hovered ? Theme.track : transparent;
+    animate background { duration: 120ms; }
+    HorizontalLayout { padding-left: 12px; padding-right: 12px; spacing: 10px;
+        CenterItem { Image { width: 16px; height: 16px; source: @image-url("icons/search.svg"); colorize: root.open ? Theme.accent : Theme.sub; } }
+        Text { text: @tr("그 외"); horizontal-stretch: 1; vertical-alignment: center; font-size: Theme.size-body; font-weight: 500; accessible-role: none;
+            color: root.open ? Theme.accent : Theme.ink; }
+        CenterItem { Image { width: 14px; height: 14px; colorize: Theme.faint;
+            source: root.open ? @image-url("icons/fold.svg") : @image-url("icons/fold-right.svg"); } }
+    }
+}
+
+// [그 외]를 펼친 검색: 검색 칸 + 결과. 비어 있으면 그 외 공급자만, 글자를 치면 모든 공급자에서 찾음 (이름·id·로그인 방식·한국어 이름)
+export component ProviderSearch inherits VerticalLayout {
+    callback picked(string);
+    in-out property <string> query;
+    private property <bool> searching: root.query != "";
+    private property <bool> found: (root.searching && (Brand.matches(Brand.primary[0], root.query) || Brand.matches(Brand.primary[1], root.query)
+            || Brand.matches(Brand.primary[2], root.query) || Brand.matches(Brand.primary[3], root.query) || Brand.matches(Brand.primary[4], root.query)))
+        || Brand.matches(Brand.more[0], root.query) || Brand.matches(Brand.more[1], root.query);
+    public function focus-field() { field.focus(); }
+    spacing: 0px;
+    field := TextField { placeholder: @tr("공급자 검색…"); text <=> root.query; }
+    Rectangle { height: 4px; }
+    for p in Brand.primary: VerticalLayout {
+        if root.searching && Brand.matches(p, root.query): ProviderRow { info: p; clicked => { root.picked(p.id); } }
+    }
+    for p in Brand.more: VerticalLayout {
+        if Brand.matches(p, root.query): ProviderRow { info: p; clicked => { root.picked(p.id); } }
+    }
+    if !root.found: Rectangle { height: 34px;
+        Hint { x: 12px; width: parent.width - 24px; text: @tr("검색 결과 없음"); wrap: no-wrap; overflow: elide; }
+    }
+}
+
+// 계정 추가 단추와 공급자 고르기 메뉴: 다섯 공급자 + [그 외] 검색
 export component AddAccount inherits ClickTarget {
     private property <string> dbg: Debug.open;
     private property <int> sign-in-mode;
     private property <string> add-mode: root.sign-in-mode == 1 ? "preferExisting" : "";
-    changed dbg => { if root.dbg == "providers" { providers.show(); } }
+    private property <bool> more-open;
+    private property <string> query;
+    private property <float> more-k: root.more-open ? 1 : 0;
+    animate more-k { duration: 180ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    changed dbg => { if root.dbg == "providers" { root.open(); } }
+    function open() { root.more-open = false; root.query = ""; providers.show(); }
+    function add(provider: string) { Actions.account("addNew", provider, root.add-mode); providers.close(); }
     label: @tr("계정 추가");
     height: 28px; border-radius: 14px; border-width: 1px;
     border-color: root.focused ? Theme.accent : Theme.line; background: root.hovered ? Theme.track : Theme.selected;
     opacity: root.enabled ? 1 : 0.45;
     animate background { duration: 120ms; }
-    clicked => { root.sign-in-mode = 0; providers.show(); }
+    clicked => { root.sign-in-mode = 0; root.open(); }
     HorizontalLayout { padding-left: 9px; padding-right: 12px; spacing: 5px;
         CenterItem { Image { width: 14px; height: 14px; source: @image-url("icons/plus.svg"); colorize: Theme.ink; } }
         Text { text: @tr("추가"); font-size: Theme.size-small; vertical-alignment: center; color: Theme.ink; accessible-role: none; }
     }
     providers := PopupWindow {
-        close-policy: close-on-click-outside; y: parent.height + 6px; width: 252px; height: provider-content.preferred-height;
+        close-policy: close-on-click-outside; y: parent.height + 6px; width: 288px; height: provider-content.preferred-height;
         PopupFrame {
             dismiss => { providers.close(); }
             provider-content := VerticalLayout { padding: 6px; spacing: 2px;
                 Segments { options: [@tr("새 로그인"), @tr("기존 로그인 우선")]; index: root.sign-in-mode;
                     selected(i) => { root.sign-in-mode = i; } }
-                UiButton { text: "Claude"; icon: @image-url("icons/claude.svg"); icon-colored: true; icon-color: #d97757; ghost: true; border-width: 0px; start: true;
-                    clicked => { Actions.account("addNew", "claude", root.add-mode); providers.close(); } }
-                UiButton { text: "ChatGPT · Codex"; icon: @image-url("icons/codex.svg"); icon-colored: true; icon-color: Theme.ink; ghost: true; border-width: 0px; start: true;
-                    clicked => { Actions.account("addNew", "codex", root.add-mode); providers.close(); } }
-                UiButton { text: "Antigravity"; icon: @image-url("icons/antigravity.svg"); icon-colored: true; icon-color: #4285f4; ghost: true; border-width: 0px; start: true;
-                    clicked => { Actions.account("addNew", "antigravity", root.add-mode); providers.close(); } }
+                Rectangle { height: 2px; }
+                for p in Brand.primary: ProviderRow { info: p; clicked => { root.add(p.id); } }
+                MoreRow { open: root.more-open;
+                    clicked => { root.more-open = !root.more-open; if root.more-open { search.focus-field(); } else { root.query = ""; } } }
+                Fold { k: root.more-k; gap: 4px;
+                    search := ProviderSearch { query <=> root.query; picked(id) => { root.add(id); } }
+                }
                 Rectangle { height: 5px; }
                 Rule {}
                 Rectangle { height: provider-hint.preferred-height + 12px;

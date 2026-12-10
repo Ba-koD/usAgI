@@ -183,7 +183,7 @@ pub fn run() {
         engine
     };
     // 테스트 빌드는 스스로 업데이트하지 않음
-    let managed_update = if cfg!(feature = "mock") { Some("테스트 빌드") } else { crate::updater::installed_by_brew().then_some(crate::updater::BREW_HINT) };
+    let managed_update = crate::updater::installed_by_brew().then_some(crate::updater::BREW_HINT);
     let mut app = App {
         proxy,
         tray: None,
@@ -404,10 +404,10 @@ impl App {
                     self.exit = true;
                     return;
                 }
-                Effect::CheckUpdate { manual } => {
+                Effect::CheckUpdate { manual, beta } => {
                     let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
-                        let _ = proxy.send_event(UserEvent::Update(UpdateEvent::Checked(crate::updater::check(), manual)));
+                        let _ = proxy.send_event(UserEvent::Update(UpdateEvent::Checked(crate::updater::check(beta), manual)));
                     });
                 }
                 Effect::DownloadUpdate { release, install } => {

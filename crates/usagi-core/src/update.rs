@@ -12,11 +12,21 @@ use serde_json::Value;
 use std::io::{self, Read};
 
 mod download;
-pub use download::{check, download, fetch_text, REPO};
+pub use download::{check, check_with, download, fetch_text, REPO};
 
 pub const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
-/// 릴리스 정보(`releases/latest` 응답) 크기 한도. 실제 응답은 수십 KB (GitHub 릴리스 노트 최대 길이로도 1 MiB 미만)
+/// 릴리스 정보(`releases/latest`, 베타 포함이면 최근 릴리스 목록) 응답 크기 한도. 실제 응답은 수십 KB
 pub const MAX_RELEASE_JSON_BYTES: u64 = 1024 * 1024;
+/// 베타 포함일 때 확인하는 최근 릴리스 수
+pub const RELEASES_PER_PAGE: u32 = 10;
+
+/// 설정 키: 베타(미리보기) 릴리스도 업데이트로 받음
+pub const BETA_PREF: &str = "betaUpdates";
+
+/// 베타(미리보기) 릴리스도 받는지. 정하지 않았으면 지금 빌드를 따름 (베타 빌드는 켬, 정식 빌드는 끔)
+pub fn beta_updates(state: &crate::config::State) -> bool {
+    state.pref_bool(BETA_PREF, version::is_prerelease(crate::VERSION))
+}
 
 /// 새 버전 정보
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +39,8 @@ pub struct Release {
     /// 이 플랫폼용 파일 (usagi.exe, usAgI-mac.zip …)
     pub asset_url: String,
     pub verification: Verification,
+    /// 베타(미리보기) 릴리스인지: 태그가 베타이거나 GitHub에 미리보기로 표시됨 (태그는 정식 모양이어도)
+    pub prerelease: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -157,6 +169,11 @@ pub fn latest_api(repo: &str) -> String {
     format!("https://api.github.com/repos/{repo}/releases/latest")
 }
 
+/// 최근 릴리스 목록 API 주소 (베타 포함 확인: 초안 제외, 만든 순서로 [`RELEASES_PER_PAGE`]개)
+pub fn releases_api(repo: &str) -> String {
+    format!("https://api.github.com/repos/{repo}/releases?per_page={RELEASES_PER_PAGE}")
+}
+
 /// 릴리스 목록 페이지 (새 버전 페이지가 없을 때)
 pub fn releases_page(repo: &str) -> String {
     format!("https://github.com/{repo}/releases")
@@ -227,32 +244,112 @@ fn display_notes(before: &str, after: &str) -> String {
 
 /// `releases/latest` 응답을 읽음. 지금(`current`)보다 새 버전이고 `asset` 파일과 체크섬이 있으면 Some.
 /// 받을 주소는 이 저장소(`repo`)의 릴리스 파일 주소여야 해요. 공개 키가 들어 있는 빌드는 서명도 필요해요.
-pub fn parse_latest(body: &[u8], current: &str, repo: &str, asset: &str) -> Result<Option<Release>, String> {
-    parse_latest_with(body, current, repo, asset, signing_key().is_some())
+/// `include_prerelease`: 베타(미리보기) 릴리스도 받음
+pub fn parse_latest(body: &[u8], current: &str, repo: &str, asset: &str, include_prerelease: bool) -> Result<Option<Release>, String> {
+    parse_latest_with(body, current, repo, asset, signing_key().is_some(), include_prerelease)
 }
 
 /// `require_signature`: 본문이나 첨부에 서명이 없는 릴리스를 받지 않음
-pub fn parse_latest_with(body: &[u8], current: &str, repo: &str, asset: &str, require_signature: bool) -> Result<Option<Release>, String> {
+pub fn parse_latest_with(
+    body: &[u8],
+    current: &str,
+    repo: &str,
+    asset: &str,
+    require_signature: bool,
+    include_prerelease: bool,
+) -> Result<Option<Release>, String> {
+    parse_release(&release_json(body)?, current, repo, asset, require_signature, include_prerelease)
+}
+
+/// 최근 릴리스 목록(`releases?per_page=…` 응답)을 읽음. 받을 수 있는 릴리스 중 가장 새 버전 (베타 사용자도 정식 버전이 나오면 그쪽으로).
+/// 릴리스마다 검사는 [`parse_latest`]와 같음
+pub fn parse_releases(body: &[u8], current: &str, repo: &str, asset: &str, include_prerelease: bool) -> Result<Option<Release>, String> {
+    parse_releases_with(body, current, repo, asset, signing_key().is_some(), include_prerelease)
+}
+
+/// 초안·원하지 않는 베타·지금보다 새 버전이 아닌 릴리스는 건너뜀. 파일·체크섬·서명이 없거나 형식이 틀린 새 릴리스도 건너뛰고
+/// 받을 수 있는 다른 릴리스 중 가장 새 버전을 고름. 받을 수 있는 것이 없으면 건너뛴 릴리스 중 가장 새 버전의 오류
+pub fn parse_releases_with(
+    body: &[u8],
+    current: &str,
+    repo: &str,
+    asset: &str,
+    require_signature: bool,
+    include_prerelease: bool,
+) -> Result<Option<Release>, String> {
+    let list = release_json(body)?;
+    let list = list.as_array().ok_or_else(unreadable_release)?;
+    let mut best: Option<Release> = None;
+    // 받을 수 없는 새 릴리스 (태그, 오류)
+    let mut broken: Option<(&str, String)> = None;
+    for item in list {
+        match parse_release(item, current, repo, asset, require_signature, include_prerelease) {
+            Ok(Some(release)) => {
+                if best.as_ref().is_none_or(|b| version::is_newer(&release.version, &b.version)) {
+                    best = Some(release);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                // 지금보다 새 버전이 아닌 릴리스(읽을 수 없는 태그 포함)의 오류는 상관없음
+                let tag = tag_of(item);
+                if version::is_newer(tag, current) && broken.as_ref().is_none_or(|(b, _)| version::is_newer(tag, b)) {
+                    broken = Some((tag, error));
+                }
+            }
+        }
+    }
+    match (best, broken) {
+        (Some(release), _) => Ok(Some(release)),
+        (None, Some((_, error))) => Err(error),
+        (None, None) => Ok(None),
+    }
+}
+
+fn unreadable_release() -> String {
+    crate::tr!("릴리스 정보 읽기 실패", "Failed to read the release info").into()
+}
+
+/// 크기 한도를 넘지 않는 릴리스 정보 JSON
+fn release_json(body: &[u8]) -> Result<Value, String> {
     if body.len() as u64 > MAX_RELEASE_JSON_BYTES {
         return Err(crate::tr!("릴리스 정보가 너무 큼", "The release info is too large").into());
     }
-    let v: Value =
-        serde_json::from_slice(body).map_err(|_| crate::tr!("릴리스 정보 읽기 실패", "Failed to read the release info").to_string())?;
-    let tag = v.get("tag_name").and_then(|t| t.as_str()).unwrap_or("");
+    serde_json::from_slice(body).map_err(|_| unreadable_release())
+}
+
+fn tag_of(v: &Value) -> &str {
+    v.get("tag_name").and_then(Value::as_str).unwrap_or("")
+}
+
+/// 릴리스 하나(GitHub 릴리스 객체). 받을 릴리스가 아니면(초안, 원하지 않는 베타, 지금보다 새 버전이 아님) None,
+/// 새 버전인데 받을 수 없으면(버전 형식, 다른 주소, 파일·체크섬·서명 없음) 오류
+fn parse_release(
+    v: &Value,
+    current: &str,
+    repo: &str,
+    asset: &str,
+    require_signature: bool,
+    include_prerelease: bool,
+) -> Result<Option<Release>, String> {
+    if v.get("draft").and_then(Value::as_bool) == Some(true) {
+        return Ok(None);
+    }
+    let tag = tag_of(v);
+    // 베타는 베타 포함일 때만 (태그와 GitHub의 prerelease 표시 둘 다 봄: 릴리스를 고칠 수 있는 사람이
+    // 베타를 최신으로 표시해도 베타를 끈 쪽은 따라가지 않게)
+    let prerelease = version::is_prerelease(tag) || v.get("prerelease").and_then(Value::as_bool) == Some(true);
+    if prerelease && !include_prerelease {
+        return Ok(None);
+    }
     let version = version::clean(tag);
     if !tag.is_empty() && !safe_version(&version) {
         return Err(crate::tr!("릴리스 버전 형식 오류", "Invalid release version format").into());
     }
-    // 미리보기 버전은 미리보기 빌드만 받음. `releases/latest`는 원래 미리보기를 주지 않지만, 릴리스를 고칠 수 있는
-    // 사람이 미리보기를 최신으로 표시해도 정식 빌드가 따라가지 않게 (태그와 GitHub의 prerelease 표시 둘 다 봄)
-    let prerelease = version::is_prerelease(tag) || v.get("prerelease").and_then(Value::as_bool) == Some(true);
-    if prerelease && !version::is_prerelease(current) {
-        return Ok(None);
-    }
     if !version::is_newer(tag, current) {
         return Ok(None);
     }
-    let assets = v.get("assets").and_then(|a| a.as_array()).cloned().unwrap_or_default();
+    let assets = v.get("assets").and_then(|a| a.as_array()).map(Vec::as_slice).unwrap_or_default();
     let prefix = format!("https://github.com/{repo}/releases/download/").to_lowercase();
     let url_of = |name: &str| {
         assets
@@ -292,6 +389,7 @@ pub fn parse_latest_with(body: &[u8], current: &str, repo: &str, asset: &str, re
         notes,
         asset_url,
         verification,
+        prerelease,
     }))
 }
 
@@ -312,7 +410,7 @@ mod tests {
 
     #[test]
     fn newer_release_with_asset() {
-        let r = parse_latest_with(BODY.as_bytes(), "0.1.0", "o/r", "usagi.exe", false).unwrap().unwrap();
+        let r = parse_latest_with(BODY.as_bytes(), "0.1.0", "o/r", "usagi.exe", false, false).unwrap().unwrap();
         assert_eq!(r.version, "0.2.0");
         assert!(r.asset_url.ends_with("/usagi.exe"));
         let checksum = r.verification.checksum(|url| {
@@ -328,50 +426,148 @@ mod tests {
         response["body"] = Value::String(format!(
             "### 변경 내용\r\n\r\n{VERIFICATION_START}\r\n<details>\r\n\r\n### SHA-256\r\n\r\n```text\r\n{HASH}  usagi.exe\r\n```\r\n</details>\r\n{VERIFICATION_END}\r\n\r\n추가 안내"
         ));
-        let release = parse_latest_with(&serde_json::to_vec(&response).unwrap(), "0.1.0", "o/r", "usagi.exe", false).unwrap().unwrap();
+        let release = parse_latest_with(&serde_json::to_vec(&response).unwrap(), "0.1.0", "o/r", "usagi.exe", false, false).unwrap().unwrap();
         assert_eq!(release.notes, "### 변경 내용\n\n추가 안내");
     }
 
     #[test]
     fn same_version_is_none() {
-        assert_eq!(parse_latest_with(BODY.as_bytes(), "0.2.0", "o/r", "usagi.exe", false).unwrap(), None);
+        assert_eq!(parse_latest_with(BODY.as_bytes(), "0.2.0", "o/r", "usagi.exe", false, false).unwrap(), None);
     }
 
     #[test]
     fn missing_asset_is_error() {
-        assert!(parse_latest_with(BODY.as_bytes(), "0.1.0", "o/r", "usAgI-mac.zip", false).is_err());
+        assert!(parse_latest_with(BODY.as_bytes(), "0.1.0", "o/r", "usAgI-mac.zip", false, false).is_err());
     }
 
     #[test]
     fn rejects_other_hosts_missing_checksum_and_odd_versions() {
         // 다른 저장소·다른 서버의 파일 주소는 받지 않음
-        assert!(parse_latest_with(BODY.as_bytes(), "0.1.0", "someone/else", "usagi.exe", false).is_err());
+        assert!(parse_latest_with(BODY.as_bytes(), "0.1.0", "someone/else", "usagi.exe", false, false).is_err());
         let evil = BODY.replace("https://github.com/o/r/releases/download/v0.2.0/usagi.exe\"", "https://evil.example/usagi.exe\"");
-        assert!(parse_latest_with(evil.as_bytes(), "0.1.0", "o/r", "usagi.exe", false).is_err());
+        assert!(parse_latest_with(evil.as_bytes(), "0.1.0", "o/r", "usagi.exe", false, false).is_err());
         // 체크섬 파일이 없으면 받지 않음
         let no_sha = BODY.replace("usagi.exe.sha256\",\"browser", "other.txt\",\"browser");
-        assert!(parse_latest_with(no_sha.as_bytes(), "0.1.0", "o/r", "usagi.exe", false).is_err());
+        assert!(parse_latest_with(no_sha.as_bytes(), "0.1.0", "o/r", "usagi.exe", false, false).is_err());
         // 버전이 폴더 이름으로 쓰이므로 경로 글자는 안 됨
         let odd = BODY.replace("\"tag_name\":\"v0.2.0\"", "\"tag_name\":\"v0.2.0-../../x\"");
-        assert!(parse_latest_with(odd.as_bytes(), "0.1.0", "o/r", "usagi.exe", false).is_err());
+        assert!(parse_latest_with(odd.as_bytes(), "0.1.0", "o/r", "usagi.exe", false, false).is_err());
     }
 
     #[test]
-    fn prerelease_only_for_prerelease_builds() {
+    fn prerelease_only_when_beta_updates_are_on() {
         let pre = BODY.replace("\"tag_name\":\"v0.2.0\"", "\"tag_name\":\"v0.2.0-beta.1\"");
-        // 정식 빌드는 미리보기 태그를 받지 않음
-        assert_eq!(parse_latest_with(pre.as_bytes(), "0.1.0", "o/r", "usagi.exe", false).unwrap(), None);
-        // 미리보기 빌드는 더 새 미리보기를 받음
-        assert_eq!(parse_latest_with(pre.as_bytes(), "0.2.0-beta.0", "o/r", "usagi.exe", false).unwrap().unwrap().version, "0.2.0-beta.1");
-        assert_eq!(parse_latest_with(pre.as_bytes(), "0.1.0-rc.1", "o/r", "usagi.exe", false).unwrap().unwrap().version, "0.2.0-beta.1");
-        // 태그는 정식이어도 GitHub에 미리보기로 표시된 릴리스는 정식 빌드가 받지 않음
+        let latest = |body: &str, current: &str, beta: bool| {
+            parse_latest_with(body.as_bytes(), current, "o/r", "usagi.exe", false, beta).unwrap().map(|r| r.version)
+        };
+        // 베타를 끄면 베타 태그를 받지 않음 (베타 빌드도 지금 베타에 머묾)
+        assert_eq!(latest(&pre, "0.1.0", false), None);
+        assert_eq!(latest(&pre, "0.2.0-beta.0", false), None);
+        // 켜면 더 새 베타를 받음 (정식 빌드도)
+        assert_eq!(latest(&pre, "0.2.0-beta.0", true).as_deref(), Some("0.2.0-beta.1"));
+        assert_eq!(latest(&pre, "0.1.0-rc.1", true).as_deref(), Some("0.2.0-beta.1"));
+        assert_eq!(latest(&pre, "0.1.0", true).as_deref(), Some("0.2.0-beta.1"));
+        // 태그는 정식이어도 GitHub에 미리보기로 표시된 릴리스는 베타로 봄
         let flagged = BODY.replace("\"body\":\"notes\"", "\"body\":\"notes\",\"prerelease\":true");
-        assert_eq!(parse_latest_with(flagged.as_bytes(), "0.1.0", "o/r", "usagi.exe", false).unwrap(), None);
-        assert!(parse_latest_with(flagged.as_bytes(), "0.1.0-beta.1", "o/r", "usagi.exe", false).unwrap().is_some());
+        assert_eq!(latest(&flagged, "0.1.0", false), None);
+        assert!(latest(&flagged, "0.1.0-beta.1", true).is_some());
+        // 받은 릴리스에 베타 여부를 남김 (태그가 정식 모양이어도 GitHub 표시를 따름)
+        let marked = |body: &str| parse_latest_with(body.as_bytes(), "0.1.0", "o/r", "usagi.exe", false, true).unwrap().unwrap().prerelease;
+        assert!(marked(&flagged) && marked(&pre) && !marked(BODY));
         let stable = BODY.replace("\"body\":\"notes\"", "\"body\":\"notes\",\"prerelease\":false");
-        assert!(parse_latest_with(stable.as_bytes(), "0.1.0", "o/r", "usagi.exe", false).unwrap().is_some());
-        // 미리보기 빌드도 같은 버전의 정식 릴리스로는 올라감
-        assert!(parse_latest_with(BODY.as_bytes(), "0.2.0-beta.3", "o/r", "usagi.exe", false).unwrap().is_some());
+        assert!(latest(&stable, "0.1.0", false).is_some());
+        // 베타 빌드도 같은 버전의 정식 릴리스로는 올라감 (베타를 꺼도)
+        assert_eq!(latest(BODY, "0.2.0-beta.3", false).as_deref(), Some("0.2.0"));
+    }
+
+    /// 릴리스 목록의 한 항목: 이 저장소의 `usagi.exe`·체크섬·서명 첨부
+    fn listed(tag: &str, prerelease: bool) -> Value {
+        let file = |name: &str| serde_json::json!({"name": name, "browser_download_url": format!("https://github.com/o/r/releases/download/v{tag}/{name}")});
+        serde_json::json!({
+            "tag_name": format!("v{tag}"), "html_url": format!("https://github.com/o/r/releases/tag/v{tag}"), "body": "notes",
+            "draft": false, "prerelease": prerelease,
+            "assets": [file("usagi.exe"), file("usagi.exe.sha256"), file("usagi.exe.minisig")],
+        })
+    }
+
+    fn pick(list: &[Value], current: &str, beta: bool) -> Result<Option<String>, String> {
+        let body = serde_json::to_vec(list).unwrap();
+        parse_releases_with(&body, current, "o/r", "usagi.exe", true, beta).map(|r| r.map(|r| r.version))
+    }
+
+    #[test]
+    fn release_list_skips_betas_unless_beta_updates_are_on() {
+        assert_eq!(releases_api("o/r"), "https://api.github.com/repos/o/r/releases?per_page=10");
+        let list = [listed("0.9.0-beta.1", true), listed("0.8.1", false)];
+        assert_eq!(pick(&list, "0.8.1", false), Ok(None), "더 새 베타가 있어도 끄면 받지 않음");
+        assert_eq!(pick(&[listed("0.9.0-beta.1", true), listed("0.8.2", false)], "0.8.1", false), Ok(Some("0.8.2".into())));
+        // GitHub의 미리보기 표시만 있는 릴리스도 베타
+        assert_eq!(pick(&[listed("0.9.0", true)], "0.8.1", false), Ok(None));
+        assert_eq!(pick(&[listed("0.9.0-beta.1", false)], "0.8.1", false), Ok(None), "태그만 베타여도 베타");
+    }
+
+    #[test]
+    fn release_list_picks_the_highest_version_with_beta_updates_on() {
+        assert_eq!(pick(&[listed("0.9.0-beta.1", true), listed("0.8.1", false)], "0.8.1", true), Ok(Some("0.9.0-beta.1".into())));
+        let betas = [listed("0.9.0-beta.1", true), listed("0.9.0-beta.2", true), listed("0.8.1", false)];
+        assert_eq!(pick(&betas, "0.9.0-beta.1", true), Ok(Some("0.9.0-beta.2".into())));
+        assert_eq!(pick(&betas, "0.9.0-beta.2", true), Ok(None), "지금이 가장 새 버전");
+        // 정식 버전이 나오면 베타 사용자도 정식으로 (목록 순서와 상관없이)
+        let graduated = [listed("0.9.0-beta.2", true), listed("0.9.0-beta.1", true), listed("0.9.0", false)];
+        assert_eq!(pick(&graduated, "0.9.0-beta.2", true), Ok(Some("0.9.0".into())));
+        assert_eq!(pick(&graduated, "0.8.1", true), Ok(Some("0.9.0".into())));
+        assert_eq!(pick(&[listed("0.10.0-beta.1", true), listed("0.9.0", false)], "0.9.0", true), Ok(Some("0.10.0-beta.1".into())));
+        assert_eq!(pick(&[], "0.8.1", true), Ok(None));
+        // 고른 릴리스의 내용도 그 릴리스의 것
+        let body = serde_json::to_vec(&graduated).unwrap();
+        let release = parse_releases_with(&body, "0.8.1", "o/r", "usagi.exe", true, true).unwrap().unwrap();
+        assert_eq!(release.page, "https://github.com/o/r/releases/tag/v0.9.0");
+        assert!(matches!(release.verification, Verification::Attachments { sig_url: Some(url), .. } if url.ends_with("/v0.9.0/usagi.exe.minisig")));
+    }
+
+    #[test]
+    fn release_list_skips_drafts_and_unusable_releases() {
+        // 초안은 베타 포함이어도 건너뜀
+        let mut draft = listed("0.9.0", false);
+        draft["draft"] = Value::Bool(true);
+        assert_eq!(pick(&[draft.clone(), listed("0.9.0-beta.1", true)], "0.8.1", true), Ok(Some("0.9.0-beta.1".into())));
+        assert_eq!(pick(&[draft], "0.8.1", true), Ok(None));
+        // 서명·파일이 없거나 다른 주소인 새 릴리스는 건너뛰고 받을 수 있는 것 중 가장 새 버전
+        let mut unsigned = listed("0.9.0-beta.2", true);
+        unsigned["assets"].as_array_mut().unwrap().retain(|a| !a["name"].as_str().unwrap().ends_with(".minisig"));
+        let mut no_file = listed("0.9.0-beta.3", true);
+        no_file["assets"].as_array_mut().unwrap().retain(|a| a["name"] != "usagi.exe");
+        let mut elsewhere = listed("0.9.0-beta.4", true);
+        elsewhere["assets"][0]["browser_download_url"] = Value::String("https://evil.example/usagi.exe".into());
+        let list = [elsewhere.clone(), no_file.clone(), unsigned.clone(), listed("0.9.0-beta.1", true)];
+        assert_eq!(pick(&list, "0.8.1", true), Ok(Some("0.9.0-beta.1".into())));
+        // 받을 수 있는 것이 없으면 그중 가장 새 버전의 오류
+        assert!(pick(&[unsigned.clone()], "0.8.1", true).unwrap_err().contains("서명"));
+        assert!(pick(&[unsigned, no_file], "0.8.1", true).unwrap_err().contains("usagi.exe 파일 없음"));
+        assert!(pick(&[elsewhere], "0.8.1", true).is_err());
+        // 지금보다 새 버전이 아닌 릴리스의 문제는 상관없음 (베타를 끄면 베타의 문제도)
+        let mut old = listed("0.8.0", false);
+        old["assets"] = serde_json::json!([]);
+        let mut odd = listed("0.7.0", false);
+        odd["tag_name"] = Value::String("v0.7.0-../../x".into());
+        assert_eq!(pick(&[old, odd], "0.8.1", true), Ok(None));
+        let mut beta = listed("0.9.0-beta.1", true);
+        beta["assets"] = serde_json::json!([]);
+        assert_eq!(pick(&[beta], "0.8.1", false), Ok(None));
+    }
+
+    #[test]
+    fn release_list_must_be_a_small_json_array() {
+        assert!(pick(&[], "0.8.1", true).is_ok());
+        let one: Value = serde_json::from_str(BODY).unwrap();
+        assert!(parse_releases_with(BODY.as_bytes(), "0.1.0", "o/r", "usagi.exe", false, true).is_err(), "목록이 아님");
+        assert!(parse_releases_with(b"<html>", "0.1.0", "o/r", "usagi.exe", false, true).is_err());
+        let mut big = one.clone();
+        big["body"] = Value::String("x".repeat(MAX_RELEASE_JSON_BYTES as usize));
+        let body = serde_json::to_vec(&[big]).unwrap();
+        assert!(parse_releases_with(&body, "0.1.0", "o/r", "usagi.exe", false, true).unwrap_err().contains("큼"));
+        let body = serde_json::to_vec(&[one]).unwrap();
+        assert_eq!(parse_releases_with(&body, "0.1.0", "o/r", "usagi.exe", false, true).unwrap().unwrap().version, "0.2.0");
     }
 
     #[test]
@@ -380,10 +576,10 @@ mod tests {
         response["body"] = Value::String("x".repeat(MAX_RELEASE_JSON_BYTES as usize));
         let big = serde_json::to_vec(&response).unwrap();
         assert!(big.len() as u64 > MAX_RELEASE_JSON_BYTES);
-        assert!(parse_latest_with(&big, "0.1.0", "o/r", "usagi.exe", false).unwrap_err().contains("큼"));
+        assert!(parse_latest_with(&big, "0.1.0", "o/r", "usagi.exe", false, false).unwrap_err().contains("큼"));
         // 한도 안이면 그대로 읽음
         response["body"] = Value::String("x".repeat(MAX_RELEASE_JSON_BYTES as usize / 2));
-        assert!(parse_latest_with(&serde_json::to_vec(&response).unwrap(), "0.1.0", "o/r", "usagi.exe", false).unwrap().is_some());
+        assert!(parse_latest_with(&serde_json::to_vec(&response).unwrap(), "0.1.0", "o/r", "usagi.exe", false, false).unwrap().is_some());
     }
 
     #[test]
@@ -398,20 +594,20 @@ mod tests {
     #[test]
     fn signature_file_is_required_when_a_key_is_built_in() {
         // 서명 파일이 없는 릴리스: 키가 있는 빌드는 받지 않음 (없는 빌드는 체크섬만)
-        assert!(parse_latest_with(BODY.as_bytes(), "0.1.0", "o/r", "usagi.exe", true).unwrap_err().contains("서명"));
-        let unsigned = parse_latest_with(BODY.as_bytes(), "0.1.0", "o/r", "usagi.exe", false).unwrap().unwrap();
+        assert!(parse_latest_with(BODY.as_bytes(), "0.1.0", "o/r", "usagi.exe", true, false).unwrap_err().contains("서명"));
+        let unsigned = parse_latest_with(BODY.as_bytes(), "0.1.0", "o/r", "usagi.exe", false, false).unwrap().unwrap();
         assert!(matches!(unsigned.verification, Verification::Attachments { sig_url: None, .. }));
         let signed = BODY.replace(
             r#""assets":["#,
             r#""assets":[{"name":"usagi.exe.minisig","browser_download_url":"https://github.com/o/r/releases/download/v0.2.0/usagi.exe.minisig"},"#,
         );
-        let r = parse_latest_with(signed.as_bytes(), "0.1.0", "o/r", "usagi.exe", true).unwrap().unwrap();
+        let r = parse_latest_with(signed.as_bytes(), "0.1.0", "o/r", "usagi.exe", true, false).unwrap().unwrap();
         assert!(matches!(r.verification, Verification::Attachments { sig_url: Some(url), .. } if url.ends_with("/usagi.exe.minisig")));
         // 다른 서버의 서명 주소는 없는 것으로 봄
         let evil = signed.replace("https://github.com/o/r/releases/download/v0.2.0/usagi.exe.minisig", "https://evil.example/usagi.exe.minisig");
-        assert!(parse_latest_with(evil.as_bytes(), "0.1.0", "o/r", "usagi.exe", true).is_err());
+        assert!(parse_latest_with(evil.as_bytes(), "0.1.0", "o/r", "usagi.exe", true, false).is_err());
         // 같은 버전이면 서명 유무와 상관없이 업데이트 없음
-        assert_eq!(parse_latest_with(BODY.as_bytes(), "0.2.0", "o/r", "usagi.exe", true).unwrap(), None);
+        assert_eq!(parse_latest_with(BODY.as_bytes(), "0.2.0", "o/r", "usagi.exe", true, false).unwrap(), None);
     }
 
     /// 테스트용 키로 서명 (비밀번호 없는 키). 돌려주는 값: (공개 키 base64, 서명 글자)
@@ -432,7 +628,7 @@ mod tests {
                 "body": format!("Notes\n\n{VERIFICATION_START}\n<details>\n\n### SHA-256\n\n```text\n{HASH}  {other}\n{checksum}  {asset}\n```\n\n### Minisign\n\n**`{asset}.minisig`**\n\n```text\n{sig}```\n</details>\n{VERIFICATION_END}"),
                 "assets": [{"name": asset, "browser_download_url": format!("https://github.com/o/r/releases/download/v0.3.1/{asset}")}],
             });
-            let release = parse_latest_with(&serde_json::to_vec(&response).unwrap(), "0.3.0", "o/r", asset, true).unwrap().unwrap();
+            let release = parse_latest_with(&serde_json::to_vec(&response).unwrap(), "0.3.0", "o/r", asset, true, false).unwrap().unwrap();
             assert_eq!(release.verification.checksum(|_| panic!("unexpected checksum download")).unwrap(), checksum);
             let signature = release.verification.signature(|_| panic!("unexpected signature download")).unwrap();
             assert_eq!(verify_signature(&key, data, &signature, &release.version, asset), Ok(()));
@@ -449,12 +645,12 @@ mod tests {
             format!("{VERIFICATION_START}\n### SHA-256\n```text\n{HASH}  usagi.exe\n{HASH}  usagi.exe\n```\n{VERIFICATION_END}"),
         ] {
             response["body"] = Value::String(text);
-            assert!(parse_latest_with(&serde_json::to_vec(&response).unwrap(), "0.1.0", "o/r", "usagi.exe", false).is_err());
+            assert!(parse_latest_with(&serde_json::to_vec(&response).unwrap(), "0.1.0", "o/r", "usagi.exe", false, false).is_err());
         }
         response["body"] = Value::String(format!(
             "{VERIFICATION_START}\n### SHA-256\n```text\n{HASH}  usagi.exe\n```\n{VERIFICATION_END}"
         ));
-        assert!(parse_latest_with(&serde_json::to_vec(&response).unwrap(), "0.1.0", "o/r", "usagi.exe", true).unwrap_err().contains("서명"));
+        assert!(parse_latest_with(&serde_json::to_vec(&response).unwrap(), "0.1.0", "o/r", "usagi.exe", true, false).unwrap_err().contains("서명"));
     }
 
     #[test]

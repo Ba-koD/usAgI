@@ -74,8 +74,8 @@ pub enum Effect {
     CloseSettings,
     /// 앱 종료
     Quit,
-    /// 업데이트 확인 (백그라운드) → 끝나면 [`Controller::update_checked`]
-    CheckUpdate { manual: bool },
+    /// 업데이트 확인 (백그라운드) → 끝나면 [`Controller::update_checked`]. beta: 베타(미리보기) 릴리스도 받음
+    CheckUpdate { manual: bool, beta: bool },
     /// 새 버전 받기 (백그라운드) → 끝나면 [`Controller::update_downloaded`]
     DownloadUpdate { release: Release, install: bool },
     /// 받아 둔 새 버전으로 바꾸고 다시 시작. 성공하면 앱 종료, 실패하면 [`Controller::update_apply_failed`]
@@ -119,12 +119,24 @@ pub struct HostInfo {
 struct UpdateState {
     busy: Option<&'static str>,
     latest: Option<Release>,
-    staged: Option<PathBuf>,
+    /// 받아 두고 검증한 새 버전. `latest`와 같은 버전일 때만 둠 ([`Controller::drop_stale_staged`])
+    staged: Option<Staged>,
     manual_install: bool,
     checked_at: Option<f64>,
     error: Option<String>,
     /// 지금 오류가 받기·설치 실패인지 (확인 실패와 구분: 화면이 다시 시도 단추를 띄움)
     install_failed: bool,
+    /// 진행 중인 확인의 베타 포함 여부 (그동안 설정이 바뀌면 결과를 버리고 다시 확인)
+    checking_beta: Option<bool>,
+    /// 받기·설치 중에 베타 포함을 켬: 끝나면 바로 확인만 다시
+    recheck_after_busy: bool,
+}
+
+/// 받아 두고 검증한 새 버전 파일과 그 버전 (화면의 버전·변경 내용과 맞는지 확인용)
+struct Staged {
+    path: PathBuf,
+    version: String,
+    prerelease: bool,
 }
 
 pub struct Controller {
@@ -148,6 +160,8 @@ pub struct Controller {
     inactive_profiles: Vec<PathBuf>,
     deleted_profiles: Vec<(PathBuf, std::sync::mpsc::Receiver<std::io::Result<()>>)>,
     update: UpdateState,
+    /// Mock 앱은 업데이트 UI만 연습하고 확인·받기·설치를 실행하지 않음.
+    mock_updates: bool,
     next_update_check: f64,
     next_rule_check: Option<f64>,
     settings_open: bool,
@@ -158,6 +172,8 @@ pub struct Controller {
     paces: Paces,
     /// 설정 창에서 슬라이더를 끄는 동안의 설정 (저장하지 않음)
     draft: Option<State>,
+    /// 사용량 기록 (설정에서 켰을 때만 저장)
+    history: crate::history::Recorder,
 }
 
 impl Controller {
@@ -186,6 +202,7 @@ impl Controller {
             inactive_profiles: Vec::new(),
             deleted_profiles: Vec::new(),
             update: UpdateState::default(),
+            mock_updates: cfg!(feature = "mock"),
             next_update_check: time::now() + UPDATE_FIRST_SECS,
             next_rule_check: None,
             settings_open: false,
@@ -193,6 +210,7 @@ impl Controller {
             preview_focus: String::new(),
             paces: Paces::default(),
             draft: None,
+            history: crate::history::Recorder::new(crate::history::path()),
         }
     }
 
@@ -233,6 +251,11 @@ impl Controller {
 
     pub fn auto_update(&self) -> bool {
         self.platform.managed_update.is_none() && self.notices.state.pref_bool("autoUpdate", true)
+    }
+
+    /// 베타(미리보기) 릴리스도 업데이트로 받는지. 정하지 않았으면 베타 빌드만 켬 ([`update::beta_updates`])
+    pub fn beta_updates(&self) -> bool {
+        update::beta_updates(&self.notices.state)
     }
 
     // -------------------------------------------------------------- 생명 주기
@@ -325,10 +348,60 @@ impl Controller {
         let mut fx: Vec<Effect> = self.notices.check(&snap, &cfg).into_iter().map(|(t, m)| Effect::Notify(t, m)).collect();
         self.next_rule_check = if self.compound_alerts_on() { crate::alert_rules::next_check(self.state(), &snap, snap.now) } else { None };
         self.paces.note(&snap);
+        if crate::history::enabled(&self.notices.state) {
+            #[cfg(feature = "mock")]
+            self.history.seed_mock_with(&snap, history_retention(&self.notices.state));
+            self.history.record_with(&snap, history_retention(&self.notices.state));
+        } else {
+            // 꺼져 있어도 켰다가 끈 뒤 남은 파일은 30일 보관 기간대로 정리 (6시간마다 한 번, 파일이 없으면 아무것도 하지 않음)
+            self.history.prune_if_due_with(history_retention(&self.notices.state), snap.now);
+        }
         self.snap = Some(snap);
         fx.push(Effect::Redraw);
         fx.push(Effect::Push);
         fx
+    }
+
+    /// 사용량 기록을 켜고 끔: 켜면 지금 값부터 바로 적고, 끄면 메모리에 둔 값을 비움
+    /// (파일은 남기되, 정리할 때가 됐으면 보관 기간 지난 값을 지움)
+    fn history_switched(&mut self) {
+        if !crate::history::enabled(&self.notices.state) {
+            self.history.unload();
+            self.history.prune_if_due_with(history_retention(&self.notices.state), time::now());
+            return;
+        }
+        if let Some(snap) = self.snap.as_ref() {
+            #[cfg(feature = "mock")]
+            self.history.seed_mock_with(snap, history_retention(&self.notices.state));
+            self.history.record_with(snap, history_retention(&self.notices.state));
+        }
+    }
+
+    /// 기록 페이지 상태. 꺼져 있으면 저장된 기록이 있는지만
+    fn history_json(&self, st: &State, now: f64) -> Value {
+        let stored = self.history.stored();
+        let retention = history_retention(st);
+        let enabled = crate::history::enabled(st);
+        let oldest = if enabled && retention == crate::history::Retention::Unlimited && st.pref_str("historyRange", "") == "custom" {
+            self.history.oldest_stored_point(retention, now)
+        } else {
+            None
+        };
+        let storage = self.history.storage_quick(retention, now);
+        if !enabled {
+            return json!({ "enabled": false, "stored": stored, "retention": retention.key(), "storage": storage, "frameStart": now, "frameEnd": now });
+        }
+        let opts = history_options(st, now, oldest);
+        let mut view = self.history.view_with(&accounts::load(st), &opts, retention, now);
+        view["storage"] = storage;
+        // 알림 기준선: 지금 그래프의 사용량 알림 기준 (알림을 끈 그래프는 기본 주의선만)
+        let key = crate::engine::alert_key(view["account"].as_str().unwrap_or(""), view["meter"].as_str().unwrap_or(""));
+        let alerts = crate::engine::alert_set(st, &key);
+        let at = if alerts.on { alerts.at } else { Vec::new() };
+        view["alertLines"] = json!(crate::history::alert_lines(&at, opts.marks.alerts, opts.left));
+        view["enabled"] = json!(true);
+        view["stored"] = json!(stored);
+        view
     }
 
     /// 복합 알림을 확인할지: 전체 알림과 사용량 알림이 모두 켜져 있을 때
@@ -474,7 +547,7 @@ impl Controller {
         let st = &self.notices.state;
         let cfg = self.effective_config();
         let now = time::now();
-        json!({
+        let mut state = json!({
             "platform": self.platform.name,
             // 지금 쓰는 언어 (설정 창이 같은 언어로 그림)
             "lang": crate::i18n::lang().code(),
@@ -541,7 +614,19 @@ impl Controller {
                 "id": connection.account_id.as_deref().unwrap_or(connection.provider),
                 "message": connection.message(),
             })).unwrap_or_else(|| ui::login_session_json(self.login.as_ref())),
-        })
+        });
+        // 사용량 기록 (기본 꺼짐)과 기록 페이지
+        state["prefs"]["history"] = json!(crate::history::enabled(st));
+        state["prefs"]["historyRetention"] = json!(history_retention(st).key());
+        // 기록 그래프 보기: 사용량·남은 양, 마일스톤 (한도 리셋·리필권·쿠폰과 크레딧·알림 기준선, 기본 켜짐)
+        state["prefs"]["historyBasis"] = json!(if st.pref_str("historyBasis", "used") == "left" { "left" } else { "used" });
+        for key in ["historyMsReset", "historyMsRefill", "historyMsCoupon", "historyMsAlerts"] {
+            state["prefs"][key] = json!(st.pref_bool(key, true));
+        }
+        // 베타(미리보기) 릴리스도 받기 (정하지 않았으면 베타 빌드만 켬)
+        state["prefs"]["betaUpdates"] = json!(self.beta_updates());
+        state["history"] = self.history_json(st, now);
+        state
     }
 
     fn look_json(&self, target: Target) -> Value {
@@ -636,6 +721,24 @@ impl Controller {
             "probeNow" => self.engine.probe_now(Some(id)),
             "refresh" => self.refresh_all(),
             "resetSettings" => return self.reset_settings(),
+            // 사용량 기록 파일 삭제 (켜고 끈 설정은 그대로)
+            "clearHistory" => {
+                if let Err(e) = self.history.clear() {
+                    self.set_error(crate::tr!(format!("기록 삭제 실패 ({e})"), format!("Could not delete the history ({e})")));
+                }
+            }
+            "storagePreview" => {
+                self.history.storage_summary(history_retention(&self.notices.state), time::now());
+            }
+            "compactHistory" => {
+                let retention = history_retention(&self.notices.state);
+                let now = time::now();
+                if let Err(e) = self.history.compact_now(retention, now) {
+                    self.set_error(crate::tr!(format!("기록 정리 실패 ({e})"), format!("Could not compact history ({e})")));
+                } else {
+                    self.history.storage_summary(retention, now);
+                }
+            }
             // 한 페이지(위젯·알림·일반)만 기본값으로
             "resetPrefs" => return self.reset_scope(msg.get("scope").and_then(|s| s.as_str()).unwrap_or("")),
             // 계정 만료 알림 한 종류: {"id", "kind": login|refill|coupon|subscription, "on", "days": 1~14}
@@ -661,6 +764,10 @@ impl Controller {
                     "claude" => self.connect("claude", None, prefer_existing),
                     "codex" => self.connect("codex", None, prefer_existing),
                     crate::antigravity::PROVIDER => self.connect(crate::antigravity::PROVIDER, None, prefer_existing),
+                    "copilot" => self.connect("copilot", None, prefer_existing),
+                    "cursor" => self.connect("cursor", None, prefer_existing),
+                    "grok" => self.connect("grok", None, prefer_existing),
+                    "gemini" => self.connect("gemini", None, prefer_existing),
                     _ => {}
                 }
             }
@@ -669,6 +776,10 @@ impl Controller {
                     Some("claude") => fx.push(Effect::Open("https://code.claude.com/docs/en/setup#install-claude-code".into())),
                     Some("codex") => fx.push(Effect::Open("https://developers.openai.com/codex/cli".into())),
                     Some(crate::antigravity::PROVIDER) => fx.push(Effect::Open(crate::antigravity::DOWNLOAD_URL.into())),
+                    Some("copilot") => fx.push(Effect::Open("https://cli.github.com/".into())),
+                    Some("cursor") => fx.push(Effect::Open("https://cursor.com/downloads".into())),
+                    Some("grok") => fx.push(Effect::Open("https://x.ai/grok/build".into())),
+                    Some("gemini") => fx.push(Effect::Open("https://github.com/google-gemini/gemini-cli".into())),
                     _ => {}
                 }
             }
@@ -820,7 +931,8 @@ impl Controller {
     pub fn set_pref(&mut self, key: &str, value: Value) -> Vec<Effect> {
         self.draft = None;
         let previous = self.notices.state.clone();
-        let effects = self.set_pref_inner(key, value);
+        let was_beta = self.beta_updates();
+        let mut effects = self.set_pref_inner(key, value);
         if self.notices.state.0 != previous.0 {
             if !self.save_settings(previous) {
                 return vec![Effect::Redraw, Effect::Push];
@@ -830,6 +942,12 @@ impl Controller {
             }
             if key == "locale" {
                 self.notices.state.apply_locale();
+            }
+            if key == "history" {
+                self.history_switched();
+            }
+            if self.beta_updates() != was_beta {
+                effects.extend(self.beta_switched());
             }
         }
         effects
@@ -882,6 +1000,84 @@ impl Controller {
                 }
                 return Vec::new();
             }
+            // 사용량 기록: 기본 꺼짐. 끄면 더 적지 않음 (지우기는 clearHistory)
+            "history" => {
+                if let Some(v) = value.as_bool() {
+                    st.set_pref(key, json!(v));
+                }
+                return vec![Effect::Push];
+            }
+            "historyRetention" => {
+                if let Some(v) = one_of(&value, &["30d", "90d", "1y", "all"]) { st.set_pref(key, v); }
+                return vec![Effect::Push];
+            }
+            // 기록 페이지 보기: 기간, 계정(등록된 계정만, 바꾸면 그래프는 그 계정의 첫 그래프), 그래프 이름, 선·막대,
+            // 사용량·남은 양
+            "historyRange" | "historyBasis" => {
+                let allowed: &[&str] = match key {
+                    "historyRange" => &["cycle", "24h", "7d", "30d", "90d", "1y", "all", "custom"],
+                    _ => &["used", "left"],
+                };
+                if let Some(v) = one_of(&value, allowed) {
+                    // 직접 지정을 처음 고르면 지금 시간 칸까지 24시간부터
+                    if v == "custom" {
+                        let now = time::now();
+                        let retention = history_retention(st);
+                        let oldest = if retention == crate::history::Retention::Unlimited {
+                            self.history.oldest_stored_point(retention, now)
+                        } else {
+                            None
+                        };
+                        if history_span_with_oldest(st, now, oldest).is_none() {
+                            let (from, to) = crate::history::default_span(now);
+                            st.set_pref("historyFrom", json!(from));
+                            st.set_pref("historyTo", json!(to));
+                        }
+                    }
+                    st.set_pref(key, v);
+                }
+                return vec![Effect::Push];
+            }
+            // 직접 지정 기간 ("<시작>:<끝>" 또는 "from|to:<며칠 전>:<시>"). 한 번에 확인해 저장하고 기간을 직접 지정으로
+            "historySpan" => {
+                let now = time::now();
+                let retention = history_retention(st);
+                let oldest = if retention == crate::history::Retention::Unlimited {
+                    self.history.oldest_stored_point(retention, now)
+                } else {
+                    None
+                };
+                let current = history_span_with_oldest(st, now, oldest).unwrap_or_else(|| crate::history::default_span(now));
+                if let Some((from, to)) = value.as_str().and_then(|text| crate::history::span_input_with_oldest(text, current, now, retention, oldest)) {
+                    st.set_pref("historyFrom", json!(from));
+                    st.set_pref("historyTo", json!(to));
+                    st.set_pref("historyRange", json!("custom"));
+                }
+                return vec![Effect::Push];
+            }
+            // 그래프의 마일스톤 (한도 리셋, 리필권 사용, 쿠폰·크레딧 사용, 알림 기준선): 기본 켜짐
+            "historyMsReset" | "historyMsRefill" | "historyMsCoupon" | "historyMsAlerts" => {
+                if let Some(v) = value.as_bool() {
+                    st.set_pref(key, json!(v));
+                }
+                return vec![Effect::Push];
+            }
+            "historyAccount" => {
+                let id = value.as_str().unwrap_or("");
+                if id.is_empty() || accounts::load(st).iter().any(|a| a.id == id) {
+                    st.set_pref(key, json!(id));
+                    if let Some(prefs) = st.0.get_mut("prefs").and_then(|p| p.as_object_mut()) {
+                        prefs.remove("historyMeter");
+                    }
+                }
+                return vec![Effect::Push];
+            }
+            "historyMeter" => {
+                if let Some(v) = value.as_str().filter(|v| v.chars().count() <= 64 && !v.chars().any(char::is_control)) {
+                    st.set_pref(key, json!(v));
+                }
+                return vec![Effect::Push];
+            }
             // 설정 창 테마: 기본은 시스템 설정을 따름
             "theme" => {
                 if let Some(v) = one_of(&value, &["system", "light", "dark"]) {
@@ -925,6 +1121,13 @@ impl Controller {
                 if let Some(v) = value.as_bool() {
                     st.set_pref(key, json!(v));
                 }
+            }
+            // 베타(미리보기) 릴리스도 받기. 바뀐 뒤의 확인·정리는 beta_switched
+            update::BETA_PREF => {
+                if let Some(v) = value.as_bool() {
+                    st.set_pref(key, json!(v));
+                }
+                return vec![Effect::Push];
             }
             // 플랫폼 전용 (Windows 위젯 위치·모니터, 중요 알림)
             "widget" | "urgent" | "screenWidget" => {
@@ -1073,7 +1276,7 @@ impl Controller {
 
     fn finish_connection(&mut self, provider: &str, target: Option<&str>, destination: Destination) {
         // Antigravity 다시 로그인: 카드는 그대로 두고 로그인 상태와 사용량을 바로 다시 확인
-        if let (crate::antigravity::PROVIDER, Some(id), Destination::Existing { .. }) = (provider, target, &destination) {
+        if let (crate::antigravity::PROVIDER | "copilot" | "cursor" | "grok" | "gemini", Some(id), Destination::Existing { .. }) = (provider, target, &destination) {
             self.engine.check_logins();
             self.engine.probe_now(Some(id.to_owned()));
             return;
@@ -1181,6 +1384,10 @@ impl Controller {
                 "codex" => self.connect("codex", Some(id.into()), false),
                 // 로그인 창(Antigravity 앱)을 열고 로그인하면 카드에 반영
                 crate::antigravity::PROVIDER => self.connect(crate::antigravity::PROVIDER, Some(id.into()), false),
+                "copilot" => self.connect("copilot", Some(id.into()), false),
+                "cursor" => self.connect("cursor", Some(id.into()), false),
+                "grok" => self.connect("grok", Some(id.into()), false),
+                "gemini" => self.connect("gemini", Some(id.into()), false),
                 _ => {}
             }
         }
@@ -1430,6 +1637,10 @@ impl Controller {
         if let Some(snap) = self.snap.as_mut() {
             snap.retain_current(&list);
         }
+        // 지운 계정의 사용량 기록도 지움 (같은 번호로 새 계정을 만들어도 섞이지 않게)
+        if let Err(e) = self.history.forget_account_with(&a.id, history_retention(&self.notices.state), time::now()) {
+            self.set_error(crate::tr!(format!("지운 계정의 기록 삭제 실패 ({e})"), format!("Could not delete the removed account's history ({e})")));
+        }
         self.engine.refresh();
         self.engine.check_logins();
         if delete_profile {
@@ -1441,11 +1652,15 @@ impl Controller {
 
     // -------------------------------------------------------------- 업데이트
 
-    /// 설정 초기화: 계정·로그인은 그대로, 나머지 설정과 그래프별 알림 기준을 기본값으로
+    /// 설정 초기화: 계정·로그인은 그대로, 나머지 설정과 그래프별 알림 기준을 기본값으로.
+    /// 사용량 기록은 꺼짐(기본값)으로, 이미 적은 기록 파일과 보관 기간은 그대로 (지우기는 기록 페이지의 기록 삭제)
     pub fn reset_settings(&mut self) -> Vec<Effect> {
         let previous = self.notices.state.clone();
+        let was_beta = self.beta_updates();
         let st = &mut self.notices.state;
+        let retention = st.0.get("prefs").and_then(|prefs| prefs.get("historyRetention")).cloned();
         st.0.remove("prefs");
+        if let Some(retention) = retention { st.set_pref("historyRetention", retention); }
         st.0.remove("alerts");
         st.0.remove("refill_rules");
         st.0.remove("expiry");
@@ -1454,22 +1669,28 @@ impl Controller {
         }
         if !self.save_settings(previous) { return vec![Effect::Push]; }
         self.draft = None;
+        self.history.unload();
         crate::i18n::set(crate::i18n::resolve("system"));
         self.engine.refresh();
         // 위젯(표시·위치·모니터·막대), 로고 색, 언어를 플랫폼이 다시 맞춤
-        vec![
+        let mut fx = vec![
             Effect::PlatformPref("widget".into()),
             Effect::PlatformPref("logo".into()),
             Effect::PlatformPref("locale".into()),
             Effect::Redraw,
             Effect::Push,
-        ]
+        ];
+        // 베타 포함도 기본값으로 (정식 빌드 끔, 베타 빌드 켬)
+        if self.beta_updates() != was_beta {
+            fx.extend(self.beta_switched());
+        }
+        fx
     }
 
     /// 한 페이지 설정만 기본값으로. 계정·로그인, 다른 페이지 설정, 시작 시 실행(시스템 등록)은 그대로
     /// - bar, screen: 그 위젯의 그래프·모양·위치. 켜고 끈 상태는 그대로
     /// - alerts: 알림 켜기·끄기, 사용량·만료 알림(계정별 만료 설정 포함), 그래프별 알림 기준
-    /// - general: 화면 테마·언어·로고 색·갱신 주기
+    /// - general: 화면 테마·언어·로고 색·갱신 주기, 사용량 기록 켜기(기본 꺼짐, 파일·보관 기간은 그대로)와 기록 페이지 보기
     pub fn reset_scope(&mut self, scope: &str) -> Vec<Effect> {
         let previous = self.notices.state.clone();
         let widget = Target::of(scope);
@@ -1478,7 +1699,10 @@ impl Controller {
             "screen" => &["screenWidgetSize", "screenWidgetOpacity", "screenWidgetBack", "screenWidgetBarPx", "screenWidgetAt", "screenWidgetLock"],
             // 예전 한도·로그인·리필권 알림 설정도 함께 (만료 알림 기본값이 그 값을 따르지 않게)
             "alerts" => &["notify", "usageNotify", "expiryNotify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
-            "general" => &["theme", "locale", "logo", "refresh_minutes", "poll"],
+            "general" => &[
+                "theme", "locale", "logo", "refresh_minutes", "poll", "history", "historyRange", "historyAccount", "historyMeter", "historyBasis",
+                "historyFrom", "historyTo", "historyMsReset", "historyMsRefill", "historyMsCoupon", "historyMsAlerts",
+            ],
             _ => return Vec::new(),
         };
         let st = &mut self.notices.state;
@@ -1504,6 +1728,7 @@ impl Controller {
             }
             "alerts" => vec![Effect::PlatformPref("urgent".into())],
             _ => {
+                self.history.unload();
                 crate::i18n::set(crate::i18n::resolve("system"));
                 self.engine.refresh();
                 vec![Effect::PlatformPref("logo".into()), Effect::PlatformPref("locale".into())]
@@ -1519,16 +1744,83 @@ impl Controller {
     }
 
     fn check_update(&mut self, manual: bool) -> Vec<Effect> {
+        if self.mock_updates {
+            self.update = UpdateState { checked_at: Some(time::now()), ..UpdateState::default() };
+            return vec![Effect::Push];
+        }
         if self.update.busy.is_some() {
             return Vec::new();
         }
+        let beta = self.beta_updates();
         self.update.busy = Some("checking");
         self.update.error = None;
         self.update.install_failed = false;
-        vec![Effect::CheckUpdate { manual }, Effect::Push]
+        self.update.checking_beta = Some(beta);
+        vec![Effect::CheckUpdate { manual, beta }, Effect::Push]
+    }
+
+    /// 베타 포함을 바꾼 뒤 (설정·모든 설정 초기화)
+    /// - 끔: 알고 있던 베타 새 버전과 받아 둔 베타를 잊음 (설치하지 않음). 정식 새 버전은 그대로
+    /// - 켬: 지난 결과를 지우고 바로 다시 확인. 확인만 하고 받지는 않음 (패키지 관리자 설치는 확인하지 않음)
+    /// - 확인 중에 바꿈: 그 결과는 [`Controller::update_checked`]가 버리고 바뀐 설정으로 다시 확인
+    fn beta_switched(&mut self) -> Vec<Effect> {
+        let (on, managed) = (self.beta_updates(), self.platform.managed_update.is_some());
+        let u = &mut self.update;
+        // 지난 확인·받기 오류는 바뀐 설정의 결과가 아님 (새 버전을 몰라도 지움)
+        u.error = None;
+        u.install_failed = false;
+        if !on {
+            // 베타(태그나 GitHub 표시)인 새 버전과 받아 둔 파일만 잊음. 정식 새 버전은 그대로
+            u.recheck_after_busy = false;
+            if u.staged.as_ref().is_some_and(|s| s.prerelease) {
+                u.staged = None;
+                u.manual_install = false;
+            }
+            if u.latest.as_ref().is_some_and(|r| r.prerelease) {
+                u.latest = None;
+            }
+            return Vec::new();
+        }
+        if managed {
+            return Vec::new();
+        }
+        if u.busy.is_some() {
+            // 확인 중이면 update_checked가 바뀐 설정으로 다시 확인. 받기·설치 중이면 끝난 뒤 확인
+            u.recheck_after_busy = u.busy != Some("checking");
+            return Vec::new();
+        }
+        // 받아 둔 정식 버전은 새 결과와 다를 수 있음: 결과를 받은 뒤 다시 받음
+        u.latest = None;
+        u.staged = None;
+        u.manual_install = false;
+        self.check_update(true)
+    }
+
+    /// 받아 둔 파일이 지금 알고 있는 새 버전과 다르거나(확인 결과가 바뀜·모름) 끈 베타면 버림.
+    /// 설치하는 파일이 화면의 버전·변경 내용과 언제나 같게
+    fn drop_stale_staged(&mut self) {
+        let beta = self.beta_updates();
+        let u = &mut self.update;
+        let stale = u.staged.as_ref().is_some_and(|s| {
+            (s.prerelease && !beta) || u.latest.as_ref().is_none_or(|r| r.version != s.version || r.prerelease != s.prerelease)
+        });
+        if stale {
+            u.staged = None;
+        }
+    }
+
+    /// 받기·설치가 끝난 뒤: 그동안 베타 포함을 켰으면 확인만 다시
+    fn recheck_if_asked(&mut self) -> Vec<Effect> {
+        if self.update.busy.is_none() && std::mem::take(&mut self.update.recheck_after_busy) {
+            return self.check_update(true);
+        }
+        Vec::new()
     }
 
     fn download_update(&mut self, install: bool) -> Vec<Effect> {
+        if self.mock_updates {
+            return Vec::new();
+        }
         let Some(release) = self.update.latest.clone() else { return Vec::new() };
         if self.update.busy.is_some() || self.platform.managed_update.is_some() {
             return Vec::new();
@@ -1540,7 +1832,11 @@ impl Controller {
     }
 
     fn install_update(&mut self) -> Vec<Effect> {
+        if self.mock_updates {
+            return Vec::new();
+        }
         self.update.manual_install = true;
+        self.drop_stale_staged();
         if self.update.staged.is_some() {
             return self.apply_staged_when_ready(true).into_iter().collect();
         }
@@ -1548,13 +1844,17 @@ impl Controller {
     }
 
     fn apply_staged_when_ready(&mut self, from_button: bool) -> Option<Effect> {
+        if self.mock_updates {
+            return None;
+        }
         if !self.can_apply_update(from_button) {
             return None;
         }
-        let path = self.update.staged.take()?;
+        self.drop_stale_staged();
+        let staged = self.update.staged.take()?;
         self.update.manual_install = false;
         self.update.busy = Some("installing");
-        Some(Effect::ApplyUpdate(path))
+        Some(Effect::ApplyUpdate(staged.path))
     }
 
     fn can_apply_update(&self, from_button: bool) -> bool {
@@ -1597,14 +1897,23 @@ impl Controller {
     pub fn update_checked(&mut self, result: Result<Option<Release>, String>, manual: bool) -> Vec<Effect> {
         let now = time::now();
         self.update.busy = None;
+        // 확인하는 동안 베타 포함이 바뀜: 결과를 버리고 바뀐 설정으로 다시 확인 (받지 않고 확인만)
+        if self.update.checking_beta.take().is_some_and(|beta| beta != self.beta_updates()) {
+            return self.check_update(true);
+        }
         self.update.checked_at = Some(now);
         self.update.install_failed = false;
+        // 끈 베타(태그나 GitHub 표시)는 새 버전으로 보지 않음
+        let beta = self.beta_updates();
+        let result = result.map(|found| found.filter(|rel| beta || !rel.prerelease));
         let mut fx = Vec::new();
         match result {
             Ok(Some(rel)) => {
                 let ver = rel.version.clone();
                 let first = self.update.latest.as_ref().map(|x| &x.version) != Some(&ver);
                 self.update.latest = Some(rel);
+                // 받아 둔 파일이 다른 버전이면 버리고 이 버전을 다시 받음
+                self.drop_stale_staged();
                 let auto = !manual && self.auto_update() && self.update.staged.is_none();
                 let backoff = if auto { self.update_backoff(&ver, now) } else { None };
                 if let Some((retry_at, error)) = backoff {
@@ -1626,7 +1935,9 @@ impl Controller {
                 }
             }
             Ok(None) => {
+                // 새 버전이 없어짐 (릴리스를 내림 등): 받아 둔 파일도 설치하지 않음
                 self.update.latest = None;
+                self.update.staged = None;
                 self.clear_update_failure();
             }
             Err(e) => self.update.error = Some(e),
@@ -1638,11 +1949,21 @@ impl Controller {
     /// 새 버전 받은 결과
     pub fn update_downloaded(&mut self, release: Release, result: Result<PathBuf, String>, install: bool) -> Vec<Effect> {
         self.update.busy = None;
+        // 받는 동안 베타 포함을 껐으면 받은 베타(태그나 GitHub 표시)는 두지도 설치하지도 않음
+        if release.prerelease && !self.beta_updates() {
+            self.update.manual_install = false;
+            if self.update.latest.as_ref().is_some_and(|r| r.version == release.version) {
+                self.update.latest = None;
+            }
+            let mut fx = self.recheck_if_asked();
+            fx.push(Effect::Push);
+            return fx;
+        }
         let mut fx = Vec::new();
         match result {
             Ok(path) => {
                 self.clear_update_failure();
-                self.update.staged = Some(path.clone());
+                self.update.staged = Some(Staged { path, version: release.version.clone(), prerelease: release.prerelease });
                 self.update.latest = Some(release);
                 // 지금 업데이트 단추로 받았으면 바로 설치. 자동으로 받았으면 설정 창을 닫을 때까지 기다림
                 if install {
@@ -1657,6 +1978,8 @@ impl Controller {
                 self.update.install_failed = true;
             }
         }
+        // 받는 동안 베타 포함을 켬: 바로 설치하지 않았으면 확인만 다시 (설치 중이면 실패했을 때)
+        fx.extend(self.recheck_if_asked());
         fx.push(Effect::Push);
         fx
     }
@@ -1667,7 +1990,9 @@ impl Controller {
         self.update.manual_install = false;
         self.update.error = Some(e);
         self.update.install_failed = true;
-        vec![Effect::Push]
+        let mut fx = self.recheck_if_asked();
+        fx.push(Effect::Push);
+        fx
     }
 }
 
@@ -1677,6 +2002,40 @@ fn account_save_error(error: &std::io::Error) -> String {
 
 fn storage_error(error: &std::io::Error) -> String {
     crate::tr!(format!("설정 저장 실패 ({error})"), format!("Could not save settings ({error})"))
+}
+
+/// 저장된 직접 지정 기간 (범위 밖은 잘라 냄, 쓸 수 없으면 None)
+fn history_span_with_oldest(st: &State, now: f64, oldest: Option<f64>) -> Option<(f64, f64)> {
+    crate::history::saved_span_with_oldest(st.pref_f64("historyFrom"), st.pref_f64("historyTo"), now, history_retention(st), oldest)
+}
+
+fn history_retention(st: &State) -> crate::history::Retention {
+    crate::history::Retention::of(&st.pref_str("historyRetention", "30d")).unwrap_or_default()
+}
+
+/// 기록 페이지 보기 설정: 기간 (직접 지정은 저장된 기간, 없으면 지금 시간 칸까지 24시간), 계정, 그래프,
+/// 사용량·남은 양, 마일스톤
+fn history_options(st: &State, now: f64, oldest: Option<f64>) -> crate::history::Options {
+    use crate::history::{Marks, Options, Range};
+    let key = st.pref_str("historyRange", Range::DEFAULT);
+    let range = if key == "custom" {
+        let (from, to) = history_span_with_oldest(st, now, oldest).unwrap_or_else(|| crate::history::default_span(now));
+        Range::Custom(from, to)
+    } else {
+        Range::of(&key).unwrap_or(Range::Day)
+    };
+    Options {
+        range,
+        account: st.pref_str("historyAccount", ""),
+        meter: st.pref_str("historyMeter", ""),
+        left: st.pref_str("historyBasis", "used") == "left",
+        marks: Marks {
+            reset: st.pref_bool("historyMsReset", true),
+            refill: st.pref_bool("historyMsRefill", true),
+            coupon: st.pref_bool("historyMsCoupon", true),
+            alerts: st.pref_bool("historyMsAlerts", true),
+        },
+    }
 }
 
 /// 계정 목록을 ids 순서대로 (ids에 없는 계정은 뒤에, 원래 순서 유지)
@@ -1691,6 +2050,8 @@ mod tests {
     fn ctl(name: &'static str, managed: Option<&'static str>) -> Controller {
         let mut c = Controller::new(Engine::idle(), Platform { name, repo: "o/r", managed_update: managed });
         c.notices.state.0 = serde_json::Map::new(); // 다른 테스트가 저장한 상태와 섞이지 않게
+        // 기존 업데이트 상태 기계 테스트는 mock 기능으로 빌드해도 실제 분기를 검증한다.
+        c.mock_updates = false;
         c
     }
 
@@ -1881,7 +2242,17 @@ mod tests {
         Release {
             version: v.into(), page: format!("https://github.com/o/r/releases/tag/v{v}"), notes: String::new(), asset_url: "https://x/a".into(),
             verification: crate::update::Verification::Attachments { sha_url: "https://x/a.sha256".into(), sig_url: None },
+            prerelease: crate::version::is_prerelease(v),
         }
+    }
+
+    /// 태그는 정식 모양이지만 GitHub에 미리보기로 표시된 릴리스
+    fn flagged(v: &str) -> Release {
+        Release { prerelease: true, ..rel(v) }
+    }
+
+    fn staged(path: &str, release: &Release) -> Option<Staged> {
+        Some(Staged { path: PathBuf::from(path), version: release.version.clone(), prerelease: release.prerelease })
     }
 
     #[test]
@@ -2024,6 +2395,175 @@ mod tests {
         let fx = ipc(&mut c, json!({"cmd": "pref", "key": "autostart", "value": true}));
         assert!(fx.contains(&Effect::SetAutostart(true)));
         assert!(ipc(&mut c, json!({"cmd": "pref", "key": "nope", "value": 1})) == vec![Effect::Push]);
+    }
+
+    /// 등록된 codex-1의 주간 40% (기록에 들어가는 스냅숏)
+    fn recorded_snapshot(now: f64) -> Snapshot {
+        let mut snap = codex_snapshot(now);
+        snap.revisions.insert("codex-1".into(), 0);
+        snap
+    }
+
+    #[test]
+    fn usage_history_is_opt_in_and_follows_snapshots() {
+        let mut c = ctl("windows", None);
+        seed(&mut c, &["codex-1"]);
+        let host = HostInfo::default();
+        let now = time::now();
+        c.apply_snapshot(recorded_snapshot(now));
+        assert!(!c.history.stored(), "꺼져 있으면 쓰지 않음");
+        let state = c.settings_state(&host);
+        assert_eq!(state["prefs"]["history"], false);
+        assert!(state["prefs"].get("historyChart").is_none());
+        assert_eq!((state["history"]["enabled"].clone(), state["history"]["stored"].clone()), (json!(false), json!(false)));
+        // 켜면 지금 값부터 바로 기록
+        let fx = ipc(&mut c, json!({"cmd": "pref", "key": "history", "value": true}));
+        assert!(fx.contains(&Effect::Push) && !fx.contains(&Effect::Redraw), "위젯은 다시 그리지 않음");
+        assert!(c.history.stored());
+        let page = c.settings_state(&host)["history"].clone();
+        assert_eq!((page["enabled"].clone(), page["stored"].clone(), page["hasData"].clone()), (json!(true), json!(true), json!(true)));
+        assert_eq!((page["account"].clone(), page["meter"].clone(), page["range"].clone()), (json!("codex-1"), json!("주간"), json!("24h")));
+        // 보기 설정: 잘못된 값은 무시
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyRange", "value": "cycle"}));
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyRange", "value": "bad"}));
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyChart", "value": "bar"}));
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyMeter", "value": "주간"}));
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyAccount", "value": "nobody"}));
+        let state = c.settings_state(&host);
+        assert_eq!(state["history"]["range"], "cycle");
+        assert!(state["prefs"].get("historyChart").is_none());
+        assert_eq!(c.state().pref_str("historyMeter", ""), "주간", "없는 계정은 무시");
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyAccount", "value": "codex-1"}));
+        assert_eq!(c.state().pref_str("historyMeter", "-"), "-", "계정을 바꾸면 그래프는 처음부터");
+        // 기록 삭제: 파일만 지우고 켜 둔 설정은 그대로
+        ipc(&mut c, json!({"cmd": "clearHistory"}));
+        assert!(!c.history.stored());
+        assert!(crate::history::enabled(c.state()));
+        // 끄면 더 적지 않음
+        ipc(&mut c, json!({"cmd": "pref", "key": "history", "value": false}));
+        c.apply_snapshot(recorded_snapshot(now + 600.0));
+        assert!(!c.history.stored());
+        assert_eq!((c.settings_state(&host)["history"]["enabled"].clone(), c.settings_state(&host)["history"]["stored"].clone()), (json!(false), json!(false)));
+    }
+
+    #[test]
+    fn history_view_settings_are_validated_and_reset() {
+        let mut c = ctl("windows", None);
+        seed(&mut c, &["codex-1"]);
+        let host = HostInfo::default();
+        let now = time::now();
+        ipc(&mut c, json!({"cmd": "pref", "key": "history", "value": true}));
+        c.apply_snapshot(recorded_snapshot(now));
+        let pref = |c: &mut Controller, key: &str, value: Value| {
+            ipc(c, json!({"cmd": "pref", "key": key, "value": value}));
+        };
+        let state = c.settings_state(&host);
+        assert_eq!(state["prefs"]["historyBasis"], "used");
+        for key in ["historyMsReset", "historyMsRefill", "historyMsCoupon", "historyMsAlerts"] {
+            assert_eq!(state["prefs"][key], true, "{key}: 기본 켜짐");
+        }
+        assert_eq!(state["history"]["left"], false);
+        assert_eq!(state["history"]["alertLines"], json!([{"at": 80.0, "label": "80%", "warn": true, "default": true}]), "알림 기준이 없으면 기본 주의선");
+        // 사용량·남은 양: 그 둘만
+        pref(&mut c, "historyBasis", json!("left"));
+        pref(&mut c, "historyBasis", json!("sideways"));
+        pref(&mut c, "historyMsReset", json!(false));
+        pref(&mut c, "historyMsRefill", json!("no"));
+        let state = c.settings_state(&host);
+        assert_eq!((state["prefs"]["historyBasis"].clone(), state["history"]["left"].clone()), (json!("left"), json!(true)));
+        assert_eq!((state["prefs"]["historyMsReset"].clone(), state["prefs"]["historyMsRefill"].clone()), (json!(false), json!(true)), "켜고 끄기만");
+        assert_eq!(state["history"]["alertLines"][0]["at"], json!(20.0), "남은 양으로 보면 20%");
+        // 그래프의 사용량 알림 기준을 따름 (알림을 끈 그래프는 기본선), 끄면 없음
+        c.notices.state.0.insert("alerts".into(), json!({"codex-1:주간": {"at": [50, 90]}}));
+        let lines = |c: &Controller| c.settings_state(&host)["history"]["alertLines"].as_array().unwrap().iter().map(|l| l["at"].as_f64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(lines(&c), [50.0, 10.0], "사용량 기준 50%·90% → 남은 양 50%·10%");
+        c.notices.state.0.insert("alerts".into(), json!({"codex-1:주간": {"on": false, "at": [50, 90]}}));
+        assert_eq!(lines(&c), [20.0]);
+        pref(&mut c, "historyMsAlerts", json!(false));
+        assert!(lines(&c).is_empty());
+        // 직접 지정: 처음 고르면 지금 시간 칸까지 24시간, 기간을 바꾸면 직접 지정으로
+        pref(&mut c, "historyRange", json!("custom"));
+        let (from, to) = (c.state().pref_f64("historyFrom").unwrap(), c.state().pref_f64("historyTo").unwrap());
+        assert_eq!(to - from, 24.0 * 3600.0);
+        assert!(to > now && to <= now + 3600.0 + 1.0);
+        let page = c.settings_state(&host)["history"].clone();
+        assert_eq!(page["range"], "custom");
+        assert_eq!(page["custom"]["days"].as_array().unwrap().len(), 31);
+        pref(&mut c, "historyRange", json!("24h"));
+        pref(&mut c, "historySpan", json!(format!("{}:{}", to - 5.0 * 3600.0, to - 3600.0)));
+        assert_eq!(c.state().pref_str("historyRange", ""), "custom", "기간을 바꾸면 직접 지정으로");
+        assert_eq!((c.state().pref_f64("historyFrom"), c.state().pref_f64("historyTo")), (Some(to - 5.0 * 3600.0), Some(to - 3600.0)));
+        pref(&mut c, "historyRange", json!("custom"));
+        assert_eq!(c.state().pref_f64("historyFrom"), Some(to - 5.0 * 3600.0), "저장된 기간은 그대로");
+        for bad in [json!("garbage"), json!("from:31:0"), json!(5), json!(format!("{}:{}", to, to - 3600.0))] {
+            pref(&mut c, "historySpan", bad);
+        }
+        assert_eq!((c.state().pref_f64("historyFrom"), c.state().pref_f64("historyTo")), (Some(to - 5.0 * 3600.0), Some(to - 3600.0)), "잘못된 기간은 무시");
+        pref(&mut c, "historySpan", json!("to:0:24"));
+        let (end, after) = (c.state().pref_f64("historyTo").unwrap(), time::now());
+        assert!(end >= to && end > after && end <= after + 3600.0, "지금 시간 칸까지");
+        // 일반 초기화: 보기 설정 모두 처음으로
+        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "general"}));
+        for key in ["historyBasis", "historyFrom", "historyTo", "historyRange", "historyMsReset", "historyMsAlerts"] {
+            assert!(c.state().0["prefs"].get(key).is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn removing_an_account_drops_its_history() {
+        let mut c = ctl("windows", None);
+        seed(&mut c, &["codex-1", "claude-1"]);
+        let now = time::now();
+        ipc(&mut c, json!({"cmd": "pref", "key": "history", "value": true}));
+        c.apply_snapshot(recorded_snapshot(now));
+        assert!(c.history.points(now).iter().any(|p| p.account_id == "codex-1"));
+        c.remove_account("codex-1", |_, _| Ok(()));
+        assert!(c.history.points(now).is_empty());
+    }
+
+    #[test]
+    fn resets_turn_history_off_but_keep_the_file() {
+        let mut c = ctl("windows", None);
+        seed(&mut c, &["codex-1"]);
+        let host = HostInfo::default();
+        let now = time::now();
+        ipc(&mut c, json!({"cmd": "pref", "key": "history", "value": true}));
+        c.apply_snapshot(recorded_snapshot(now));
+        ipc(&mut c, json!({"cmd": "resetSettings"}));
+        assert!(!crate::history::enabled(c.state()));
+        assert_eq!((c.settings_state(&host)["history"]["enabled"].clone(), c.settings_state(&host)["history"]["stored"].clone()), (json!(false), json!(true)));
+        ipc(&mut c, json!({"cmd": "pref", "key": "history", "value": true}));
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyRange", "value": "7d"}));
+        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "alerts"}));
+        assert!(crate::history::enabled(c.state()), "다른 페이지 초기화는 그대로");
+        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "general"}));
+        assert!(!crate::history::enabled(c.state()));
+        assert_eq!(c.state().pref_str("historyRange", "24h"), "24h");
+        assert!(c.history.stored());
+    }
+
+    #[test]
+    fn history_off_still_prunes_an_old_file_but_records_nothing() {
+        let mut c = ctl("windows", None);
+        seed(&mut c, &["codex-1"]);
+        let now = time::now().floor();
+        let point = |ts: f64| crate::history::Point { ts, account_id: "codex-1".into(), meter: "주간".into(), ratio: 0.5, resets_at: None };
+        let path = crate::history::path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // 켰다가 끈 뒤 남은 파일: 30일 지난 값과 아직 남길 값
+        let line = |p| format!("{}\n", serde_json::to_string(&p).unwrap());
+        std::fs::write(&path, line(point(now - 31.0 * time::DAY)) + &line(point(now - 10.0 * time::DAY))).unwrap();
+        assert!(!crate::history::enabled(c.state()));
+        c.apply_snapshot(recorded_snapshot(now));
+        assert_eq!(c.history.points(now), [point(now - 10.0 * time::DAY)], "30일 지난 값만 지우고, 꺼져 있어 새 값은 적지 않음");
+        // 6시간에 한 번 (켜 두었을 때의 정리부터 셈). 남는 값이 없으면 파일을 지움
+        ipc(&mut c, json!({"cmd": "pref", "key": "history", "value": true}));
+        ipc(&mut c, json!({"cmd": "pref", "key": "history", "value": false}));
+        std::fs::write(&path, line(point(now - 31.0 * time::DAY))).unwrap();
+        c.apply_snapshot(recorded_snapshot(now + 60.0));
+        assert!(c.history.stored(), "6시간에 한 번");
+        c.apply_snapshot(recorded_snapshot(now + 6.0 * time::HOUR));
+        assert!(!c.history.stored() && !path.exists());
     }
 
     #[test]
@@ -2588,7 +3128,7 @@ mod tests {
         c.deleted_profiles.clear();
         c.login_rechecks = 0;
 
-        c.update.staged = Some(PathBuf::from("new"));
+        c.update.staged = staged("new", &rel("9.0.0"));
         c.settings_opened();
         assert_eq!(c.next_tick_delay(now), None);
         c.settings_open = false;
@@ -2614,7 +3154,8 @@ mod tests {
         let mut c = ctl("windows", None);
         assert!(c.auto_update(), "자동 업데이트가 켜져 있어도 직접 확인은 받지 않음");
         c.settings_opened();
-        assert!(ipc(&mut c, json!({"cmd": "checkUpdate"})).contains(&Effect::CheckUpdate { manual: true }));
+        let beta = c.beta_updates();
+        assert!(ipc(&mut c, json!({"cmd": "checkUpdate"})).contains(&Effect::CheckUpdate { manual: true, beta }));
         let fx = c.update_checked(Ok(Some(rel("9.0.0"))), true);
         assert!(!fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { .. } | Effect::Notify(..))));
         let st = c.settings_state(&HostInfo::default());
@@ -2626,6 +3167,243 @@ mod tests {
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "downloading");
         let fx = c.update_downloaded(rel("9.0.0"), Ok(PathBuf::from("new")), true);
         assert!(fx.contains(&Effect::ApplyUpdate(PathBuf::from("new"))), "단추로 받았으면 설정 창이 열려 있어도 바로 설치");
+    }
+
+    #[cfg(feature = "mock")]
+    #[test]
+    fn mock_update_controls_stay_visible_and_never_run_updater_effects() {
+        let mut c = Controller::new(Engine::idle(), Platform { name: "windows", repo: "o/r", managed_update: None });
+        c.notices.state.0 = serde_json::Map::new();
+        assert!(c.mock_updates);
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["brew"], false);
+        let safe = |fx: Vec<Effect>| {
+            assert!(fx.iter().all(|effect| !matches!(effect, Effect::CheckUpdate { .. } | Effect::DownloadUpdate { .. } | Effect::ApplyUpdate(_))));
+        };
+
+        safe(pref(&mut c, "betaUpdates", json!(false)));
+        safe(pref(&mut c, "betaUpdates", json!(true)));
+        safe(pref(&mut c, "autoUpdate", json!(false)));
+        safe(pref(&mut c, "autoUpdate", json!(true)));
+        assert!(c.notices.state.pref_bool("betaUpdates", false));
+        assert!(c.notices.state.pref_bool("autoUpdate", false));
+        let state = c.settings_state(&HostInfo::default());
+        assert_eq!(state["prefs"]["betaUpdates"], true);
+        assert_eq!(state["prefs"]["autoUpdate"], true);
+
+        c.update.busy = Some("downloading");
+        safe(ipc(&mut c, json!({"cmd": "checkUpdate"})));
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "latest");
+        safe(c.check_update(false));
+        safe(c.update_checked(Ok(Some(rel("9.0.0"))), false));
+        safe(ipc(&mut c, json!({"cmd": "installUpdate"})));
+        c.update.staged = staged("new", &rel("9.0.0"));
+        safe(c.settings_closed());
+        assert_eq!(c.update.busy, None);
+    }
+
+    fn pref(c: &mut Controller, key: &str, value: Value) -> Vec<Effect> {
+        ipc(c, json!({"cmd": "pref", "key": key, "value": value}))
+    }
+
+    fn checks(fx: &[Effect]) -> Vec<(bool, bool)> {
+        fx.iter().filter_map(|e| match e {
+            Effect::CheckUpdate { manual, beta } => Some((*manual, *beta)),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn beta_updates_default_to_the_build_and_ride_along_with_checks() {
+        let mut c = ctl("windows", None);
+        let default = crate::version::is_prerelease(crate::VERSION);
+        assert_eq!(c.beta_updates(), default, "정식 빌드는 끔, 베타 빌드는 켬");
+        assert_eq!(c.settings_state(&HostInfo::default())["prefs"]["betaUpdates"], default);
+        c.notices.state.set_pref(update::BETA_PREF, json!(false));
+        assert_eq!(checks(&ipc(&mut c, json!({"cmd": "checkUpdate"}))), [(true, false)]);
+        c.update_checked(Err("old".into()), true);
+        // 켜면 지난 결과를 지우고 바로 확인만 (받지 않음)
+        assert_eq!(checks(&pref(&mut c, "betaUpdates", json!(true))), [(true, true)]);
+        let st = c.settings_state(&HostInfo::default());
+        assert_eq!((st["prefs"]["betaUpdates"].clone(), st["update"]["error"].clone()), (json!(true), Value::Null));
+        let fx = c.update_checked(Ok(Some(rel("9.0.0-beta.1"))), true);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { .. } | Effect::Notify(..))), "켜면서 한 확인은 받지 않음");
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["latest"], "9.0.0-beta.1");
+        // 같은 값을 다시 보내면 다시 확인하지 않음, 다른 설정도 확인을 부르지 않음
+        assert!(checks(&pref(&mut c, "betaUpdates", json!(true))).is_empty());
+        assert!(checks(&pref(&mut c, "autoUpdate", json!(false))).is_empty());
+        assert_eq!(checks(&ipc(&mut c, json!({"cmd": "checkUpdate"}))), [(true, true)], "직접 확인도 베타 포함");
+    }
+
+    #[test]
+    fn turning_beta_updates_off_forgets_a_staged_beta_but_keeps_a_stable_update() {
+        let mut c = ctl("windows", None);
+        c.notices.state.set_pref(update::BETA_PREF, json!(true));
+        let fx = c.update_checked(Ok(Some(rel("9.0.0-beta.1"))), false);
+        assert!(fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { install: true, .. })));
+        c.settings_opened();
+        c.update_downloaded(rel("9.0.0-beta.1"), Ok(PathBuf::from("beta")), true);
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "ready");
+        let fx = pref(&mut c, "betaUpdates", json!(false));
+        assert!(checks(&fx).is_empty() && !fx.iter().any(|e| matches!(e, Effect::ApplyUpdate(_))));
+        let st = c.settings_state(&HostInfo::default());
+        assert_eq!((st["update"]["status"].clone(), st["update"]["latest"].clone()), (json!("latest"), Value::Null));
+        assert!(!c.settings_closed().iter().any(|e| matches!(e, Effect::ApplyUpdate(_))), "받아 둔 베타를 설치하지 않음");
+        assert!(ipc(&mut c, json!({"cmd": "installUpdate"})).iter().all(|e| !matches!(e, Effect::ApplyUpdate(_) | Effect::DownloadUpdate { .. })));
+        // 정식 새 버전은 베타를 꺼도 그대로
+        c.notices.state.set_pref(update::BETA_PREF, json!(true));
+        c.update_checked(Ok(Some(rel("9.0.0"))), true);
+        pref(&mut c, "betaUpdates", json!(false));
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "available");
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["latest"], "9.0.0");
+    }
+
+    #[test]
+    fn beta_switches_during_a_check_or_download_are_respected() {
+        let mut c = ctl("windows", None);
+        c.notices.state.set_pref(update::BETA_PREF, json!(false));
+        assert_eq!(checks(&ipc(&mut c, json!({"cmd": "checkUpdate"}))), [(true, false)]);
+        // 확인 중에 켬: 그 확인이 끝나면 베타 포함으로 다시 확인
+        assert!(checks(&pref(&mut c, "betaUpdates", json!(true))).is_empty());
+        assert_eq!(checks(&c.update_checked(Ok(None), true)), [(true, true)]);
+        // 확인 중에 끔: 베타 결과를 버리고 다시 확인
+        pref(&mut c, "betaUpdates", json!(false));
+        assert_eq!(checks(&c.update_checked(Ok(Some(rel("9.0.0-beta.1"))), false)), [(true, false)]);
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["latest"], Value::Null);
+        assert!(checks(&c.update_checked(Ok(None), true)).is_empty(), "설정과 같은 확인의 결과는 그대로");
+        // 받는 중에 끔: 받은 베타는 두지도 설치하지도 않음
+        c.notices.state.set_pref(update::BETA_PREF, json!(true));
+        assert!(c.update_checked(Ok(Some(rel("9.0.0-beta.1"))), false).iter().any(|e| matches!(e, Effect::DownloadUpdate { .. })));
+        pref(&mut c, "betaUpdates", json!(false));
+        let fx = c.update_downloaded(rel("9.0.0-beta.1"), Ok(PathBuf::from("beta")), true);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::ApplyUpdate(_))));
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "latest");
+    }
+
+    #[test]
+    fn reset_restores_the_default_beta_setting() {
+        let default = crate::version::is_prerelease(crate::VERSION);
+        let mut c = ctl("windows", None);
+        c.notices.state.set_pref(update::BETA_PREF, json!(!default));
+        c.update_checked(Ok(Some(rel("9.0.0-beta.1"))), true);
+        c.update.staged = staged("beta", &rel("9.0.0-beta.1"));
+        let fx = ipc(&mut c, json!({"cmd": "resetSettings"}));
+        assert_eq!(c.beta_updates(), default);
+        assert_eq!(c.settings_state(&HostInfo::default())["prefs"]["betaUpdates"], default);
+        if default {
+            assert_eq!(checks(&fx), [(true, true)], "베타 빌드: 다시 켜고 확인");
+        } else {
+            assert!(checks(&fx).is_empty());
+            assert!(c.update.staged.is_none() && c.update.latest.is_none(), "정식 빌드: 받아 둔 베타를 잊음");
+        }
+    }
+
+    #[test]
+    fn github_flagged_prereleases_count_as_beta() {
+        let mut c = ctl("windows", None);
+        c.notices.state.set_pref(update::BETA_PREF, json!(true));
+        c.update_checked(Ok(Some(flagged("9.0.0"))), false);
+        c.settings_opened();
+        c.update_downloaded(flagged("9.0.0"), Ok(PathBuf::from("flagged")), true);
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "ready");
+        // 끄면 태그가 정식 모양이어도 잊음
+        pref(&mut c, "betaUpdates", json!(false));
+        assert!(c.update.staged.is_none() && c.update.latest.is_none());
+        assert!(!c.settings_closed().iter().any(|e| matches!(e, Effect::ApplyUpdate(_))));
+        // 끈 뒤에 온 확인 결과·받은 파일도 베타면 쓰지 않음
+        c.update_checked(Ok(Some(flagged("9.0.0"))), false);
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "latest");
+        let fx = c.update_downloaded(flagged("9.0.0"), Ok(PathBuf::from("flagged")), true);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::ApplyUpdate(_))) && c.update.staged.is_none());
+    }
+
+    #[test]
+    fn a_staged_file_never_outlives_the_version_shown() {
+        let mut c = ctl("windows", None);
+        c.notices.state.set_pref(update::BETA_PREF, json!(false));
+        c.settings_opened();
+        c.update_checked(Ok(Some(rel("9.0.0"))), false);
+        c.update_downloaded(rel("9.0.0"), Ok(PathBuf::from("stable")), true);
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "ready");
+        // 베타를 켜면 받아 둔 정식 버전을 버리고 확인만
+        assert_eq!(checks(&pref(&mut c, "betaUpdates", json!(true))), [(true, true)]);
+        assert!(c.update.staged.is_none());
+        c.update_checked(Ok(Some(rel("9.1.0-beta.1"))), true);
+        let st = c.settings_state(&HostInfo::default());
+        assert_eq!((st["update"]["status"].clone(), st["update"]["latest"].clone()), (json!("available"), json!("9.1.0-beta.1")));
+        // 지금 업데이트: 예전 파일이 아니라 보이는 베타를 받음
+        let fx = ipc(&mut c, json!({"cmd": "installUpdate"}));
+        assert!(fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { release, .. } if release.version == "9.1.0-beta.1")));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::ApplyUpdate(_))));
+
+        // 자동 확인이 다른 버전을 알려 주면 받아 둔 파일을 버리고 새 버전을 받음
+        let mut c = ctl("windows", None);
+        c.notices.state.set_pref(update::BETA_PREF, json!(false));
+        c.settings_opened();
+        c.update_checked(Ok(Some(rel("9.0.0"))), false);
+        c.update_downloaded(rel("9.0.0"), Ok(PathBuf::from("old")), true);
+        let fx = c.update_checked(Ok(Some(rel("9.0.1"))), false);
+        assert!(fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { release, .. } if release.version == "9.0.1")));
+        assert!(c.update.staged.is_none());
+        c.update_downloaded(rel("9.0.1"), Ok(PathBuf::from("new")), true);
+        // 같은 버전이면 그대로, 새 버전이 없어지면 버림
+        c.update_checked(Ok(Some(rel("9.0.1"))), false);
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "ready");
+        c.update_checked(Ok(None), false);
+        assert!(c.update.staged.is_none());
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "latest");
+        assert!(!c.settings_closed().iter().any(|e| matches!(e, Effect::ApplyUpdate(_))));
+    }
+
+    #[test]
+    fn turning_beta_off_clears_an_earlier_beta_check_error() {
+        let mut c = ctl("windows", None);
+        c.notices.state.set_pref(update::BETA_PREF, json!(true));
+        c.update_checked(Err("v9.1.0-beta.1 업데이트 서명 없음".into()), true);
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "error");
+        pref(&mut c, "betaUpdates", json!(false));
+        let st = c.settings_state(&HostInfo::default());
+        assert_eq!((st["update"]["status"].clone(), st["update"]["error"].clone(), st["update"]["retry"].clone()), (json!("latest"), Value::Null, json!(false)));
+    }
+
+    #[test]
+    fn turning_beta_on_during_a_download_checks_right_after_it() {
+        let mut c = ctl("windows", None);
+        c.notices.state.set_pref(update::BETA_PREF, json!(false));
+        c.settings_opened();
+        assert!(c.update_checked(Ok(Some(rel("9.0.0"))), false).iter().any(|e| matches!(e, Effect::DownloadUpdate { .. })));
+        assert!(checks(&pref(&mut c, "betaUpdates", json!(true))).is_empty(), "받는 중에는 기다림");
+        let fx = c.update_downloaded(rel("9.0.0"), Ok(PathBuf::from("stable")), true);
+        assert_eq!(checks(&fx), [(true, true)], "받기가 끝나면 바로 확인만");
+        assert!(!fx.iter().any(|e| matches!(e, Effect::ApplyUpdate(_))));
+        c.update_checked(Ok(Some(rel("9.1.0-beta.1"))), true);
+        assert!(c.update.staged.is_none(), "받아 둔 정식 버전은 보이는 베타와 다름");
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "available");
+        // 받기 실패·설치 실패 뒤에도 한 번
+        c.notices.state.set_pref(update::BETA_PREF, json!(false));
+        c.update.latest = None;
+        c.update_checked(Ok(Some(rel("9.0.0"))), false);
+        pref(&mut c, "betaUpdates", json!(true));
+        assert_eq!(checks(&c.update_downloaded(rel("9.0.0"), Err("x".into()), true)), [(true, true)]);
+        c.update_checked(Ok(None), true);
+        c.update.busy = Some("installing");
+        pref(&mut c, "betaUpdates", json!(false));
+        pref(&mut c, "betaUpdates", json!(true));
+        assert_eq!(checks(&c.update_apply_failed("x".into())), [(true, true)]);
+        // 끄면 기다리던 확인도 취소
+        c.update_checked(Ok(None), true);
+        c.update.busy = Some("downloading");
+        pref(&mut c, "betaUpdates", json!(false));
+        pref(&mut c, "betaUpdates", json!(true));
+        pref(&mut c, "betaUpdates", json!(false));
+        assert!(checks(&c.update_downloaded(rel("9.0.0"), Err("x".into()), true)).is_empty());
+    }
+
+    #[test]
+    fn package_managed_builds_do_not_check_when_beta_is_turned_on() {
+        let mut c = ctl("mac", Some("brew upgrade --cask usagi"));
+        c.notices.state.set_pref(update::BETA_PREF, json!(false));
+        assert!(checks(&pref(&mut c, "betaUpdates", json!(true))).is_empty());
+        assert!(c.beta_updates());
     }
 
     #[test]
@@ -2721,5 +3499,46 @@ mod tests {
         rest.retain(|x| *x != last);
         assert_eq!(&after[1..], &rest[..], "나머지는 원래 순서");
         assert_eq!(after.len(), ids.len(), "계정이 없어지지 않음");
+    }
+
+    #[test]
+    fn history_retention_and_compact_command_update_storage_preview() {
+        let mut c = ctl("windows", None);
+        let now = time::now();
+        let hour = ((now - 3.0 * crate::time::DAY) / crate::time::HOUR).floor() * crate::time::HOUR;
+        let points: Vec<crate::history::Point> = (0..8).map(|i| crate::history::Point {
+            ts: hour + i as f64 * 300.0, account_id: "claude-1".into(), meter: "5시간".into(),
+            ratio: i as f64 / 10.0, resets_at: None,
+        }).collect();
+        assert_eq!(c.history.record_points(points, now), 8);
+        pref(&mut c, "history", json!(true));
+        pref(&mut c, "historyRetention", json!("all"));
+        pref(&mut c, "historyRange", json!("1y"));
+        let host = HostInfo::default();
+        let before = c.settings_state(&host);
+        assert_eq!(before["prefs"]["historyRetention"], "all");
+        assert_eq!(before["history"]["storage"]["ready"], false);
+        assert_eq!(before["history"]["storage"]["afterSizeText"], "");
+        let old_bytes = before["history"]["storage"]["bytes"].as_u64().unwrap();
+        assert!(ipc(&mut c, json!({"cmd": "storagePreview"})).contains(&Effect::Push));
+        let preview = c.settings_state(&host);
+        assert_eq!(preview["history"]["storage"]["ready"], true);
+        assert!(preview["history"]["storage"]["afterSizeText"].as_str().is_some_and(|text| !text.is_empty()));
+        assert_eq!(preview["history"]["storage"]["canCompact"], true);
+        assert!(ipc(&mut c, json!({"cmd": "compactHistory"})).contains(&Effect::Push));
+        let after = c.settings_state(&host);
+        assert!(after["history"]["storage"]["bytes"].as_u64().unwrap() < old_bytes);
+        assert_eq!(after["history"]["storage"]["ready"], true);
+        assert_eq!(after["history"]["storage"]["canCompact"], false);
+        pref(&mut c, "historyRetention", json!("bad"));
+        assert_eq!(c.state().pref_str("historyRetention", ""), "all");
+        ipc(&mut c, json!({"cmd": "resetPrefs", "scope": "general"}));
+        let reset = c.settings_state(&host);
+        assert_eq!(reset["prefs"]["historyRetention"], "all");
+        assert_eq!(reset["history"]["storage"]["bytes"], after["history"]["storage"]["bytes"]);
+        ipc(&mut c, json!({"cmd": "resetSettings"}));
+        let full_reset = c.settings_state(&host);
+        assert_eq!(full_reset["prefs"]["historyRetention"], "all");
+        assert_eq!(full_reset["history"]["storage"]["bytes"], after["history"]["storage"]["bytes"]);
     }
 }

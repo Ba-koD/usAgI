@@ -67,6 +67,12 @@ Windows 배포용 `dist/release/usagi.exe`는 포터블 패키지 스크립트�
 | Claude | 파일 로그인으로 HTTPS 사용량 조회 또는 Claude Code의 `/usage`, 상태 표시줄 연결(사용 중 실시간) | 토큰 0, 5시간 창을 열지 않음 |
 | ChatGPT (Codex) | 파일 로그인으로 HTTPS 사용량 조회 또는 `codex app-server`의 `account/rateLimits/read`, `account/read` | 토큰 0 |
 | Antigravity | 실행 중인 Antigravity 앱이나 agy CLI의 로컬 서버, 없으면 `agy usage` | 모델 호출 없음 |
+| GitHub Copilot | `gh auth token --hostname github.com` 또는 로컬 Copilot OAuth 파일의 `github.com` 호스트 → `GET https://api.github.com/copilot_internal/user` (`quota_snapshots`) | 토큰 0 |
+| Cursor | 로컬 `state.vscdb`의 `cursorAuth/accessToken` (설치된 `sqlite3`로 읽음) 또는 Cursor Agent 로컬 로그인 → `POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` | 토큰 0 |
+| Grok | 공식 Grok Build CLI의 `grok agent stdio` ACP `initialize` → `_x.ai/billing`; `~/.grok/auth.json`/`GROK_OAUTH_TOKEN`은 로그인 존재 여부 확인에만 사용 | 모델 호출 없음 |
+| Gemini CLI | `~/.gemini/oauth_creds.json`의 유효한 OAuth 액세스 토큰 → 필요하면 `POST https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist`로 프로젝트 확인 → `POST https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota` | 토큰 0 |
+
+Cursor 3.x가 `cursor-safe-storage:v1:`로 암호화한 토큰은 복호화하지 않고 카드에 보안 안내를 표시한다. 브라우저 쿠키 DB는 어떤 공급자에서도 읽지 않으며, API 키나 토큰은 사용량 캐시와 `history.jsonl`에 저장하지 않는다. Grok ACP가 billing 메서드를 제공하지 않으면 값을 추측하지 않고 조회 불가로 표시한다. Gemini CLI 액세스 토큰이 만료되면 CLI에서 다시 로그인하거나 갱신해야 한다.
 
 - 요금제 표시: Claude는 Claude Code 프로필의 `organizationRateLimitTier`(예: Max 5x), ChatGPT는 Codex의 요금제 ID(prolite/pro/promax → Pro 100/200/500)
 - 로그인: 공식 `claude auth login`과 `codex login`이 처리. 세션이 만료되면 계정 카드의 **다시 로그인**으로 다시 연결
@@ -89,11 +95,13 @@ Windows 배포용 `dist/release/usagi.exe`는 포터블 패키지 스크립트�
 
 ### 요청 제한
 
-- HTTP 429는 계정별로 대기 시각을 저장. 첫 대기는 `Retry-After`(최대 1시간), 유효한 값이 없으면 5분. 제한이 이어지면 10분 → 20분 → 40분 → 60분
-- 기다리는 것은 사용량 API뿐이고 다른 경로로 계속 확인. Claude는 Claude Code가 최근에 받아 둔 값과 공식 CLI `/usage`, Codex는 공식 CLI(app-server). 받은 시각이 확인된 값만 표시
-- Claude CLI도 요청 제한으로 새 값을 받지 못하면 같은 방식으로 대기
-- Claude 사용량 서버는 로그인마다 요청 수를 제한 (문서화되지 않음). 2026년 12월 측정: 1분 주기는 10분마다 제한, 3분 주기는 제한 없음
+- HTTP 429는 계정별로 대기 시각을 저장. 첫 대기는 `Retry-After`(최대 1시간), 유효한 값이 없거나 0이면 5분. 제한이 이어지면 10분 → 20분 → 40분 → 60분. 값을 받으면 다시 5분부터
+- 기다리는 것은 사용량 API뿐이고 계정은 갱신 주기대로 계속 확인. Codex는 공식 CLI(app-server)로 이어서 확인
+- Claude는 API가 기다리는 동안 요청 없는 경로만 확인: 상태 표시줄 기록과 Claude Code가 최근(10분 안)에 받아 둔 값. 공식 CLI `/usage`는 같은 로그인으로 같은 사용량 서버에 묻기 때문에 이때 실행하지 않음. 받은 시각이 확인된 값만 표시
+- Claude CLI `/usage`는 사용량 API를 쓸 수 없을 때(로그인 파일 없음·만료·인증 거부)만 실행. CLI도 요청 제한으로 새 값을 받지 못하면 같은 방식으로 대기. 사용량 API가 다시 값을 받으면 CLI의 대기와 횟수도 지움
+- Claude 사용량 서버는 로그인마다 요청 수를 제한 (문서화되지 않음). 2026년 12월 측정: 1분 주기는 10분마다 제한, 3분 주기는 제한 없음. 429는 모두 `retry-after=0`
 - 그래서 앱을 다시 시작해도 갱신 주기 안에 받은 값이 있으면 바로 다시 묻지 않고, 사용 크레딧·쿠폰은 다시 시작과 상관없이 1시간에 한 번만 조회
+- API 대기 중 CLI로 계속 물으면 대기가 끝난 뒤 0~11번 만에 다시 제한, 5분 동안 아무것도 묻지 않으면 26~54번 연속 성공 (1분 주기, 2026년 12월 약 9.5시간 기록)
 
 ## 로그
 
@@ -104,11 +112,29 @@ Windows 배포용 `dist/release/usagi.exe`는 포터블 패키지 스크립트�
 - 앱 패닉: 위치(크레이트 안 파일·줄)와 경로·주소·이메일을 가린 문구 한 줄
 - 512KB를 넘으면 `usagi.log.1`로 옮겨 두 파일까지만 보관
 
+## 사용량 기록
+
+설정 폴더의 `history.jsonl` (`usagi-core`의 `history.rs`). 설정 `history`가 켜졌을 때만 기록 (기본 꺼짐).
+
+- 한 줄에 값 하나: `ts`(확인 시각), `account_id`(`claude-1` 등), `meter`(그래프 이름), `ratio`(0~1), `resets_at`. 이메일·조직 ID·토큰·경로는 넣지 않음. 계정 번호와 그래프 이름도 형식이 맞을 때만 저장
+- 마일스톤 줄: `{"kind":"event","ts","account_id","event":"refill|coupon|credit", "count" | "amount"[, "currency"]}`. `refill`은 `count`(1~100장)만, `coupon`은 `amount`와 `currency`(영문 대문자 세 글자), `credit`은 `amount`와 통화(Claude 잔액, 없으면 Codex 크레딧). 금액은 0 초과 1천만 이하, 소수 둘째 자리. 다른 키가 있거나(`deny_unknown_fields`) 종류·통화·계정 번호 형식이 다르면 읽지 않음. 쿠폰 이름 같은 글자는 저장하지 않음. 마일스톤 줄이 없는 예전 파일도 그대로 읽음
+- 마일스톤 찾기 (`Recorder::record`): 계정마다 직전 스냅숏의 리필권(장 수·가장 빠른 만료)·쿠폰(금액·통화·만료)·잔액·Codex 크레딧(무제한이 아닐 때)을 메모리에만 두고 비교. 리필권은 줄었고 직전 만료가 지나지 않았을 때, 쿠폰은 통화마다 직전의 만료 전 쿠폰 합보다 줄어든 만큼, Claude 잔액은 줄어든 금액에서 쿠폰이 줄어든 만큼(만료 포함)을 뺀 나머지, Codex 크레딧은 줄어든 만큼. 처음 본 계정·확인 실패·로그아웃 계정은 비교하지 않고 잊음 (다시 보일 때 처음부터). 시각은 공급자 값을 받은 시각
+- `meter`는 정해진 창 이름과 알려진 모델·묶음 이름만: `5시간`, `주간`, `Fable 주간`, `Opus 4.5 주간`, `Claude·GPT 5시간` (`[이름 ]창`, 40자까지). 창은 `주간` 또는 0으로 시작하지 않는 1~4자리 숫자 + `시간`·`일`·`분`. 모델·묶음 이름은 공급자가 준 글자라 `·`·`-`·`_`·띄어쓰기로 나눈 낱말이 모두 알려진 낱말이어야 함: 첫 낱말은 모델 계열(Claude·Fable·Opus·Sonnet·Haiku·GPT·Codex·o1·o3·o4·Gemini·Gemma·Copilot·Cursor·Grok·Premium·Chat·Completions·Auto·API), 나머지는 계열·등급(Pro·Flash·Mini 등) 낱말이나 버전 번호(1~2자리 숫자 셋까지, `4.5`·`4o`). 목록은 `history.rs`의 `MODEL_FAMILIES`·`MODEL_GRADES`. 사람 이름(`John Smith 5시간`), 처음 보는 낱말(코드명 포함)·한글 이름, 긴 숫자, 이메일·주소·경로, 따옴표·괄호 같은 기호가 있으면 그 그래프는 저장하지 않고, 파일에서 읽을 때도 버림 (화면의 막대는 그대로, 기록만 빠짐)
+- 스냅샷에서 정확한 값만 (`exact`, 리셋 시각이 확인 시각 뒤). 로그인 필요·오류·추정 값 제외. 확인 시각은 공급자 값을 받은 시각(`updated_at`)
+- 같은 그래프의 이전 값과 비교해 저장: 첫 값, 리셋 주기 바뀜(리셋 시각 120초 넘게 차이), 0.5%p 이상 변화, 15분 지남. 55초 안의 값과 시각이 거꾸로 간 값은 버림 (시계가 10분 넘게 되돌아가면 저장)
+- 보관 기간 `historyRetention`: `30d`(기본), `90d`, `1y`, `all` 중 선택. 기록·6시간 간격 정리에 선택한 기간 적용, `all`은 기간 만료 없음. 읽기 한도는 각각 4/8/16/32 MiB, 값 상한은 16,000/32,000/64,000/200,000개이며 이벤트도 기간별 상한 적용. 최근 2일은 원본, 2~30일은 시간별 최솟값·첫 최고값·마지막 값, 30일 이후는 계정·그래프별 UTC 날짜마다 같은 세 값으로 정리. 파일 전체를 스트리밍으로 읽고 원자적으로 교체.
+- 기록 끄기는 메모리만 비우고 파일 유지. 꺼진 동안에도 6시간마다 선택한 보관 기간으로 정리. `historyRetention` 변경 시 `storage`는 파일 크기만 즉시 갱신하고, `storagePreview` IPC (`{"cmd":"storagePreview"}`)를 보내면 선택한 보관 기간의 예상 절약량을 계산해 설정 상태를 다시 보냄. `compactHistory` 실행 또는 다음 주기 정리까지 파일 유지. `compactHistory`는 전체 파일을 즉시 정리하며 남는 값·이벤트가 없으면 파일 삭제. `clearHistory`는 파일 삭제, 계정 제거는 선택한 보관 기간 안의 다른 계정 기록 유지. 일반 설정 초기화는 `history.jsonl`과 `historyRetention` 모두 유지.
+- 그래프의 가중 평균·최고값·빈 구간은 보관된 값으로 계산. `Recorder::view`는 파일 버전·보기 설정·보관 기간·분·언어·계정별 캐시 사용. 기록 JSON에 `frameStart`·`frameEnd`(epoch 초), `retention`, `storage` 포함. 평소 `storage`는 파일 크기(`bytes`, `sizeText`)만 조회하고 `ready: false`로 표시하며 파일 전체를 읽지 않음. 보관·정리 팝오버에서 `storagePreview` IPC를 보내면 실제 파일 크기와 정리 후 직렬화 크기를 비교해 `points`, `events`, `afterBytes`, `afterSizeText`, `savedBytes`, `savedText`, `removed`, `canCompact`를 채우고 `ready: true`로 표시. 파일 버전·보관 기간·시간·언어별 캐시가 유효하면 계산 결과를 재사용함.
+- 보기 범위 `historyRange`: `cycle`, `24h`, `7d`, `30d`, `90d`, `1y`, `all`, `custom`. 보관 기간보다 긴 범위는 가능한 최장 범위로 조정. `all`은 선택한 그래프의 첫 값부터, 값이 없으면 최근 30일부터 표시하며 최소 24시간 확보. 장기 그래프는 약 150개 표본과 간격을 둔 `MM/DD`·`YY/MM` 날짜 눈금 사용. `historySpan`은 epoch 초 두 값이나 시작·끝 날짜와 시각을 저장하며 선택한 보관 기간으로 제한(`all`은 실제 가장 오래된 저장값의 날짜까지, 최소 30일 전), 최소 길이는 1시간. `custom` 최초 선택 시 최근 24시간 표시.
+- 리셋 경계(`drops`): 앞 주기의 리셋 시각(리필권으로 일찍 끝났으면 새 주기의 첫 값). 보이는 리셋(리필권 제외)이 12개 이하이고 선 그래프 점 하나가 창보다 짧을 때만 선을 경계마다 끊음 (점 값은 점 가운데가 속한 주기의 값만). 설정 창은 끝난 주기를 경계까지 늘이고 기준선까지 점선, 새 주기는 경계의 기준선에서 시작. 끊어 그릴 때 빈칸이 리셋에 걸치면 점선으로 잇지 않음. 추이만 그릴 때(`drops` 없음, 7일·30일 × 5시간)는 점이 여러 주기의 최고값 추이라 빈칸을 리셋과 상관없이 이음 (일부러: 리셋마다 끊으면 5시간 넘는 빈칸은 이어질 수 없음)
+- 마일스톤(`markers`): `historyMsReset`·`historyMsRefill`·`historyMsCoupon`·`historyMsAlerts`(기본 켜짐). 한도 리셋은 선을 끊을 때만, 리필권 사용 10분 안의 리셋은 리필권으로만. 알림 기준선(`alertLines`)은 컨트롤러가 그 그래프의 사용량 알림 기준(1~99%, 알림을 끈 그래프는 없음)으로 붙이고, 없으면 기본 80% 주의선 (남은 양이면 100 − 기준)
+- 모의 실행(`mock` 기능)은 기록을 켰을 때 파일이 비어 있으면 30일치 가짜 기록(마일스톤 포함: Claude·Codex 리필권, Claude 쿠폰, Codex 크레딧)을 만듦. 테스트는 실제 설정 폴더 대신 임시 파일 사용
+
 ## 업데이트
 
 단추와 자동 업데이트의 동작은 [사용 안내](GUIDE.md#업데이트) 참고. 받고 설치하는 순서:
 
-1. GitHub 최신 릴리스 확인
+1. GitHub 최신 릴리스 확인 (`releases/latest`). 베타 포함(`betaUpdates`)이면 최근 릴리스 10개(`releases?per_page=10`)에서 받을 수 있는 가장 새 버전
 2. 새 버전이면 이 저장소의 릴리스 파일 내려받기 (Windows `usagi.exe`, macOS `usAgI-mac.zip`)
 3. 릴리스 본문의 **파일 검증 정보**에서 SHA-256과 Minisign 서명 읽기. 이전 릴리스의 검증 정보는 첨부에서 읽음
 4. 체크섬과 서명을 검증. 서명은 앱에 들어 있는 공개 키(`packaging/usagi-update.pub`)로 확인하며 서명 안의 버전과 파일 이름도 일치해야 함
@@ -121,9 +147,12 @@ Windows 배포용 `dist/release/usagi.exe`는 포터블 패키지 스크립트�
 체크섬이나 서명이 없거나 맞지 않으면 설치하지 않음. 서명 비밀 키는 저장소에 두지 않고 `main`에서만 쓰이는 GitHub 환경의 비밀값으로만 보관하므로, 릴리스 파일만 바꿔서는 통과할 수 없음 (아래 [업데이트 서명이 막는 것과 못 막는 것](#업데이트-서명이-막는-것과-못-막는-것)).
 (공개 키 파일이 비어 있는 빌드는 체크섬만 확인. 릴리스 워크플로는 빈 공개 키로 빌드하지 않음.)
 
-- 정식 빌드는 미리보기 버전(`0.5.0-beta.1` 같은 태그나 GitHub에서 미리보기로 표시한 릴리스)을 받지 않음. 미리보기 빌드는 더 새 미리보기와 정식 버전을 받음
+- 베타(미리보기: `0.9.0-beta.1` 같은 태그나 GitHub에서 미리보기로 표시한 릴리스)는 설정 `betaUpdates`(**정보 → 업데이트 줄의 베타 포함**)가 켜졌을 때만 받음. 정하지 않았으면 지금 빌드를 따름 (정식 빌드 끔, 베타 빌드 켬). 끈 베타 빌드는 다음 정식 버전까지 지금 베타에 머묾
+- 베타 포함 확인: 초안과 지금보다 새 버전이 아닌 릴리스는 건너뛰고, 정식·베타 중 가장 높은 버전 (베타 사용자도 정식 버전이 나오면 그쪽으로). 릴리스마다 검증은 `releases/latest`와 같고, 파일·체크섬·서명이 없거나 다른 주소인 새 릴리스는 건너뜀. 받을 수 있는 것이 없으면 건너뛴 것 중 가장 새 버전의 오류
+- 베타 포함을 끄면 알고 있던 베타 새 버전과 받아 둔 베타, 지난 확인 오류를 버림 (설치하지 않음, 정식 새 버전은 그대로). 켜면 지난 결과와 받아 둔 파일을 지우고 바로 확인만 (받지 않음). 확인 중에 바꾸면 그 결과를 버리고 바뀐 설정으로 다시 확인, 받기·설치 중에 켜면 끝난 뒤 바로 확인만. **모든 설정 초기화**는 기본값으로
+- 받아 둔 파일은 버전과 베타 여부를 함께 기억하고, 화면에 보이는 새 버전과 같을 때만 설치. 확인 결과가 다른 버전이거나 새 버전이 없어지면 그 파일을 버림 (자동 업데이트면 새 버전을 다시 받음)
 - 같은 버전의 받기·검증이 실패하면 그 버전을 기억해(`state.json`의 `updateFailure`) 다음 자동 시도까지 6시간 → 1일 → 3일 → 7일 기다림. 새 버전이 나오면 바로 받고, **지금 업데이트**·**다시 시도**를 누르면 바로 다시 시도
-- 릴리스 정보(`releases/latest` 응답)는 1 MiB까지만 받음 (새 버전 파일은 64 MiB)
+- 릴리스 정보(`releases/latest`, 릴리스 목록 응답)는 1 MiB까지만 받음 (새 버전 파일은 64 MiB)
 
 내려받은 파일을 직접 확인하려면 본문의 서명을 `usagi.exe.minisig`에 저장하고 [minisign](https://jedisct1.github.io/minisign/) 사용:
 

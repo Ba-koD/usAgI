@@ -124,7 +124,7 @@ fn entries(state: &State) -> impl Iterator<Item = &serde_json::Value> {
 
 fn parse_account(value: &serde_json::Value) -> Option<Account> {
     let mut acc: Account = serde_json::from_value(value.clone()).ok()?;
-    if acc.dir.is_empty() || !matches!(acc.provider.as_str(), "claude" | "codex" | crate::antigravity::PROVIDER) {
+    if acc.dir.is_empty() || !matches!(acc.provider.as_str(), "claude" | "codex" | crate::antigravity::PROVIDER | "copilot" | "cursor" | "grok" | "gemini") {
         return None;
     }
     let path = acc.path();
@@ -749,6 +749,18 @@ mod tests {
         assert!(rows.contains(&invalid));
         assert!(rows.contains(&legacy));
         assert_eq!(load(&state)[0].label, "Edited");
+    }
+
+    #[test]
+    fn load_accepts_all_seven_provider_ids() {
+        let mut state = State::default();
+        let ids = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"];
+        state.0.insert("accounts".into(), serde_json::Value::Array(ids.iter().map(|id| serde_json::json!({
+            "id": format!("{id}-1"), "provider": id, "dir": format!("fixture/{id}"),
+        })).collect()));
+        let loaded = load(&state);
+        assert_eq!(loaded.len(), ids.len());
+        assert!(loaded.iter().zip(ids).all(|(account, id)| account.provider == id));
     }
 
     #[test]

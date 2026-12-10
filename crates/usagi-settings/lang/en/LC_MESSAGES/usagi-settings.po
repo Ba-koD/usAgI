@@ -65,27 +65,48 @@ msgstr "Reset {} settings"
 
 #: ui/settings.slint:147
 msgctxt "SettingsView"
-msgid "화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지"
-msgstr "Theme, language, logo color and refresh interval go back to defaults. Launch at startup and accounts stay"
+msgid "화면 테마, 언어, 로고 색, 갱신 주기, 사용량 기록 켜기를 기본값으로 되돌림. 저장된 기록, 시작 시 실행과 계정은 유지"
+msgstr "Theme, language, logo color, refresh interval and usage history go back to defaults. Saved history, launch at startup and accounts stay"
 
 #: ui/settings.slint:147
 msgctxt "SettingsView"
-msgid "화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지"
-msgstr "Theme, language and refresh interval go back to defaults. Launch at login and accounts stay"
+msgid "화면 테마, 언어, 갱신 주기, 사용량 기록 켜기를 기본값으로 되돌림. 저장된 기록, 시작 시 실행과 계정은 유지"
+msgstr "Theme, language, refresh interval and usage history go back to defaults. Saved history, launch at login and accounts stay"
 
-#: ui/settings.slint:169
-msgctxt "SettingsView"
+#: ui/components.slint
+msgctxt "Brand"
 msgid "ChatGPT · Codex 계정 연결"
 msgstr "Connect ChatGPT · Codex account"
 
-#: ui/settings.slint:169
-msgctxt "SettingsView"
+#: ui/components.slint
+msgctxt "Brand"
 msgid "Claude 계정 연결"
 msgstr "Connect Claude account"
 
-msgctxt "SettingsView"
+#: ui/components.slint
+msgctxt "Brand"
 msgid "Antigravity 계정 연결"
 msgstr "Connect Antigravity account"
+
+#: ui/components.slint
+msgctxt "Brand"
+msgid "GitHub Copilot 계정 연결"
+msgstr "Connect GitHub Copilot account"
+
+#: ui/components.slint
+msgctxt "Brand"
+msgid "Cursor 계정 연결"
+msgstr "Connect Cursor account"
+
+#: ui/components.slint
+msgctxt "Brand"
+msgid "Grok 계정 연결"
+msgstr "Connect Grok account"
+
+#: ui/components.slint
+msgctxt "Brand"
+msgid "Gemini CLI 계정 연결"
+msgstr "Connect Gemini CLI account"
 
 #: ui/settings.slint:170
 msgctxt "SettingsView"
@@ -434,8 +455,8 @@ msgstr "Reset all settings"
 
 #: ui/settings.slint:332 ui/settings.slint:334
 msgctxt "SettingsView"
-msgid "계정·로그인만 남기고 모든 설정과 알림 기준을 기본값으로 되돌림"
-msgstr "Keeps accounts and logins; resets other settings and per-graph alerts to defaults"
+msgid "계정·로그인과 저장된 사용량 기록은 남기고 모든 설정과 알림 기준을 기본값으로 되돌림"
+msgstr "Keeps accounts, logins, and saved usage history; resets other settings and per-graph alerts to defaults"
 
 #: ui/settings.slint:337 ui/settings.slint:339 ui/settings.slint:457
 msgctxt "SettingsView"
@@ -481,6 +502,17 @@ msgstr "Automatic updates"
 msgctxt "SettingsView"
 msgid "새 버전을 미리 받아 두고 설정 창을 닫으면 설치"
 msgstr "Installs a new version once the settings window is closed"
+
+#: ui/settings.slint:548
+msgctxt "SettingsView"
+msgid "베타 버전 포함"
+msgstr "Include beta versions"
+
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "정식 출시 전 미리보기(beta) 버전도 업데이트 확인에 포함"
+msgstr "Also include preview (beta) versions when checking for updates"
 
 #: ui/settings.slint:349 ui/settings.slint:350
 msgctxt "SettingsView"
@@ -1588,3 +1620,479 @@ msgstr "Usage"
 msgctxt "LookRows"
 msgid "남은 양"
 msgstr "Remaining"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "기록"
+msgstr "History"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "최근 30일 · 이 PC에만 저장"
+msgstr "Last 30 days · Stored on this PC only"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "사용량 기록"
+msgstr "Usage history"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "켜면 확인한 사용률을 이 PC에 저장하고 기록 페이지에서 추이 확인 (보관 기간 선택 가능)"
+msgstr "When on, checked usage is saved on this PC, with trends on the History page (retention period selectable)"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "꺼짐"
+msgstr "Off"
+
+#: ui/history.slint
+msgctxt "RecordSwitch"
+msgid "기록 중"
+msgstr "Recording"
+
+#: ui/history.slint
+msgctxt "RecordSwitch"
+msgid "사용량 기록"
+msgstr "Usage history"
+
+#: ui/history.slint
+msgctxt "OffPanel"
+msgid "사용량 기록 꺼짐"
+msgstr "Usage history is off"
+
+#: ui/history.slint
+msgctxt "OffPanel"
+msgid "켜면 확인한 사용률을 이 PC에 저장하고 시간대별 추이, 최고·평균 사용률, 한도 도달 횟수를 표시"
+msgstr "When on, checked usage is saved on this PC, with trends over time, peak and average usage, and limit hits"
+
+#: ui/history.slint
+msgctxt "OffPanel"
+msgid "usAgI가 켜져 있는 동안만 기록 · 계정 번호, 그래프 이름, 사용률, 리셋 시각, 리필권·쿠폰·크레딧 사용량만 저장"
+msgstr "Recorded only while usAgI is running · Only account number, meter name, usage, reset time and refill, coupon and credit use are saved"
+
+#: ui/history.slint
+msgctxt "OffPanel"
+msgid "기간별 추이·구간 확대"
+msgstr "Trends by period · zoom"
+
+#: ui/history.slint
+msgctxt "OffPanel"
+msgid "최고·평균 사용률"
+msgstr "Peak and average usage"
+
+#: ui/history.slint
+msgctxt "OffPanel"
+msgid "한도 도달 횟수"
+msgstr "Limit hits"
+
+#: ui/history.slint
+msgctxt "OffPanel"
+msgid "이 PC에만 저장"
+msgstr "Stored on this PC only"
+
+#: ui/history.slint
+msgctxt "OffPanel"
+msgid "기록 시작"
+msgstr "Start recording"
+
+#: ui/history.slint
+msgctxt "OffPanel"
+msgid "이전 기록 보관 중 · 다시 켜면 이어서 표시"
+msgstr "Earlier history kept · Shown again when turned back on"
+
+#: ui/history.slint
+msgctxt "SourcePanel"
+msgid "계정"
+msgstr "Account"
+
+#: ui/history.slint
+msgctxt "SourcePanel"
+msgid "그래프"
+msgstr "Meter"
+
+#: ui/history.slint
+msgctxt "HistoryChart"
+msgid "지금"
+msgstr "Now"
+
+#: ui/history.slint
+msgctxt "HistoryChart"
+msgid "최고 {}%"
+msgstr "Peak {}%"
+
+#: ui/history.slint
+msgctxt "HistoryChart"
+msgid "평균 {}%"
+msgstr "Avg {}%"
+
+#: ui/history.slint
+msgctxt "HistoryChart"
+msgid "한도 도달"
+msgstr "Limit reached"
+
+#: ui/history.slint
+msgctxt "HistoryChart"
+msgid "기록 없음"
+msgstr "No data"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "사용률"
+msgstr "Usage"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "80% 주의"
+msgstr "80% warning"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "한도 도달"
+msgstr "Limit reached"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "기록 없음"
+msgstr "No data"
+
+#: ui/history.slint
+msgctxt "CycleRow"
+msgid "진행 중"
+msgstr "Ongoing"
+
+#: ui/history.slint
+msgctxt "CycleRow"
+msgid "한도 도달"
+msgstr "Limit reached"
+
+#: ui/history.slint
+msgctxt "CyclesCard"
+msgid "최근 리셋 주기"
+msgstr "Recent reset cycles"
+
+#: ui/history.slint
+msgctxt "CyclesCard"
+msgid "주기마다 최고 사용률"
+msgstr "Peak usage per cycle"
+
+#: ui/history.slint
+msgctxt "HistoryPage"
+msgid "연결된 계정 없음"
+msgstr "No accounts connected"
+
+#: ui/history.slint
+msgctxt "HistoryPage"
+msgid "사용량 페이지에서 계정을 추가하면 다음 사용량 확인부터 기록"
+msgstr "Add an account on the Usage page. Recording starts from the next usage check"
+
+#: ui/history.slint
+msgctxt "RangeSegments"
+msgid "이번 주기"
+msgstr "Current cycle"
+
+#: ui/history.slint
+msgctxt "RangeSegments"
+msgid "24시간"
+msgstr "24 hours"
+
+#: ui/history.slint
+msgctxt "RangeSegments"
+msgid "7일"
+msgstr "7 days"
+
+#: ui/history.slint
+msgctxt "RangeSegments"
+msgid "30일"
+msgstr "30 days"
+
+#: ui/history.slint
+msgctxt "HistoryChart"
+msgid "최저 {}%"
+msgstr "Lowest {}%"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "남은 양"
+msgstr "Remaining"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "마일스톤"
+msgstr "Milestones"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "한도 리셋"
+msgstr "Limit reset"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "리필권 사용"
+msgstr "Refills used"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "쿠폰·크레딧"
+msgstr "Coupons · credits"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "알림 기준선"
+msgstr "Alert lines"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "알림 기준"
+msgstr "Alert threshold"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "20% 주의"
+msgstr "20% warning"
+
+#: ui/history.slint
+msgctxt "CyclesCard"
+msgid "주기마다 최저 남은 양"
+msgstr "Lowest remaining per cycle"
+
+#: ui/history.slint
+msgctxt "RangeSegments"
+msgid "직접 지정"
+msgstr "Custom"
+
+#: ui/history.slint
+msgctxt "BasisSegments"
+msgid "사용량"
+msgstr "Used"
+
+#: ui/history.slint
+msgctxt "BasisSegments"
+msgid "남은 양"
+msgstr "Remaining"
+
+#: ui/history.slint
+msgctxt "CustomSpan"
+msgid "시작"
+msgstr "From"
+
+#: ui/history.slint
+msgctxt "CustomSpan"
+msgid "끝"
+msgstr "To"
+
+#: ui/components.slint
+msgctxt "Brand"
+msgid "앱 · agy CLI"
+msgstr "App · agy CLI"
+
+#: ui/components.slint
+msgctxt "Brand"
+msgid "Cursor 앱"
+msgstr "Cursor app"
+
+#: ui/components.slint
+msgctxt "Brand"
+msgid "로컬 OAuth"
+msgstr "Local OAuth"
+
+#: ui/components.slint
+msgctxt "AccountCard"
+msgid "{} 사용량 페이지"
+msgstr "{} usage page"
+
+#: ui/components.slint
+msgctxt "MoreRow"
+msgid "그 외"
+msgstr "More"
+
+#: ui/components.slint
+msgctxt "ProviderSearch"
+msgid "공급자 검색…"
+msgstr "Search providers…"
+
+#: ui/components.slint
+msgctxt "ProviderSearch"
+msgid "검색 결과 없음"
+msgstr "No matches"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "그 외"
+msgstr "More"
+
+#: ui/history.slint
+msgctxt "History"
+msgid "90일"
+msgstr "90 days"
+
+#: ui/history.slint
+msgctxt "History"
+msgid "1년"
+msgstr "1 year"
+
+#: ui/history.slint
+msgctxt "History"
+msgid "전체"
+msgstr "All"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "원래 기간으로"
+msgstr "Back to full range"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "드래그로 구간 확대 · 누르면 그날 하루"
+msgstr "Drag to zoom · Click for that day"
+
+#: ui/history.slint
+msgctxt "ChartCard"
+msgid "드래그로 구간 확대"
+msgstr "Drag to zoom"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "{} · 정리"
+msgstr "{} · Clean up"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "보관·정리"
+msgstr "Keep & clean up"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "기록 보관 및 정리"
+msgstr "History storage and cleanup"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "현재 {} 저장됨 ({}개 기록)"
+msgstr "{} stored now ({} records)"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "저장된 기록 있음"
+msgstr "History saved"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "저장된 기록 없음"
+msgstr "No history saved"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "닫기"
+msgstr "Close"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "보관 기간"
+msgstr "Keep for"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "30일"
+msgstr "30 days"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "90일"
+msgstr "90 days"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "1년"
+msgstr "1 year"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "무제한"
+msgstr "Unlimited"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "30일 지난 기록은 일별로 자동 축약"
+msgstr "Records older than 30 days are condensed to daily values automatically"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "현재 → 정리 후"
+msgstr "Now → after cleanup"
+
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "정리 가능 용량 계산 중…"
+msgstr "Calculating space to free…"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "전체 삭제"
+msgstr "Delete all"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "사용량 기록 삭제 확인"
+msgstr "Delete usage history?"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "이 PC에 저장된 사용량 기록({})을 모두 삭제. 기록 켜기·끄기 설정은 유지"
+msgstr "Deletes all usage history saved on this PC ({}). The history on/off setting stays"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "이 PC에 저장된 사용량 기록을 모두 삭제. 기록 켜기·끄기 설정은 유지"
+msgstr "Deletes all usage history saved on this PC. The history on/off setting stays"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "정리 실행"
+msgstr "Clean up"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "사용량 기록 정리 확인"
+msgstr "Clean up usage history?"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "현재 {} → {} ({}). 오래된·중복 기록을 정리"
+msgstr "{} now → {} ({}). Condenses old and duplicate records"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "최근 90일 · 이 PC에만 저장"
+msgstr "Last 90 days · Stored on this PC only"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "최근 1년 · 이 PC에만 저장"
+msgstr "Last year · Stored on this PC only"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "보관 기간 무제한 · 이 PC에만 저장"
+msgstr "Kept without limit · Stored on this PC only"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
+msgid "정리"
+msgstr "Clean up"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "보관 기간을 줄이면 그보다 오래된 기록은 다음 정리 때 영구 삭제"
+msgstr "Shortening the period permanently deletes older records at the next cleanup"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "취소"
+msgstr "Cancel"
+
+#: ui/history.slint
+msgctxt "StorageButton"
+msgid "변경"
+msgstr "Change"

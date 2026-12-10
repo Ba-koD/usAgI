@@ -526,9 +526,9 @@ impl App {
                     self.quit();
                     return;
                 }
-                Effect::CheckUpdate { manual } => {
+                Effect::CheckUpdate { manual, beta } => {
                     let host = self.host as isize;
-                    std::thread::spawn(move || post_update(host, UpdateEvent::Checked(crate::updater::check(), manual)));
+                    std::thread::spawn(move || post_update(host, UpdateEvent::Checked(crate::updater::check(beta), manual)));
                 }
                 Effect::DownloadUpdate { release, install } => {
                     let host = self.host as isize;
@@ -1145,7 +1145,7 @@ pub fn run(start: Start) {
         preview_sent: std::cell::Cell::new(0),
         squeeze_sent: std::cell::Cell::default(),
         // 테스트 빌드는 스스로 업데이트하지 않음
-        ctl: Controller::new(engine, Platform { name: "windows", repo: crate::updater::REPO, managed_update: cfg!(feature = "mock").then_some("테스트 빌드") }),
+        ctl: Controller::new(engine, Platform { name: "windows", repo: crate::updater::REPO, managed_update: None }),
         anim: Animator::new(seed),
         ink,
         icon_size: win::small_icon_size(),

@@ -14,6 +14,7 @@
 //! - [`login`]: 계정 로그인 상태 확인과 공식 로그인 실행
 //! - [`logos`], [`motion`]: 공급자 로고와 위젯의 움직임
 //! - [`config`], [`engine`]: 설정 파일, 백그라운드 폴링과 알림 판단
+//! - [`history`]: 사용량 기록 (켰을 때만, 이 PC에 30일)
 //! - [`controller`], [`ui`]: 설정 화면 상태와 모든 명령 처리 (Windows·macOS·Linux가 같은 화면·같은 동작)
 //! - [`update`], [`version`]: 자동 업데이트 공통 부분 (확인·받기·서명 검증)
 //! - `net`: HTTPS 공통 (TLS, OS 프록시·PAC를 따르는 연결)
@@ -27,11 +28,16 @@ pub mod bridge;
 pub mod changelog;
 mod claude_oauth;
 pub mod codex;
+pub mod copilot;
+pub mod cursor;
 pub mod config;
 mod connection;
 pub mod controller;
 pub mod engine;
 pub mod expiry;
+pub mod gemini_cli;
+pub mod grok;
+pub mod history;
 pub mod fallback;
 pub mod i18n;
 pub mod location;
@@ -42,6 +48,7 @@ pub mod logs;
 pub mod monitors;
 pub mod motion;
 mod net;
+mod provider_quota;
 pub mod private_dir;
 pub(crate) mod pace;
 pub mod probe;

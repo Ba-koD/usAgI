@@ -2,7 +2,9 @@ import { FocusOut, Motion, Theme, CenterItem, NavItem, UiButton, Segments, Toggl
 export { Motion } from "style.slint";
 import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import { RuleEditor } from "rule-editor.slint";
-import { Account, AccountCard, AlertCard, LookPane, PlaceCard, SizeInput, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle, PeopleIcon, SideIcon, BellIcon, ThemeIcon } from "components.slint";
+import { History, HistoryPage, RecordSwitch, StorageButton } from "history.slint";
+export { History, HistoryChoice, HistoryKpi, HistoryCell, HistoryTick, HistoryBand, HistoryCycle, HistoryMark, HistoryLine, HistoryDot } from "history.slint";
+import { Account, AccountCard, Brand, ProviderSearch, AlertCard, LookPane, PlaceCard, SizeInput, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle, PeopleIcon, SideIcon, BellIcon, ThemeIcon } from "components.slint";
 export { Account, Look, MonitorPick, Shot, BarRange, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Widgets } from "components.slint";
 
 export struct Preferences {
@@ -14,7 +16,8 @@ export struct Preferences {
     // 사용량 알림: 그래프별 알림 전체 켜기·끄기 / 만료 알림: 로그인·리필권·쿠폰·구독 기간 전체 켜기·끄기 (종류·시점은 계정별)
     notify: bool, usage: bool, expiry: bool,
     urgent: bool, urgent-supported: bool, urgent-status: string,
-    autostart: bool, auto-update: bool,
+    // 베타(미리보기) 릴리스도 업데이트로 받음
+    autostart: bool, auto-update: bool, beta-updates: bool,
 }
 export struct UpdateInfo {
     status: string, install: string, busy: bool, managed: bool, failed: bool,
@@ -70,12 +73,12 @@ export component SettingsView inherits Window {
     in-out property <bool> card <=> Widgets.card;
     // 미리 보기가 필요한 위젯("bar" | "screen" | "" 없음)과 테두리로 표시할 계정·그래프
     callback preview-target(string, string);
-    private property <string> previewed: root.page != 1 ? "" : Widgets.target;
-    private property <string> preview-focus: root.page != 1 ? "" : Widgets.focus;
+    private property <string> previewed: root.page != 2 ? "" : Widgets.target;
+    private property <string> preview-focus: root.page != 2 ? "" : Widgets.focus;
     changed previewed => { root.to-top(); root.preview-target(root.previewed, root.preview-focus); }
     changed preview-focus => { root.preview-target(root.previewed, root.preview-focus); }
     private property <int> jump: Widgets.jump;
-    changed jump => { root.page = 1; }
+    changed jump => { root.page = 2; }
     changed page => { root.nav-move(); Reorder.reset(); scroll.content-y = 0px; }
     // 계정 순서 바꾸기: 끄는 중에 계정이 늘거나 줄면 처음부터 (계속 누르고 있으면 바뀐 목록 기준으로 다시 끌림)
     private property <int> account-count: root.accounts.length;
@@ -128,11 +131,13 @@ export component SettingsView inherits Window {
     animate notes-k { duration: 280ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     private property <string> dbg: Debug.open;
     changed dbg => { if root.dbg == "notes" { root.show-notes = true; } }
-    private property <[string]> pages: [@tr("사용량"), @tr("위젯"), @tr("알림"), @tr("일반"), @tr("정보")];
+    private property <[string]> pages: [@tr("사용량"), @tr("기록"), @tr("위젯"), @tr("알림"), @tr("일반"), @tr("정보")];
     private property <string> bar-name: root.windows ? @tr("작업 표시줄 위젯") : @tr("메뉴 막대 위젯");
-    private property <string> heading: root.page != 1 ? root.pages[root.page] : root.card ? @tr("화면 위젯") : root.bar-name;
-    private property <string> description: root.page == 2 ? @tr("사용량·한도·만료에 대한 {} 알림 설정", root.windows ? "Windows" : "macOS")
-        : root.page == 4 ? "usAgI v" + root.version : "";
+    private property <string> heading: root.page != 2 ? root.pages[root.page] : root.card ? @tr("화면 위젯") : root.bar-name;
+    private property <string> description: root.page == 1 ? (!History.on ? "" : History.retention == 1 ? @tr("최근 90일 · 이 PC에만 저장")
+            : History.retention == 2 ? @tr("최근 1년 · 이 PC에만 저장") : History.retention == 3 ? @tr("보관 기간 무제한 · 이 PC에만 저장") : @tr("최근 30일 · 이 PC에만 저장"))
+        : root.page == 3 ? @tr("사용량·한도·만료에 대한 {} 알림 설정", root.windows ? "Windows" : "macOS")
+        : root.page == 5 ? "usAgI v" + root.version : "";
     // 820px 이하: 사이드바를 아이콘 줄로. 680px 이하: 여백과 버튼 글자를 줄임
     private property <bool> narrow;
     private property <bool> small;
@@ -149,21 +154,30 @@ export component SettingsView inherits Window {
     private property <float> sidebar-progress: (root.sidebar-width - root.sidebar-rail) / (root.sidebar-full - root.sidebar-rail);
     private property <float> sidebar-label-opacity: clamp((root.sidebar-progress - 0.2) / 0.6, 0.0, 1.0);
     private property <length> pane-width: root.window-width - root.sidebar-space;
-    private property <length> content-max: root.page == 0 ? 1040px : 780px;
+    private property <length> content-max: root.page <= 1 ? 1040px : 780px;
     private property <length> gutter: max(root.small ? Theme.gap-l : 32px, (root.pane-width - root.content-max) / 2);
-    // 사이드바 구역: 0 사용량 | 1 설정(위젯·알림·일반) | 2 기타(정보). 고른 표시는 구역 안에서만 미끄러지고, 구역을 넘으면 제자리에서 사라지고 나타남
-    private property <int> nav-group: root.page >= 4 ? 2 : root.page >= 1 ? 1 : 0;
+    // 계정 없음 화면: 다섯 공급자와 [그 외]를 한 줄에 둘 만큼 넓은지 (카드 안쪽 여백 64px), [그 외] 검색 펼침
+    private property <bool> empty-one-row: root.pane-width - 2 * root.gutter - 64px >= 720px;
+    private property <bool> empty-more;
+    private property <float> empty-more-k: root.empty-more ? 1 : 0;
+    animate empty-more-k { duration: 180ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    // 사이드바 구역: 0 사용량·기록 | 1 설정(위젯·알림·일반) | 2 기타(정보). 고른 표시는 구역 안에서만 미끄러지고, 구역을 넘으면 제자리에서 사라지고 나타남
+    private property <int> nav-group: root.page >= 5 ? 2 : root.page >= 2 ? 1 : 0;
     private property <int> nav-was: -1;
     private property <bool> nav-slide;
-    private property <int> nav-item: 1;
-    private property <length> nav-at: root.nav-item * 42px;
-    animate nav-at { duration: Motion.pressed && root.nav-slide ? 240ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    // 구역 안에서 고른 항목 (페이지 번호)
+    private property <int> nav-item0: 0;
+    private property <int> nav-item1: 2;
+    private property <length> nav-at0: root.nav-item0 * 42px;
+    private property <length> nav-at1: root.nav-item1 * 42px;
+    animate nav-at0, nav-at1 { duration: Motion.pressed && root.nav-slide ? 240ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     function nav-move() {
-        root.nav-slide = root.nav-was == 1;
-        if root.nav-group == 1 { root.nav-item = root.page; }
+        root.nav-slide = root.nav-was == root.nav-group;
+        if root.nav-group == 0 { root.nav-item0 = root.page; }
+        if root.nav-group == 1 { root.nav-item1 = root.page; }
         root.nav-was = root.nav-group;
     }
-    private property <[image]> icons: [@image-url("icons/usage.svg"), @image-url("icons/widget.svg"), @image-url(""), @image-url("icons/general.svg"), @image-url("icons/about.svg")];
+    private property <[image]> icons: [@image-url("icons/usage.svg"), @image-url("icons/history.svg"), @image-url("icons/widget.svg"), @image-url(""), @image-url("icons/general.svg"), @image-url("icons/about.svg")];
     changed width => {
         root.window-width = root.width; root.narrow = root.width <= 820px; root.small = root.width <= 680px;
         root.note-resize();
@@ -241,17 +255,19 @@ export component SettingsView inherits Window {
                         if root.page == 0: CenterItem { Segments { options: [@tr("사용량"), @tr("남은 양")]; index: root.prefs.basis == "left" ? 1 : 0;
                             selected(i) => { Actions.pref("basis", i == 1 ? "left" : "used"); } } }
                         if root.page == 0: CenterItem { UiButton { text: root.small ? "" : @tr("새로고침"); icon: @image-url("icons/refresh.svg"); label: @tr("새로고침"); clicked => { Actions.command("refresh"); } } }
-                        if root.page == 2: CenterItem { UiButton { text: root.small ? "" : @tr("알림 테스트"); icon: @image-url("icons/alerts.svg"); label: @tr("알림 테스트"); enabled: root.prefs.notify; clicked => { Actions.command("testNotify"); } } }
-                        if root.page >= 1 && root.page <= 3: CenterItem { UiButton {
+                        if root.page == 1: RecordSwitch { compact: root.small; }
+                        if root.page == 1 && (History.on || History.stored): CenterItem { StorageButton { compact: root.small; } }
+                        if root.page == 3: CenterItem { UiButton { text: root.small ? "" : @tr("알림 테스트"); icon: @image-url("icons/alerts.svg"); label: @tr("알림 테스트"); enabled: root.prefs.notify; clicked => { Actions.command("testNotify"); } } }
+                        if root.page >= 2 && root.page <= 4: CenterItem { UiButton {
                             text: root.small ? "" : @tr("초기화"); icon: @image-url("icons/reset.svg"); danger: true; label: @tr("{} 설정 초기화", root.heading);
                             clicked => {
-                                Actions.ask("resetPage", root.page == 1 ? root.previewed : root.page == 2 ? "alerts" : "general", @tr("{} 설정 초기화", root.heading),
-                                    root.page == 1 ? @tr("배치와 모양, 계정·그래프별 설정을 기본값으로 되돌림. 켜기·끄기와 다른 위젯 설정은 유지") : root.page == 2 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기를 기본값으로 되돌림. 시작 시 실행과 계정은 유지")));
+                                Actions.ask("resetPage", root.page == 2 ? root.previewed : root.page == 3 ? "alerts" : "general", @tr("{} 설정 초기화", root.heading),
+                                    root.page == 2 ? @tr("배치와 모양, 계정·그래프별 설정을 기본값으로 되돌림. 켜기·끄기와 다른 위젯 설정은 유지") : root.page == 3 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기, 사용량 기록 켜기를 기본값으로 되돌림. 저장된 기록, 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기, 사용량 기록 켜기를 기본값으로 되돌림. 저장된 기록, 시작 시 실행과 계정은 유지")));
                             }
                         } }
                     }
                     // 위젯 고르기와 미리 보기는 아래 설정을 내려도 계속 보임
-                    if root.page == 1: VerticalLayout { spacing: Theme.gap-s; padding-top: 2px; padding-bottom: 4px;
+                    if root.page == 2: VerticalLayout { spacing: Theme.gap-s; padding-top: 2px; padding-bottom: 4px;
                         HorizontalLayout { spacing: Theme.gap-s;
                             WidgetTab { title: root.bar-name; key: "widget"; checked: Widgets.bar; selected: !root.card; picked => { root.card = false; }
                                 warn: Widgets.squeezed && Widgets.squeeze == 3 ? @tr("자리가 모자라 숨겨짐") : ""; }
@@ -276,17 +292,14 @@ export component SettingsView inherits Window {
                 HorizontalLayout {
                     padding-left: root.gutter; padding-right: root.gutter; padding-top: Theme.gap-l; padding-bottom: 32px;
                     VerticalLayout {
-                        spacing: root.page == 0 ? Theme.gap-l : Theme.gap-xl; alignment: start;
+                        spacing: root.page <= 1 ? Theme.gap-l : Theme.gap-xl; alignment: start;
                         if root.page == 0 && root.login.id != "": Panel {
                             gap: Theme.gap-m;
                             HorizontalLayout { spacing: Theme.gap-m;
                                 CenterItem { Image { width: 32px; height: 32px;
-                                    source: root.login.provider == "codex" ? @image-url("icons/codex.svg")
-                                        : root.login.provider == "antigravity" ? @image-url("icons/antigravity.svg") : @image-url("icons/claude.svg");
-                                    colorize: root.login.provider == "codex" ? Theme.ink : root.login.provider == "antigravity" ? #4285f4 : #d97757; } }
+                                    source: Brand.logo(root.login.provider); colorize: Brand.tint(root.login.provider); } }
                                 VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 3px;
-                                    Caption { text: root.login.provider == "codex" ? @tr("ChatGPT · Codex 계정 연결")
-                                        : root.login.provider == "antigravity" ? @tr("Antigravity 계정 연결") : @tr("Claude 계정 연결"); font-size: Theme.size-row; }
+                                    Caption { text: Brand.connect-title(root.login.provider); font-size: Theme.size-row; }
                                     Hint { text: root.login.message == "" ? @tr("공식 로그인 진행 중") : root.login.message;
                                         color: root.login.failed ? Theme.danger : root.login.done ? Theme.good : Theme.faint; }
                                 }
@@ -313,14 +326,33 @@ export component SettingsView inherits Window {
                             Caption { text: @tr("연결된 계정 없음"); font-size: Theme.size-section; horizontal-alignment: center; }
                             Hint { text: @tr("기존 로그인을 확인하고, CLI가 필요하면 설치 안내 표시"); horizontal-alignment: center; }
                             Rectangle { height: 6px; }
-                            HorizontalLayout { alignment: center; spacing: Theme.gap-s;
-                                UiButton { text: "Claude"; icon: @image-url("icons/claude.svg"); icon-colored: true; icon-color: #d97757; clicked => { Actions.account("addNew", "claude", "preferExisting"); } }
-                                UiButton { text: "ChatGPT · Codex"; icon: @image-url("icons/codex.svg"); icon-colored: true; icon-color: Theme.ink; clicked => { Actions.account("addNew", "codex", "preferExisting"); } }
-                                UiButton { text: "Antigravity"; icon: @image-url("icons/antigravity.svg"); icon-colored: true; icon-color: #4285f4; clicked => { Actions.account("addNew", "antigravity", "preferExisting"); } }
+                            // 다섯 공급자 + [그 외]: 넓으면 한 줄, 좁으면 세 개씩 두 줄
+                            if root.empty-one-row: HorizontalLayout { alignment: center; spacing: Theme.gap-s;
+                                for p in Brand.primary: UiButton { text: p.name; icon: Brand.logo(p.id); icon-colored: true; icon-color: Brand.tint(p.id);
+                                    clicked => { Actions.account("addNew", p.id, "preferExisting"); } }
+                                UiButton { text: @tr("그 외"); icon: @image-url("icons/search.svg"); active: root.empty-more; clicked => { root.empty-more = !root.empty-more; if root.empty-more { empty-search.focus-field(); } else { empty-search.query = ""; } } }
+                            }
+                            if !root.empty-one-row: HorizontalLayout { alignment: center; spacing: Theme.gap-s;
+                                for i in 3: UiButton { text: Brand.primary[i].name; icon: Brand.logo(Brand.primary[i].id); icon-colored: true; icon-color: Brand.tint(Brand.primary[i].id);
+                                    clicked => { Actions.account("addNew", Brand.primary[i].id, "preferExisting"); } }
+                            }
+                            if !root.empty-one-row: HorizontalLayout { alignment: center; spacing: Theme.gap-s;
+                                for i in 2: UiButton { text: Brand.primary[i + 3].name; icon: Brand.logo(Brand.primary[i + 3].id); icon-colored: true; icon-color: Brand.tint(Brand.primary[i + 3].id);
+                                    clicked => { Actions.account("addNew", Brand.primary[i + 3].id, "preferExisting"); } }
+                                UiButton { text: @tr("그 외"); icon: @image-url("icons/search.svg"); active: root.empty-more; clicked => { root.empty-more = !root.empty-more; if root.empty-more { empty-search.focus-field(); } else { empty-search.query = ""; } } }
+                            }
+                            // [그 외]: 검색 칸과 그 외 공급자 (글자를 치면 모든 공급자에서 찾음)
+                            Fold { k: root.empty-more-k; gap: 4px;
+                                HorizontalLayout { alignment: center;
+                                    empty-search := ProviderSearch { width: min(360px, root.pane-width - 2 * root.gutter - 64px);
+                                        picked(id) => { Actions.account("addNew", id, "preferExisting"); } }
+                                }
                             }
                         }
+                        // 사용량 기록: 켜기 안내 또는 계정 → 그래프, 기간, 요약, 그래프, 최근 리셋 주기
+                        if root.page == 1: HistoryPage { room: root.pane-width - 2 * root.gutter; small: root.small; }
                         // 전체 설정 (켜기·끄기, 사용량·만료 알림, 방해 금지, OS 알림 설정). 그래프별 기준과 계정별 만료 종류·시점은 아래 카드에서
-                        if root.page == 2: Group {
+                        if root.page == 3: Group {
                             // 알림 받기 + 하위 항목(방해 금지 중에도 알림). 알림을 끄면 하위 항목을 접음
                             VerticalLayout {
                                 HorizontalLayout { spacing: Theme.gap-l;
@@ -361,7 +393,7 @@ export component SettingsView inherits Window {
                                 }
                             }
                         }
-                        if root.page == 2 && root.accounts.length > 0: VerticalLayout {
+                        if root.page == 3 && root.accounts.length > 0: VerticalLayout {
                             spacing: 10px;
                             // 제목 오른쪽에 설명 (페이지 머리줄과 같은 모양)
                             HorizontalLayout { spacing: 10px;
@@ -376,7 +408,7 @@ export component SettingsView inherits Window {
                             }
                         }
                         // 배치는 위젯 전체에 하나. 계정·그래프마다 다르게 할 수 있는 것은 모양에
-                        if root.page == 1: Rectangle {
+                        if root.page == 2: Rectangle {
                             height: place.preferred-height; clip: true;
                             animate height { duration: Motion.swapping && !Motion.resizing ? 260ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
                             place := VerticalLayout { y: 0; width: parent.width; height: self.preferred-height;
@@ -436,9 +468,9 @@ export component SettingsView inherits Window {
                             }
                         }
                         // 전체 → 계정 → 그래프. 따로 설정을 켠 것만 다르게 표시
-                        if root.page == 1: LookPane { accounts: root.accounts; small: root.small; basis: root.prefs.basis == "left" ? 1 : 0;
+                        if root.page == 2: LookPane { accounts: root.accounts; small: root.small; basis: root.prefs.basis == "left" ? 1 : 0;
                             look: root.card ? root.prefs.screen-look : root.prefs.bar-look; most-graphs: root.card ? root.prefs.most-screen-graphs : root.prefs.most-graphs; }
-                        if root.page == 3: Group {
+                        if root.page == 4: Group {
                             title: @tr("화면");
                             HorizontalLayout { spacing: Theme.gap-l;
                                 CenterItem { ThemeIcon { mode: root.prefs.theme == "light" ? 1 : root.prefs.theme == "dark" ? 2 : 0; } }
@@ -458,7 +490,7 @@ export component SettingsView inherits Window {
                                     index: root.prefs.logo == "white" ? 1 : root.prefs.logo == "ink" ? 2 : 0;
                                     selected(i) => { Actions.pref("logo", i == 1 ? "white" : i == 2 ? "ink" : "auto"); } } }
                         }
-                        if root.page == 3: Group {
+                        if root.page == 4: Group {
                             title: @tr("동작");
                             VerticalLayout {
                                 SettingRow { icon: @image-url("icons/refresh.svg"); title: @tr("갱신 주기"); subtitle: @tr("사용량을 다시 확인하는 간격");
@@ -490,22 +522,27 @@ export component SettingsView inherits Window {
                                 if root.can-install: UiButton { text: @tr("설치 위치로 옮기기"); clicked => { Actions.command("installCopy"); } }
                             }
                         }
-                        if root.page == 3: Group {
+                        if root.page == 4: Group {
                             title: @tr("데이터");
+                            PrefToggle { icon: @image-url("icons/history.svg"); title: @tr("사용량 기록");
+                                subtitle: @tr("켜면 확인한 사용률을 이 PC에 저장하고 기록 페이지에서 추이 확인 (보관 기간 선택 가능)");
+                                key: "history"; checked: History.on; }
+                            Rule {}
                             SettingRow { icon: @image-url("icons/folder.svg"); title: @tr("설정 폴더"); subtitle: root.portable ? @tr("포터블 · {}", root.folder) : root.folder;
                                 UiButton { text: @tr("열기"); label: @tr("설정 폴더 열기"); clicked => { Actions.command("openFolder"); } } }
                             Rule {}
                             SettingRow { icon: @image-url("icons/file.svg"); title: @tr("고급 설정 파일"); subtitle: @tr("표시할 공급자, 추가 로그 폴더 등");
                                 UiButton { text: @tr("열기"); label: @tr("고급 설정 파일 열기"); clicked => { Actions.command("openConfig"); } } }
                             Rule {}
-                            SettingRow { icon: @image-url("icons/reset.svg"); title: @tr("모든 설정 초기화"); subtitle: @tr("계정·로그인만 남기고 모든 설정과 알림 기준을 기본값으로 되돌림");
+                            SettingRow { icon: @image-url("icons/reset.svg"); title: @tr("모든 설정 초기화"); subtitle: @tr("계정·로그인과 저장된 사용량 기록은 남기고 모든 설정과 알림 기준을 기본값으로 되돌림");
                                 UiButton { text: @tr("초기화"); danger: true;
-                                    clicked => { Actions.ask("resetSettings", "", @tr("모든 설정 초기화"), @tr("계정·로그인만 남기고 모든 설정과 알림 기준을 기본값으로 되돌림")); } } }
+                                    clicked => { Actions.ask("resetSettings", "", @tr("모든 설정 초기화"), @tr("계정·로그인과 저장된 사용량 기록은 남기고 모든 설정과 알림 기준을 기본값으로 되돌림")); } } }
                         }
-                        if root.page == 3 && root.inactive-profiles.length > 0: Group {
+                        if root.page == 4 && root.inactive-profiles.length > 0: Group {
                             title: @tr("보관된 프로필");
                             Hint { text: @tr("연결되지 않은 usAgI 프로필의 로그인 파일과 로컬 기록을 정리할 수 있음"); }
                             for profile in root.inactive-profiles: VerticalLayout {
+                                spacing: 12px;
                                 Rule {}
                                 SettingRow { icon: @image-url("icons/people.svg"); title: profile;
                                     UiButton { text: @tr("다시 연결"); clicked => { Actions.account("restoreInactiveProfile", profile, ""); } }
@@ -515,17 +552,21 @@ export component SettingsView inherits Window {
                                 }
                             }
                         }
-                        if root.page == 3: Group {
+                        if root.page == 4: Group {
                             title: @tr("종료");
                             SettingRow { icon: @image-url("icons/exit.svg"); title: @tr("usAgI 종료"); subtitle: root.windows ? @tr("위젯과 알림 영역 아이콘 모두 닫기") : @tr("메뉴 막대에서 usAgI 종료");
                                 UiButton { text: @tr("종료"); danger: true; clicked => { Actions.confirm("quit", "", @tr("usAgI 종료 확인")); } } }
                         }
-                        if root.page == 4: Group {
+                        if root.page == 5: Group {
                             SettingRow { icon: @image-url("icons/download.svg"); title: @tr("업데이트"); subtitle: root.update.status; alert: root.update.failed;
                                 if root.update.install != "": UiButton { text: root.update.install; primary: true; clicked => { Actions.command("installUpdate"); } }
                                 UiButton { text: @tr("업데이트 확인"); enabled: !root.update.busy; clicked => { Actions.command("checkUpdate"); } } }
                             if !root.update.managed: Rule {}
                             if !root.update.managed: PrefToggle { icon: @image-url("icons/refresh.svg"); title: @tr("자동 업데이트"); subtitle: @tr("새 버전을 미리 받아 두고 설정 창을 닫으면 설치"); key: "autoUpdate"; checked: root.prefs.auto-update; }
+                            if !root.update.managed: Rule {}
+                            if !root.update.managed: PrefToggle { icon: @image-url("icons/tune.svg"); title: @tr("베타 버전 포함");
+                                subtitle: @tr("정식 출시 전 미리보기(beta) 버전도 업데이트 확인에 포함");
+                                key: "betaUpdates"; checked: root.prefs.beta-updates; }
                             if root.version-notes.length > 0: Rule {}
                             if root.version-notes.length > 0: VerticalLayout {
                                 SettingRow { icon: @image-url("icons/file.svg"); title: @tr("변경 내용"); subtitle: @tr("이 버전(v{})에서 바뀐 것", root.version);
@@ -538,8 +579,8 @@ export component SettingsView inherits Window {
                             SettingRow { icon: @image-url("icons/external.svg"); title: @tr("릴리스 노트"); subtitle: @tr("GitHub 릴리스 페이지");
                                 UiButton { text: @tr("열기"); label: @tr("GitHub 릴리스 보기"); clicked => { Actions.command("openRelease"); } } }
                         }
-                        if root.page == 4 && root.update-notes.length > 0: Group { title: @tr("새 버전 변경 내용"); Notes { lines: root.update-notes; } }
-                        if root.page == 4: Group {
+                        if root.page == 5 && root.update-notes.length > 0: Group { title: @tr("새 버전 변경 내용"); Notes { lines: root.update-notes; } }
+                        if root.page == 5: Group {
                             title: @tr("글꼴");
                             VerticalLayout {
                                 SettingRow {
@@ -553,7 +594,7 @@ export component SettingsView inherits Window {
                             }
                         }
                         // Slint 표시는 따로 한 패널에 가운데 (위아래 여백 같게)
-                        if root.page == 4: Group {
+                        if root.page == 5: Group {
                             title: @tr("UI 라이브러리");
                             HorizontalLayout { alignment: center;
                                 AboutSlint { width: 260px; height: self.min-height; }
@@ -590,7 +631,7 @@ export component SettingsView inherits Window {
                 private property <float> k: root.nav-group == group ? 1 : 0;
                 animate k { duration: Motion.pressed ? 200ms : 0ms; easing: ease-out; }
                 x: 10px; width: parent.width - 20px; height: 40px; border-radius: 8px; background: Theme.soft; opacity: self.k;
-                y: Theme.gap-m + 40px + 2px + Theme.gap-s + 2px + (group == 1 ? root.nav-at : group * 84px) + group * (12px + root.sidebar-progress * 22px);
+                y: Theme.gap-m + 40px + 2px + Theme.gap-s + 2px + (group == 0 ? root.nav-at0 : group == 1 ? root.nav-at1 : 5 * 42px) + group * (12px + root.sidebar-progress * 22px);
                 Rectangle { x: 0; width: 3px; height: 18px * (0.3 + 0.7 * parent.k); background: Theme.accent; border-radius: 2px; }
             }
             VerticalLayout {
@@ -620,17 +661,20 @@ export component SettingsView inherits Window {
                 }
                 Rectangle { height: Theme.gap-s; }
                 for name[i] in root.pages: VerticalLayout {
-                    if i == 1 || i == 4: Rectangle {
+                    if i == 2 || i == 5: Rectangle {
                         height: 12px + root.sidebar-progress * 22px;
-                        Text { x: 13px; y: 14px; opacity: root.sidebar-label-opacity; text: i == 1 ? @tr("설정") : @tr("기타");
+                        Text { x: 13px; y: 14px; opacity: root.sidebar-label-opacity; text: i == 2 ? @tr("설정") : @tr("기타");
                             color: Theme.faint; font-size: Theme.size-tiny; }
                     }
                     item := NavItem {
                         text: name; icon: root.icons[i]; active: root.page == i;
                         label-opacity: root.sidebar-label-opacity;
+                        // 사용량 기록이 꺼져 있으면 흐린 아이콘과 "꺼짐"
+                        muted: i == 1 && !History.on;
+                        badge: i == 1 && !History.on ? @tr("꺼짐") : "";
                         clicked => { root.page = i; }
                         // 알림을 끄면 알림 페이지와 같이 빗금
-                        if i == 2: BellIcon { x: 13px; on: root.prefs.notify; tint: item.tint; }
+                        if i == 3: BellIcon { x: 13px; on: root.prefs.notify; tint: item.tint; }
                     }
                 }
                 Rectangle { vertical-stretch: 1; }
@@ -670,13 +714,18 @@ export component SettingsView inherits Window {
             }
             HorizontalLayout {
                 alignment: end; spacing: Theme.gap-s;
-                UiButton { text: @tr("취소"); ghost: true; clicked => { Actions.confirm-cmd = ""; } }
+                UiButton { text: @tr("취소"); ghost: true; clicked => {
+                    if Actions.confirm-cmd == "confirmAlertDelete" { Actions.cancel-alert-delete(); }
+                    Actions.confirm-cmd = "";
+                } }
                 UiButton { text: Actions.confirm-cmd == "quit" ? @tr("종료")
                     : Actions.confirm-cmd == "resetSettings" || Actions.confirm-cmd == "resetPage" ? @tr("초기화")
+                    : Actions.confirm-cmd == "compactHistory" ? @tr("정리")
                     : @tr("삭제");
-                    danger: true; clicked => {
+                    danger: Actions.confirm-cmd != "compactHistory"; primary: Actions.confirm-cmd == "compactHistory"; clicked => {
                     if Actions.confirm-cmd == "quit" || Actions.confirm-cmd == "resetSettings" { Actions.command(Actions.confirm-cmd); }
                     else if Actions.confirm-cmd == "resetPage" { Actions.reset-page(Actions.confirm-id); }
+                    else if Actions.confirm-cmd == "confirmAlertDelete" { Actions.confirm-alert-delete(); }
                     else { Actions.account(Actions.confirm-cmd, Actions.confirm-id, ""); }
                     Actions.confirm-cmd = "";
                 } }

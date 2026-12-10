@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
+/// Retry-After가 없거나 0일 때 첫 대기. 기다리는 동안 같은 서버에 아무것도 묻지 않으면 대부분 이 안에 풀림
 const DEFAULT_DELAY: Duration = Duration::from_secs(5 * 60);
 const MAX_DELAY: Duration = Duration::from_secs(60 * 60);
 const RETRY_FILE: &str = "usage-retries.json";
@@ -167,6 +168,16 @@ pub(crate) fn is_running(account_id: &str) -> bool {
     STATE.lock().unwrap_or_else(|e| e.into_inner()).in_flight.contains(account_id)
 }
 
+/// 한 키의 요청 제한 대기와 연달아 받은 횟수를 지움.
+/// 같은 로그인으로 같은 서버에 묻는 다른 경로가 값을 받았을 때 (서버가 다시 답하므로 지난 대기는 근거가 없음)
+pub(crate) fn clear(key: &str) {
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    state.streaks.remove(key);
+    if state.deadlines.remove(key).is_some() {
+        state.persist(&config::config_dir());
+    }
+}
+
 pub(crate) fn forget(account_id: &str) {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let mut changed = false;
@@ -317,6 +328,22 @@ mod tests {
         assert!(third - time::now() < 310.0, "성공한 뒤에는 다시 5분부터");
         forget(id);
         assert_eq!(deadline(id), None);
+    }
+
+    #[test]
+    fn clearing_a_key_drops_its_wait_and_streak() {
+        let key = "retry-clear-test";
+        let first = run::<()>(key, || Err(UsageError::rate_limited(None)));
+        assert!(matches!(first, Err(UsageError::RateLimited(_))));
+        assert!(waiting(key));
+        clear(key);
+        assert!(!waiting(key));
+        assert_eq!(deadline(key), None);
+        let again = run::<()>(key, || Err(UsageError::rate_limited(None)));
+        let Err(UsageError::RateLimited(again)) = again else { panic!("{again:?}") };
+        assert!(again - time::now() < 310.0, "횟수도 지워져 다시 5분부터 (10분이 아님)");
+        clear("retry-clear-unknown");
+        forget(key);
     }
 
     #[test]

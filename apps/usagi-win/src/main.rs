@@ -99,7 +99,8 @@ fn main() {
             app::run(if from_autostart { app::Start::Autostart } else { app::Start::Installed });
         }
         Some(autostart::ARG) => app::run(app::Start::Autostart),
-        Some("--check-update") => match updater::check() {
+        // 설정의 베타 포함을 따름 (정하지 않았으면 베타 빌드만 베타 포함)
+        Some("--check-update") => match updater::check(usagi_core::update::beta_updates(&usagi_core::config::State::load())) {
             Ok(Some(r)) => println!("새 버전 v{} (지금 v{}) · {}", r.version, usagi_core::VERSION, r.page),
             Ok(None) => println!("최신 버전 (v{}) · {}", usagi_core::VERSION, updater::REPO),
             Err(e) => println!("확인 실패: {e} · {}", updater::REPO),

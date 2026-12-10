@@ -1,0 +1,926 @@
+// 사용량 기록 페이지. 꺼져 있으면 켜기 안내, 켜져 있으면 계정 → 그래프 고르기, 기간·사용량/남은 양, 요약 4개,
+// 선 그래프(마일스톤 표시, 끌어서 확대·눌러서 하루 보기), 최근 리셋 주기. 값은 본체가 계산해 보냄 (그래프 선·영역·빈칸 연결선·리셋 낙차는 그리기 명령 문자열로)
+// 머리줄의 [보관·정리] 단추: 보관 기간과 기록 파일 정리
+import { Theme, Motion, CenterItem, ClickTarget, UiButton, Segments, Toggle } from "style.slint";
+import { Actions, Brand, Dropdown, Fold, Panel, PopupFrame, RoundIcon, Caption, Hint, Section, Rule } from "components.slint";
+
+// 계정·그래프 고르기 한 칸 (provider는 계정만)
+export struct HistoryChoice { key: string, label: string, provider: string, has: bool }
+// 요약 한 칸: 이름, 값, 단위, 설명, 색(danger | warn | "")
+export struct HistoryKpi { label: string, value: string, unit: string, sub: string, tone: string }
+// 그래프 한 칸 (선의 점 하나): 설명, 평균·최고 % (남은 양으로 보면 평균·최저 남은 양), 값 있음, 한도 도달, 지금,
+// 아직 오지 않은 시간, 그 칸의 마일스톤 (줄마다 하나)
+// 그 칸에 든 한도 도달 점의 말풍선 (처음 닿은 시각, 없으면 "")
+export struct HistoryCell { tip: string, avg: float, peak: float, has: bool, hit: bool, now: bool, future: bool, mark: string, hit-tip: string }
+// 아래 눈금: 글자와 위치 (왼쪽 0 ~ 오른쪽 1)
+export struct HistoryTick { label: string, at: float }
+// 기록이 없는 구간 (0~1)
+export struct HistoryBand { from: float, to: float }
+// 최근 리셋 주기: 기간, 최고 사용률(남은 양이면 최저 남은 양), 한도 도달, 진행 중, 누르면 볼 기간("시작:끝"), 지금 보는 기간,
+// 그래프 위 구간 (0~1, 지금 보는 기간 밖이거나 모르면 -1)
+export struct HistoryCycle { period: string, peak: float, hit: bool, ongoing: bool, span: string, selected: bool, start-at: float, end-at: float }
+// 한도 도달 점: 주기마다 하나 (위치 0~1, 말풍선 글자)
+export struct HistoryHit { at: float, tip: string }
+// 마일스톤 세로선: 위치(0~1)와 종류 (reset 한도 리셋 | refill 리필권 사용 | coupon 쿠폰·크레딧 사용)
+export struct HistoryMark { at: float, kind: string }
+// 알림 기준선: 그래프 값(0~100), 글자, 80% 이상 사용 기준(주황), 알림 기준이 없어 넣은 기본 주의선
+export struct HistoryLine { at: float, label: string, warn: bool, default: bool }
+// 리셋 낙차의 점: 가로(0~1), 그래프 값(0~100), 채움(새 주기의 시작점) / 빈 점(끝난 주기의 마지막 값)
+export struct HistoryDot { x: float, value: float, filled: bool }
+
+export global History {
+    in property <bool> on;
+    // 저장된 기록 파일이 있음 (꺼져 있어도)
+    in property <bool> stored;
+    // 0 이번 주기 · 1 24시간 · 2 7일 · 3 30일 · 4 직접 지정 · 5 긴 기간 (보관 기간에 따라 90일 | 1년 | 전체)
+    in property <int> range: 1;
+    // 보관 기간: 0 30일 · 1 90일 · 2 1년 · 3 무제한
+    in property <int> retention;
+    // 기록 파일: 크기("1.72 MB"), 기록 점·마일스톤 수, 정리 뒤 크기, 줄어드는 양(글자), 정리로 지울 기록 수, 정리할 것이 있음
+    in property <string> storage-size;
+    in property <int> storage-points;
+    in property <int> storage-events;
+    in property <string> storage-after;
+    in property <string> storage-saved;
+    in property <int> storage-removed;
+    in property <bool> storage-can-compact;
+    // 그래프 틀을 알아서 끌어 확대할 수 있음 (시각은 본체가 보낸 f64 그대로 Rust에 둠)
+    in property <bool> zoomable;
+    // 끌거나 눌러 직접 지정이 되기 전의 기간 키 (없으면 "")
+    in property <string> zoom-back;
+    // 남은 양으로 보기 (기본 사용량)
+    in property <bool> left;
+    in property <string> account;
+    // 고른 계정의 공급자 (리필권·쿠폰 표시는 Claude·Codex만)
+    in property <string> provider;
+    in property <string> meter;
+    in property <[HistoryChoice]> accounts;
+    in property <[HistoryChoice]> meters;
+    // 고르기 단추마다 잰 글자 폭 (본체가 단추 수만큼 0으로 채워 두고, 화면이 재서 채움: 단추 수 제한 없음)
+    in-out property <[length]> account-widths;
+    in-out property <[length]> meter-widths;
+    in property <bool> has-data;
+    // 값이 없을 때 그래프 가운데 글자
+    in property <string> empty;
+    // 그래프 기간 (오늘 오후 1시 ~ 지금)
+    in property <string> span;
+    in property <[HistoryKpi]> kpis;
+    in property <[HistoryCell]> samples;
+    in property <[HistoryTick]> ticks;
+    in property <[HistoryBand]> gaps;
+    // 이번 주기에서 지금 위치 (없으면 -1)
+    in property <float> now-at: -1;
+    // 선 그래프 (가로 = 점 수, 세로 0~100): 선, 아래 영역, 빈칸을 잇는 점선
+    in property <string> line;
+    in property <string> area;
+    in property <string> bridge;
+    // 리셋에서 끊긴 선: 끝난 주기의 마지막 값에서 기준선(사용량 0%·남은 양 100%)까지 내려오는 점선과 양 끝 점
+    in property <string> drops;
+    in property <[HistoryDot]> drop-dots;
+    in property <[HistoryMark]> markers;
+    in property <[HistoryLine]> alert-lines;
+    in property <[HistoryCycle]> cycles;
+    // 한도 도달 점 (주기마다 첫 도달 하나)
+    in-out property <[HistoryHit]> hits;
+    // 최고 사용률(남은 양이면 최저 남은 양)의 위치(0~1)와 값(0~100). 모르면 -1
+    in-out property <float> peak-at: -1;
+    in-out property <float> peak-val: -1;
+    // 마우스를 올린 것과 같은 그래프 표시를 강조: "" | reset | refill | coupon (마일스톤) | alerts (알림 기준선) | peak (최고 사용률) | hit (한도 도달)
+    in-out property <string> highlight-kind;
+    // 마우스를 올린 리셋 주기의 그래프 구간 (0~1, 없으면 -1)
+    in-out property <float> highlight-from: -1;
+    in-out property <float> highlight-to: -1;
+    // 마일스톤 표시 (기본 모두 켜짐): 한도 리셋, 리필권 사용, 쿠폰·크레딧 사용, 알림 기준선
+    in property <bool> ms-reset: true;
+    in property <bool> ms-refill: true;
+    in property <bool> ms-coupon: true;
+    in property <bool> ms-alerts: true;
+    // 직접 지정 고르기: 날짜(오늘부터 30일 전까지), 시작 시각(0~23시), 끝 시각(1~24시), 지금 고른 칸 (끝 시각은 1~24)
+    in property <[string]> days;
+    in property <[string]> start-hours;
+    in property <[string]> end-hours;
+    in property <int> from-day;
+    in property <int> from-hour;
+    in property <int> to-day;
+    in property <int> to-hour: 24;
+    public pure function tone(t: string) -> color {
+        return t == "danger" ? Theme.danger : t == "warn" ? Theme.warn : Theme.ink;
+    }
+    // 점 색: 한도 도달 빨강, 80% 이상 사용(남은 양 20% 이하) 주황
+    public pure function level(value: float, hit: bool) -> color {
+        return hit ? Theme.danger : (self.left ? value <= 20 : value >= 80) ? Theme.warn : Theme.accent;
+    }
+    // 마일스톤 색: 한도 리셋 초록, 리필권 주황, 쿠폰·크레딧 보라
+    public pure function mark-color(kind: string) -> color {
+        return kind == "reset" ? Theme.good : kind == "refill" ? Theme.warn : Theme.violet;
+    }
+    public pure function logo(provider: string) -> image { return Brand.logo(provider); }
+    public pure function brand(provider: string) -> color { return Brand.tint(provider); }
+    // 마일스톤·알림 기준선 강조: 다른 것을 강조 중이면 흐리게
+    public pure function dimmed(kind: string) -> bool {
+        return self.highlight-kind != "" && self.highlight-kind != kind;
+    }
+    // 긴 기간 칸의 이름과 키 (보관 기간 30일이면 없음)
+    public pure function long-name() -> string {
+        return self.retention == 1 ? @tr("90일") : self.retention == 2 ? @tr("1년") : @tr("전체");
+    }
+    public pure function long-key() -> string {
+        return self.retention == 1 ? "90d" : self.retention == 2 ? "1y" : "all";
+    }
+}
+
+// 머리줄 스위치: 기록 중이면 초록 점과 글자
+export component RecordSwitch inherits HorizontalLayout {
+    in property <bool> compact;
+    spacing: Theme.gap-s;
+    if History.on: CenterItem { Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.good; } }
+    if History.on && !root.compact: CenterItem { Text { text: @tr("기록 중"); color: Theme.sub; font-size: Theme.size-small; } }
+    CenterItem { Toggle { label: @tr("사용량 기록"); checked: History.on; clicked => { Actions.pref("history", History.on ? "false" : "true"); } } }
+}
+
+// 머리줄 [보관·정리] 단추: 저장된 크기를 보여 주고, 누르면 보관 기간·정리 미리 보기·정리·전체 삭제 팝업
+export component StorageButton inherits Rectangle {
+    in property <bool> compact;
+    private property <string> title: History.stored && History.storage-size != "" ? @tr("{} · 정리", History.storage-size) : @tr("보관·정리");
+    // 지울 기록이 있음 (보관 기간을 줄이면 확인)
+    private property <bool> has-records: History.stored || History.storage-points > 0 || History.storage-events > 0;
+    pure function retention-key(i: int) -> string { return i == 0 ? "30d" : i == 1 ? "90d" : i == 2 ? "1y" : "all"; }
+    width: button.preferred-width; height: button.preferred-height;
+    button := UiButton { text: root.compact ? "" : root.title; icon: @image-url("icons/file.svg"); label: @tr("기록 보관 및 정리");
+        clicked => { Actions.command("storagePreview"); pop.show(); } }
+    // 단추 오른쪽 끝에 맞춰 아래로 펼침 (pending을 팝업 본문에 두어 바깥 클릭으로 닫혀도 확인 상태가 남지 않음)
+    pop := PopupWindow {
+        close-policy: close-on-click-outside;
+        x: root.width - self.width; y: root.height + 6px; width: 360px; height: content.preferred-height;
+        PopupFrame {
+            dismiss => { pop.close(); }
+            content := VerticalLayout {
+                property <int> pending: -1;
+                padding-left: 16px; padding-right: 12px; padding-top: 14px; padding-bottom: 16px; spacing: 14px;
+                HorizontalLayout { spacing: 10px;
+                    VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 4px;
+                        Caption { text: @tr("기록 보관 및 정리"); font-size: 14.5px; font-weight: 600; }
+                        Hint { text: History.stored && History.storage-size != "" ? @tr("현재 {} 저장됨 ({}개 기록)", History.storage-size, History.storage-points)
+                            : History.stored ? @tr("저장된 기록 있음") : @tr("저장된 기록 없음"); wrap: word-wrap; }
+                    }
+                    RoundIcon { size: 28px; radius: 8px; icon: @image-url("icons/x.svg"); tint: Theme.faint; label: @tr("닫기"); clicked => { pop.close(); } }
+                }
+                VerticalLayout { spacing: 6px; padding-right: 4px;
+                    Hint { text: @tr("보관 기간"); }
+                    // 30일 < 90일 < 1년 < 무제한. 같거나 긴 기간은 바로, 짧은 기간은 기록이 있으면 아래에서 확인한 뒤
+                    Segments { options: [@tr("30일"), @tr("90일"), @tr("1년"), @tr("무제한")]; index: content.pending >= 0 ? content.pending : History.retention;
+                        selected(i) => {
+                            if i < History.retention && root.has-records {
+                                content.pending = i;
+                            } else {
+                                content.pending = -1;
+                                Actions.pref("historyRetention", root.retention-key(i));
+                                Actions.command("storagePreview");
+                            }
+                        } }
+                    Hint { text: @tr("30일 지난 기록은 일별로 자동 축약"); wrap: word-wrap; }
+                    if content.pending >= 0: Rectangle {
+                        background: Theme.warn.with-alpha(Theme.dark ? 0.16 : 0.1); border-radius: 8px; border-width: 1px; border-color: Theme.warn.with-alpha(0.45);
+                        height: confirm.preferred-height;
+                        confirm := VerticalLayout { padding: 10px; spacing: 8px;
+                            Text { text: @tr("보관 기간을 줄이면 그보다 오래된 기록은 다음 정리 때 영구 삭제"); color: Theme.ink; font-size: Theme.size-small; wrap: word-wrap; }
+                            HorizontalLayout { alignment: end; spacing: Theme.gap-s;
+                                UiButton { small: true; ghost: true; text: @tr("취소"); clicked => { content.pending = -1; } }
+                                UiButton { small: true; danger: true; text: @tr("변경");
+                                    clicked => {
+                                        Actions.pref("historyRetention", root.retention-key(content.pending));
+                                        Actions.command("storagePreview");
+                                        content.pending = -1;
+                                    } }
+                            }
+                        }
+                    }
+                }
+                // 정리 미리 보기: 지금 크기 → 정리 뒤 크기, 줄어드는 양
+                if History.stored && History.storage-size != "" && History.storage-after != "": Rectangle {
+                    background: Theme.raised; border-radius: 10px; border-width: 1px; border-color: Theme.line;
+                    height: preview.preferred-height;
+                    preview := VerticalLayout { padding: 12px; spacing: 4px;
+                        HorizontalLayout { spacing: Theme.gap-s;
+                            Hint { text: @tr("현재 → 정리 후"); wrap: no-wrap; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Caption { text: History.storage-size + " → " + History.storage-after; font-weight: 600; wrap: no-wrap; }
+                        }
+                        if History.storage-saved != "": Text { text: History.storage-saved; horizontal-alignment: right; font-size: Theme.size-small; font-weight: 600;
+                            color: History.storage-can-compact ? Theme.good : Theme.faint; }
+                    }
+                }
+                // 미리 보기 계산 중 (같은 상자 자리를 잡아 두어 팝업 높이가 흔들리지 않음)
+                if History.stored && History.storage-after == "": Rectangle {
+                    background: Theme.raised; border-radius: 10px; border-width: 1px; border-color: Theme.line;
+                    height: waiting.preferred-height;
+                    waiting := VerticalLayout { padding: 12px;
+                        Hint { text: @tr("정리 가능 용량 계산 중…"); wrap: no-wrap; vertical-alignment: center; }
+                    }
+                }
+                HorizontalLayout { alignment: end; spacing: Theme.gap-s; padding-right: 4px;
+                    UiButton { text: @tr("전체 삭제"); danger: true; enabled: History.stored;
+                        clicked => {
+                            pop.close();
+                            Actions.ask("clearHistory", "", @tr("사용량 기록 삭제 확인"),
+                                History.storage-size != "" ? @tr("이 PC에 저장된 사용량 기록({})을 모두 삭제. 기록 켜기·끄기 설정은 유지", History.storage-size)
+                                : @tr("이 PC에 저장된 사용량 기록을 모두 삭제. 기록 켜기·끄기 설정은 유지"));
+                        } }
+                    UiButton { text: @tr("정리 실행"); primary: true; enabled: History.storage-can-compact;
+                        clicked => {
+                            pop.close();
+                            Actions.ask("compactHistory", "", @tr("사용량 기록 정리 확인"),
+                                @tr("현재 {} → {} ({}). 오래된·중복 기록을 정리", History.storage-size, History.storage-after, History.storage-saved));
+                        } }
+                }
+            }
+        }
+    }
+}
+
+component FeatureChip inherits Rectangle {
+    in property <string> text;
+    height: 28px; border-radius: 14px; background: Theme.raised; border-width: 1px; border-color: Theme.line;
+    HorizontalLayout { padding-left: 10px; padding-right: 12px; spacing: 6px;
+        CenterItem { Image { width: 14px; height: 14px; source: @image-url("icons/check.svg"); colorize: Theme.good; } }
+        Text { text: root.text; color: Theme.sub; font-size: Theme.size-small; vertical-alignment: center; }
+    }
+}
+
+// 꺼져 있을 때: 무엇을 저장하는지와 켜기 단추
+component OffPanel inherits Panel {
+    in property <bool> small;
+    inset: 32px; gap: 10px;
+    HorizontalLayout { alignment: center;
+        Rectangle { width: 56px; height: 56px; border-radius: 28px; background: Theme.soft;
+            Image { x: 14px; y: 14px; width: 28px; height: 28px; source: @image-url("icons/history.svg"); colorize: Theme.accent; }
+        }
+    }
+    Rectangle { height: 4px; }
+    Caption { text: @tr("사용량 기록 꺼짐"); font-size: Theme.size-section; font-weight: 600; horizontal-alignment: center; }
+    Hint { text: @tr("켜면 확인한 사용률을 이 PC에 저장하고 시간대별 추이, 최고·평균 사용률, 한도 도달 횟수를 표시"); horizontal-alignment: center; }
+    Hint { text: @tr("usAgI가 켜져 있는 동안만 기록 · 계정 번호, 그래프 이름, 사용률, 리셋 시각, 리필권·쿠폰·크레딧 사용량만 저장"); horizontal-alignment: center; }
+    Rectangle { height: 4px; }
+    if !root.small: HorizontalLayout { alignment: center; spacing: Theme.gap-s;
+        FeatureChip { text: @tr("기간별 추이·구간 확대"); }
+        FeatureChip { text: @tr("최고·평균 사용률"); }
+        FeatureChip { text: @tr("한도 도달 횟수"); }
+        FeatureChip { text: @tr("이 PC에만 저장"); }
+    }
+    if root.small: VerticalLayout { spacing: Theme.gap-s;
+        HorizontalLayout { alignment: center; spacing: Theme.gap-s;
+            FeatureChip { text: @tr("기간별 추이·구간 확대"); }
+            FeatureChip { text: @tr("최고·평균 사용률"); }
+        }
+        HorizontalLayout { alignment: center; spacing: Theme.gap-s;
+            FeatureChip { text: @tr("한도 도달 횟수"); }
+            FeatureChip { text: @tr("이 PC에만 저장"); }
+        }
+    }
+    Rectangle { height: 8px; }
+    HorizontalLayout { alignment: center;
+        UiButton { text: @tr("기록 시작"); primary: true; clicked => { Actions.pref("history", "true"); } }
+    }
+    if History.stored: Hint { text: @tr("이전 기록 보관 중 · 다시 켜면 이어서 표시"); horizontal-alignment: center; }
+}
+
+// 계정·그래프 고르기 단추. 계정: 32px, 로고 + 이름 (글자 밖 폭 44px), 그래프(compact): 28px 작은 글자 (글자 밖 폭 24px)
+component FilterPill inherits ClickTarget {
+    in property <string> text;
+    in property <string> provider;
+    in property <bool> active;
+    in property <bool> compact;
+    // 기록이 없는 계정
+    in property <bool> faded;
+    label: root.text;
+    accessible-checkable: true; accessible-checked: root.active;
+    height: root.compact ? 28px : 32px; border-radius: root.compact ? 14px : 8px; border-width: 1px;
+    border-color: root.focused ? Theme.accent : root.active ? Theme.accent.with-alpha(root.compact ? 0.45 : 0.7) : root.compact ? transparent : Theme.line;
+    background: root.active ? Theme.soft : root.hovered ? Theme.track : root.compact ? Theme.segment : Theme.raised;
+    animate background, border-color { duration: 150ms; }
+    HorizontalLayout {
+        padding-left: root.compact ? 12px : 10px; padding-right: 12px; spacing: 6px;
+        if !root.compact: CenterItem { Image { width: 16px; height: 16px; source: History.logo(root.provider); colorize: History.brand(root.provider);
+            opacity: root.faded && !root.active ? 0.5 : 1; } }
+        Text { text: root.text; font-size: root.compact ? Theme.size-small : Theme.size-body; vertical-alignment: center; accessible-role: none;
+            font-weight: root.active ? 600 : 500;
+            color: root.compact ? (root.active ? Theme.accent : Theme.sub) : root.active ? Theme.ink : root.faded ? Theme.faint : Theme.sub; }
+    }
+}
+
+// 고르기 단추들: 폭에 들어가는 만큼 한 줄에, 넘치면 다음 줄
+component PillRows inherits Rectangle {
+    in property <[HistoryChoice]> items;
+    in property <string> current;
+    in property <length> room;
+    in property <bool> compact;
+    // 단추마다 글자 폭 (단추 수만큼의 칸, History.*-widths와 연결). 아직 재지 않은 칸은 가장 긴 글자 폭으로 계산
+    in-out property <[length]> widths;
+    callback picked(string);
+    // 단추의 글자 밖 폭 (FilterPill과 같게): 계정은 여백 10 + 로고 16 + 간격 6 + 여백 12, 그래프는 여백 12 + 12
+    private property <[int]> starts: Actions.pill-rows(root.widths, root.items.length, measure.preferred-width, root.compact ? 24px : 44px, root.room, 6px);
+    height: rows.preferred-height;
+    // 글자 폭 재기 (보이지 않고 자리도 차지하지 않음). 굵기도 단추와 같게 (고른 단추의 굵은 글자)
+    Rectangle { x: 0; y: 0; width: 0px; height: 0px; clip: true; visible: false;
+        measure := VerticalLayout { for item[i] in root.items: Text {
+            property <length> w: self.preferred-width;
+            text: item.label; font-size: root.compact ? Theme.size-small : Theme.size-body; font-weight: 600;
+            init => { root.widths[i] = self.w; }
+            changed w => { root.widths[i] = self.w; }
+        } }
+    }
+    rows := VerticalLayout { x: 0; y: 0; width: parent.width; height: self.preferred-height; spacing: 6px; alignment: start;
+        for row in max(0, root.starts.length - 1): HorizontalLayout { alignment: start; spacing: 6px;
+            for col in root.starts[row + 1] - root.starts[row]: FilterPill {
+                property <int> at: root.starts[row] + col;
+                compact: root.compact;
+                text: root.items[self.at].label; provider: root.items[self.at].provider;
+                active: root.items[self.at].key == root.current; faded: !root.items[self.at].has;
+                clicked => { root.picked(root.items[self.at].key); }
+            }
+        }
+    }
+}
+
+// 계정 줄과 그래프 줄: 이름 칸(64px)은 둘 다 왼쪽 맞춤, 두 줄 사이 가는 선
+component SourcePanel inherits Panel {
+    in property <length> room;
+    private property <length> label-width: 64px;
+    private property <length> pill-room: root.room - 2 * Theme.gap-l - root.label-width - Theme.gap-m;
+    inset: Theme.gap-l; inset-y: 14px; gap: 12px;
+    HorizontalLayout { spacing: Theme.gap-m;
+        VerticalLayout { width: root.label-width; padding-top: 7px; alignment: start;
+            Hint { text: @tr("계정"); wrap: no-wrap; overflow: elide; }
+        }
+        PillRows { horizontal-stretch: 1; items: History.accounts; current: History.account; widths <=> History.account-widths;
+            room: root.pill-room;
+            picked(key) => { Actions.pref("historyAccount", key); } }
+    }
+    if History.meters.length > 0: Rule {}
+    if History.meters.length > 0: HorizontalLayout { spacing: Theme.gap-m;
+        VerticalLayout { width: root.label-width; padding-top: 5px; alignment: start;
+            Hint { text: @tr("그래프"); wrap: no-wrap; overflow: elide; }
+        }
+        PillRows { horizontal-stretch: 1; compact: true; items: History.meters; current: History.meter; widths <=> History.meter-widths;
+            room: root.pill-room;
+            picked(key) => { Actions.pref("historyMeter", key); } }
+    }
+}
+
+component KpiCard inherits Rectangle {
+    in property <HistoryKpi> kpi;
+    // 마우스를 올리면 그래프에서 강조할 것 (peak | hit, 없으면 "")
+    in property <string> kind;
+    private property <bool> pointed: root.kind != "" && area.has-hover;
+    // 강조를 건 종류 (칸 종류가 바뀌어도 그 강조를 지울 수 있게)
+    private property <string> lit-kind;
+    changed pointed => {
+        if root.pointed {
+            root.lit-kind = root.kind; History.highlight-kind = root.kind;
+        } else {
+            if History.highlight-kind == root.lit-kind { History.highlight-kind = ""; }
+            root.lit-kind = "";
+        }
+    }
+    changed kind => {
+        if root.lit-kind != "" && History.highlight-kind == root.lit-kind { History.highlight-kind = root.pointed ? root.kind : ""; }
+        root.lit-kind = root.pointed ? root.kind : "";
+    }
+    background: Theme.card; border-radius: 12px; border-width: 1px;
+    border-color: root.pointed ? (root.kind == "hit" ? Theme.danger : Theme.accent).with-alpha(0.55) : Theme.line;
+    animate border-color { duration: 120ms; }
+    area := TouchArea { mouse-cursor: default; }
+    VerticalLayout { padding-left: Theme.gap-l; padding-right: Theme.gap-m; padding-top: 14px; padding-bottom: 14px; spacing: 4px; alignment: center;
+        Text { text: root.kpi.label; color: Theme.faint; font-size: Theme.size-small; overflow: elide; }
+        HorizontalLayout { spacing: 3px; alignment: start;
+            Text { text: root.kpi.value; color: History.tone(root.kpi.tone); font-size: 26px; font-weight: 600; overflow: elide; vertical-alignment: bottom; }
+            if root.kpi.unit != "": VerticalLayout { alignment: end; padding-bottom: 4px;
+                Text { text: root.kpi.unit; color: Theme.sub; font-size: Theme.size-row; }
+            }
+        }
+        Text { text: root.kpi.sub; color: Theme.faint; font-size: Theme.size-tiny; overflow: elide; }
+    }
+}
+
+// 요약 4개: 넓으면 한 줄, 좁으면 2×2
+component KpiGrid inherits Rectangle {
+    in property <bool> stacked;
+    private property <length> gap: Theme.gap-m;
+    private property <length> card-height: 100px;
+    private property <int> per-row: root.stacked ? 2 : 4;
+    private property <length> card-width: (root.width - (root.per-row - 1) * root.gap) / root.per-row;
+    height: root.stacked ? 2 * root.card-height + root.gap : root.card-height;
+    for item[i] in History.kpis: KpiCard {
+        kpi: item; width: root.card-width; height: root.card-height;
+        // 첫 칸 최고 사용률(최저 남은 양), 셋째 칸 한도 도달 (이번 주기 보기에는 없음)
+        kind: i == 0 ? "peak" : i == 2 && History.range != 0 ? "hit" : "";
+        x: mod(i, root.per-row) * (root.card-width + root.gap);
+        y: floor(i / root.per-row) * (root.card-height + root.gap);
+    }
+}
+
+// 범례 한 칸: 선(실선·점선)·칸 모양 + 글자
+component LegendItem inherits HorizontalLayout {
+    in property <string> text;
+    in property <color> color;
+    // 0 실선, 1 점선, 2 칸, 3 점
+    in property <int> kind;
+    spacing: 6px;
+    CenterItem {
+        Rectangle { width: root.kind == 3 ? 8px : 16px; height: root.kind == 2 ? 10px : root.kind == 3 ? 8px : 2px;
+            border-radius: root.kind == 2 ? 2px : root.kind == 3 ? 4px : 1px; background: root.kind == 1 ? transparent : root.color;
+            if root.kind == 1: HorizontalLayout { spacing: 2px;
+                Rectangle { background: root.color; } Rectangle { background: root.color; } Rectangle { background: root.color; }
+            }
+        }
+    }
+    Text { text: root.text; color: Theme.faint; font-size: Theme.size-tiny; vertical-alignment: center; }
+}
+
+// 그래프: 세로 0~100% (사용량, 또는 남은 양), 가로는 고정 눈금. 마일스톤 세로선, 알림 기준선, 리셋 낙차.
+// 마우스를 올린 칸의 시각·최고(최저)·평균·한도 도달·마일스톤
+component HistoryChart inherits Rectangle {
+    in property <bool> small;
+    private property <length> axis: 40px;
+    private property <length> top: 10px;
+    private property <length> plot-height: root.small ? 180px : 220px;
+    private property <length> plot-width: max(1px, root.width - root.axis - 4px);
+    private property <int> count: History.samples.length;
+    private property <length> pitch: root.count > 0 ? root.plot-width / root.count : 1px;
+    private property <int> hover: touch.has-hover && root.count > 0 ? clamp(floor(touch.mouse-x / root.pitch), 0, root.count - 1) : -1;
+    private property <HistoryCell> cell: History.samples[root.hover];
+    // 끌어서 확대: 누른 곳과 지금 마우스 (그래프 안 x). 바깥으로 나가면 표시를 멈추고 놓아도 취소
+    private property <bool> dragging;
+    private property <bool> drag-outside;
+    private property <length> drag-start-x;
+    private property <length> drag-now-x;
+    private property <bool> selecting: root.dragging && !root.drag-outside && abs(root.drag-now-x - root.drag-start-x) >= 4px;
+    private property <bool> pointing: root.hover >= 0 && !root.cell.future && !root.dragging;
+    // 눈금 글자가 좁게 붙으면 하나 걸러 (오른쪽 끝은 항상)
+    private property <bool> thin: History.ticks.length > 1 && root.plot-width / (History.ticks.length - 1) < 52px;
+    // 기간·계정·그래프·사용량/남은 양을 바꾸면 선이 왼쪽부터 그려짐 (직접 지정은 시작·끝을 바꿔도). 끌던 것은 취소
+    private property <string> custom-span: History.range == 4 ? History.from-day + ":" + History.from-hour + "-" + History.to-day + ":" + History.to-hour : "";
+    private property <string> key: History.range + "|" + root.custom-span + "|" + History.account + "|" + History.meter + "|" + (History.left ? "r" : "u");
+    private property <bool> revealing;
+    private property <float> reveal: 1;
+    animate reveal { duration: root.revealing ? 220ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    changed key => { root.dragging = false; root.drag-outside = false; root.revealing = false; root.reveal = 0; root.revealing = true; root.reveal = 1; }
+    height: root.top + root.plot-height + 26px;
+
+    // 세로축 글자
+    for v in [100, 75, 50, 25, 0]: Text {
+        x: 0; width: root.axis - 8px; y: root.top + (1 - v / 100) * root.plot-height - self.height / 2;
+        text: v + "%"; color: Theme.faint; font-size: Theme.size-tiny; horizontal-alignment: right;
+    }
+    plot := Rectangle {
+        x: root.axis; y: root.top; width: root.plot-width; height: root.plot-height;
+        background: Theme.raised;
+        // 기록이 없는 구간 (앱이 꺼져 있었거나 값을 받지 못함): 앞뒤 점 가운데까지
+        for band in History.gaps: Rectangle {
+            x: band.from * parent.width; y: 0; width: max(1px, (band.to - band.from) * parent.width); height: parent.height;
+            background: Theme.track;
+        }
+        // 눈금 세로선
+        for tick in History.ticks: Rectangle {
+            x: clamp(tick.at * parent.width, 0px, parent.width - 1px); y: 0; width: 1px; height: parent.height;
+            background: Theme.line;
+        }
+        // 가로 기준선 25·50·75·100% (점선 Path 대신 사각형: 소프트웨어 렌더러에서 가벼움)
+        for v in [100, 75, 50, 25]: Rectangle {
+            x: 0; y: (1 - v / 100) * parent.height; width: parent.width; height: 1px;
+            background: Theme.line2.with-alpha(0.55);
+        }
+        // 알림 기준선 (켜 둔 사용량 알림 기준, 없으면 80% 주의선. 남은 양이면 100 - 기준)
+        // 마우스를 그 선 가까이 올리거나 [알림 기준선] 칩에 올리면 굵게
+        for line in History.alert-lines: alert-line := Rectangle {
+            property <bool> near: touch.has-hover && abs(touch.mouse-y - (1 - line.at / 100) * parent.height) <= 5px;
+            property <bool> lit: self.near || History.highlight-kind == "alerts";
+            x: 0; y: (1 - line.at / 100) * parent.height - 1px; width: parent.width; height: 2px;
+            opacity: History.dimmed("alerts") ? 0.22 : 1;
+            animate opacity { duration: 120ms; }
+            Rectangle {
+                x: 0; y: (parent.height - self.height) / 2; width: parent.width; height: alert-line.lit ? 2px : 1px;
+                background: (line.warn ? Theme.warn : Theme.accent).with-alpha(alert-line.lit ? 1 : 0.72);
+            }
+            if !line.default: Text {
+                x: parent.width - self.preferred-width - 4px; y: line.at > 90 ? 4px : -self.preferred-height - 1px;
+                text: line.label; font-size: Theme.size-tiny; color: line.warn ? Theme.warn : Theme.accent; font-weight: alert-line.lit ? 600 : 400;
+            }
+        }
+        // 마우스를 올린 리셋 주기의 구간
+        if History.highlight-from >= 0 && History.highlight-to > History.highlight-from: Rectangle {
+            x: History.highlight-from * parent.width; y: 0; width: max(2px, (History.highlight-to - History.highlight-from) * parent.width); height: parent.height;
+            background: Theme.accent.with-alpha(0.13);
+            Rectangle { x: 0; y: 0; width: parent.width; height: 2px; background: Theme.accent; }
+        }
+        // 선 그래프: 아래 영역 + 빈칸을 잇는 점선 + 선 + 리셋 낙차. 왼쪽부터 그려지며 나타남
+        if History.samples.length > 0: Rectangle {
+            x: 0; y: 0; width: parent.width * root.reveal; height: parent.height; clip: true;
+            if History.area != "": Path {
+                x: 0; y: 0; width: plot.width; height: plot.height;
+                viewbox-width: History.samples.length; viewbox-height: 100; fit: fill;
+                commands: History.area;
+                fill: @linear-gradient(180deg, Theme.accent.with-alpha(0.24) 0%, Theme.accent.with-alpha(0.03) 100%);
+            }
+            if History.bridge != "": Path {
+                x: 0; y: 0; width: plot.width; height: plot.height;
+                viewbox-width: History.samples.length; viewbox-height: 100; fit: fill;
+                commands: History.bridge;
+                stroke: Theme.faint.with-alpha(0.8); stroke-width: 1.5px; stroke-dash-array: [4px, 4px];
+            }
+            if History.drops != "": Path {
+                x: 0; y: 0; width: plot.width; height: plot.height;
+                viewbox-width: History.samples.length; viewbox-height: 100; fit: fill;
+                commands: History.drops;
+                stroke: Theme.accent.with-alpha(0.55); stroke-width: 1.3px; stroke-dash-array: [2px, 2px];
+            }
+            if History.line != "": Path {
+                x: 0; y: 0; width: plot.width; height: plot.height;
+                viewbox-width: History.samples.length; viewbox-height: 100; fit: fill;
+                commands: History.line;
+                stroke: Theme.accent; stroke-width: 2px; stroke-line-join: round; stroke-line-cap: round;
+            }
+            for dot in History.drop-dots: Rectangle {
+                width: 6px; height: 6px; border-radius: 3px;
+                x: dot.x * plot.width - 3px; y: (1 - dot.value / 100) * plot.height - 3px;
+                background: dot.filled ? Theme.accent : Theme.card; border-width: dot.filled ? 0px : 1.5px; border-color: Theme.accent;
+            }
+        }
+        // 한도 도달: 주기마다 처음 닿은 곳에 빨간 점 하나 (사용량은 맨 위, 남은 양은 맨 아래).
+        // [한도 도달] 요약에 마우스를 올리면 점 둘레에 고리
+        for hit in History.hits: hit-dot := Rectangle {
+            property <bool> lit: History.highlight-kind == "hit";
+            x: hit.at * parent.width - 4px; y: History.left ? parent.height - 5px : -3px; width: 8px; height: 8px;
+            opacity: root.reveal;
+            if hit-dot.lit: Rectangle { x: -6px; y: -6px; width: 20px; height: 20px; border-radius: 10px;
+                background: Theme.danger.with-alpha(0.16); border-width: 1.5px; border-color: Theme.danger.with-alpha(0.55); }
+            Rectangle { border-radius: 4px; background: Theme.danger; border-width: 1.5px; border-color: Theme.card; }
+        }
+        // 최고 사용률(최저 남은 양): 그 요약에 마우스를 올리면 그 자리에 고리와 점
+        if History.highlight-kind == "peak" && History.peak-at >= 0 && History.peak-val >= 0: Rectangle {
+            x: History.peak-at * parent.width - 5px; y: (1 - History.peak-val / 100) * (parent.height - 2px) + 1px - 5px; width: 10px; height: 10px;
+            Rectangle { x: -7px; y: -7px; width: 24px; height: 24px; border-radius: 12px;
+                background: Theme.accent.with-alpha(0.16); border-width: 1.5px; border-color: Theme.accent.with-alpha(0.55); }
+            Rectangle { border-radius: 5px; background: History.level(History.peak-val, false); border-width: 2px; border-color: Theme.card; }
+        }
+        // 마일스톤: 가는 점선 + 위쪽 작은 점 (한도 리셋 초록, 리필권 주황, 쿠폰·크레딧 보라)
+        // 마일스톤 칩에 마우스를 올리면 같은 종류만 굵고 진하게, 나머지는 흐리게
+        for mark in History.markers: marker := Rectangle {
+            property <bool> lit: History.highlight-kind == mark.kind;
+            property <float> fade: History.dimmed(mark.kind) ? 0.22 : 1;
+            animate fade { duration: 120ms; }
+            x: mark.at * parent.width - 2px; y: 0; width: 4px; height: parent.height;
+            opacity: root.reveal * self.fade;
+            Path {
+                x: 0; y: 0; width: 4px; height: parent.height;
+                viewbox-width: 4; viewbox-height: 100; fit: fill;
+                commands: "M 2 0 L 2 100";
+                stroke: History.mark-color(mark.kind).with-alpha(marker.lit ? 1 : 0.85); stroke-width: marker.lit ? 2.2px : 1.2px; stroke-dash-array: [3px, 3px];
+            }
+            Rectangle {
+                width: marker.lit ? 8px : 6px; height: self.width; border-radius: self.width / 2;
+                x: 2px - self.width / 2; y: -self.width / 2; background: History.mark-color(mark.kind);
+                animate width { duration: 120ms; easing: ease-out; }
+            }
+        }
+        // 이번 주기에서 지금 위치
+        if History.now-at >= 0: Rectangle {
+            x: History.now-at * parent.width; y: 0; width: 1px; height: parent.height;
+            background: Theme.accent.with-alpha(0.55);
+            Text { x: 4px; y: 3px; text: @tr("지금"); color: Theme.accent; font-size: Theme.size-tiny; }
+        }
+        // 마우스 위치: 세로선과 값 위의 점
+        if root.pointing: Rectangle {
+            x: (root.hover + 0.5) * root.pitch; y: 0; width: 1px; height: parent.height;
+            background: Theme.line-hot;
+        }
+        if root.pointing && root.cell.has: Rectangle {
+            width: 10px; height: 10px; border-radius: 5px;
+            x: (root.hover + 0.5) * root.pitch - 5px; y: (1 - root.cell.peak / 100) * (parent.height - 2px) + 1px - 5px;
+            background: Theme.card; border-width: 2px; border-color: History.level(root.cell.peak, root.cell.hit);
+        }
+        if !History.has-data && History.empty != "": Text {
+            x: Theme.gap-l; width: parent.width - 2 * Theme.gap-l; y: (parent.height - self.height) / 2;
+            text: History.empty; color: Theme.faint; font-size: Theme.size-small; horizontal-alignment: center; wrap: word-wrap;
+        }
+        // 끌어서 고른 구간과 실시간 시작·끝 시각 배지
+        if root.selecting: Rectangle {
+            x: min(root.drag-start-x, root.drag-now-x); y: 0; width: abs(root.drag-now-x - root.drag-start-x); height: parent.height;
+            background: Theme.accent.with-alpha(0.22); border-width: 1.2px; border-color: Theme.accent;
+        }
+        if root.selecting: Rectangle {
+            property <string> span-text: Actions.zoom-preview(root.drag-start-x / max(1px, parent.width), root.drag-now-x / max(1px, parent.width));
+            visible: self.span-text != "";
+            x: clamp((root.drag-start-x + root.drag-now-x) / 2 - self.width / 2, 4px, max(4px, parent.width - self.width - 4px));
+            y: 8px; width: drag-tip.preferred-width + 16px; height: drag-tip.preferred-height + 8px;
+            border-radius: 6px; background: Theme.card; border-width: 1px; border-color: Theme.accent;
+            drop-shadow-blur: 8px; drop-shadow-offset-y: 2px; drop-shadow-color: Theme.dark ? #00000070 : #00000022;
+            drag-tip := Text { text: parent.span-text; color: Theme.ink; font-size: Theme.size-tiny; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        // 왼쪽 단추로 끌면 그 구간을 확대, 한 번 누르면 (7일 이상 보기) 그날 하루. 그래프 밖으로 나가 놓으면 취소
+        touch := TouchArea { x: 0; y: 0; width: parent.width; height: parent.height;
+            mouse-cursor: History.has-data && History.zoomable ? MouseCursor.crosshair : MouseCursor.default;
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down && History.has-data && History.zoomable {
+                    root.drag-start-x = clamp(self.mouse-x, 0px, self.width);
+                    root.drag-now-x = root.drag-start-x;
+                    root.drag-outside = false;
+                    root.dragging = true;
+                } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up && root.dragging {
+                    let outside = self.mouse-x < 0px || self.mouse-x > self.width || self.mouse-y < 0px || self.mouse-y > self.height;
+                    let end-x = clamp(self.mouse-x, 0px, self.width);
+                    let drag = abs(end-x - root.drag-start-x) >= 4px;
+                    root.dragging = false;
+                    root.drag-outside = false;
+                    if !outside {
+                        Actions.zoom-history(root.drag-start-x / max(1px, self.width), end-x / max(1px, self.width), drag);
+                    }
+                } else if event.kind == PointerEventKind.cancel {
+                    root.dragging = false;
+                    root.drag-outside = false;
+                }
+            }
+            moved => {
+                if root.dragging {
+                    root.drag-outside = self.mouse-x < 0px || self.mouse-x > self.width || self.mouse-y < 0px || self.mouse-y > self.height;
+                    if !root.drag-outside {
+                        root.drag-now-x = self.mouse-x;
+                    }
+                }
+            }
+        }
+    }
+    // 축: 왼쪽 세로선, 아래 0% 기준선과 눈금
+    Rectangle { x: root.axis; y: root.top; width: 1px; height: root.plot-height; background: Theme.line-hot; }
+    Rectangle { x: root.axis; y: root.top + root.plot-height - 1px; width: root.plot-width; height: 1px; background: Theme.line-hot; }
+    for tick in History.ticks: Rectangle {
+        x: root.axis + clamp(tick.at * root.plot-width, 0px, root.plot-width - 1px); y: root.top + root.plot-height; width: 1px; height: 4px;
+        background: Theme.line-hot;
+    }
+    for tick[i] in History.ticks: Text {
+        x: root.axis + clamp(tick.at * root.plot-width - self.preferred-width / 2, 0px, root.plot-width - self.preferred-width);
+        y: root.top + root.plot-height + 8px;
+        visible: !root.thin || mod(History.ticks.length - 1 - i, 2) == 0;
+        text: tick.label; font-size: Theme.size-tiny;
+        color: i == History.ticks.length - 1 ? Theme.sub : Theme.faint;
+    }
+    // 말풍선: 마우스 옆 (오른쪽 자리가 모자라면 왼쪽), 카드 안에서만
+    if root.pointing: tip := Rectangle {
+        property <length> anchor: root.axis + (root.hover + 0.5) * root.pitch;
+        width: min(280px, body.preferred-width); height: body.preferred-height;
+        x: self.anchor + 14px + self.width <= root.width ? self.anchor + 14px : max(0px, self.anchor - 14px - self.width);
+        y: root.top + 6px;
+        background: Theme.popover; border-radius: 8px; border-width: 1px; border-color: Theme.popover-line;
+        drop-shadow-blur: 12px; drop-shadow-offset-y: 2px; drop-shadow-color: Theme.dark ? #00000066 : #0000002a;
+        body := VerticalLayout { padding-left: 12px; padding-right: 12px; padding-top: 9px; padding-bottom: 9px; spacing: 4px;
+            Text { text: root.cell.tip; color: Theme.sub; font-size: Theme.size-tiny; overflow: elide; }
+            if root.cell.has: HorizontalLayout { spacing: 10px;
+                Text { text: History.left ? @tr("최저 {}%", round(root.cell.peak)) : @tr("최고 {}%", round(root.cell.peak));
+                    color: History.level(root.cell.peak, root.cell.hit); font-size: Theme.size-small; font-weight: 600; }
+                Text { text: @tr("평균 {}%", round(root.cell.avg)); color: Theme.sub; font-size: Theme.size-small; }
+            }
+            if root.cell.has && root.cell.hit && root.cell.hit-tip == "": Text { text: @tr("한도 도달"); color: Theme.danger; font-size: Theme.size-tiny; }
+            // 이 칸에서 처음 한도에 닿은 시각 (빨간 점)
+            if root.cell.hit-tip != "": Text { text: root.cell.hit-tip; color: Theme.danger; font-size: Theme.size-tiny; font-weight: 600; wrap: word-wrap; }
+            if !root.cell.has: Text { text: @tr("기록 없음"); color: Theme.faint; font-size: Theme.size-small; }
+            if root.cell.mark != "": Text { text: root.cell.mark; color: Theme.ink; font-size: Theme.size-tiny; }
+        }
+    }
+}
+
+// 마일스톤 켜고 끄기 칩: 켜면 그 색으로 물든 칩과 점
+component MilestoneChip inherits ClickTarget {
+    in property <string> text;
+    in property <color> tint;
+    in property <bool> on;
+    // 마우스를 올리면 그래프에서 강조할 종류 (reset | refill | coupon | alerts)
+    in property <string> kind;
+    private property <bool> pointed: root.hovered;
+    changed pointed => {
+        if root.pointed { History.highlight-kind = root.kind; } else if History.highlight-kind == root.kind { History.highlight-kind = ""; }
+    }
+    label: root.text;
+    accessible-role: checkbox; accessible-checkable: true; accessible-checked: root.on;
+    height: 26px; border-radius: 13px; border-width: 1px;
+    background: root.on ? root.tint.with-alpha(Theme.dark ? 0.16 : 0.11) : root.hovered ? Theme.track : Theme.raised;
+    border-color: root.focused ? Theme.accent : root.on ? root.tint.with-alpha(0.5) : root.hovered ? Theme.line-hot : Theme.line;
+    animate background, border-color { duration: 120ms; }
+    HorizontalLayout { padding-left: 9px; padding-right: 11px; spacing: 6px;
+        CenterItem { Rectangle { width: 6px; height: 6px; border-radius: 3px; background: root.on ? root.tint : Theme.faint; } }
+        Text { text: root.text; font-size: Theme.size-tiny; vertical-alignment: center; accessible-role: none;
+            color: root.on ? root.tint : Theme.sub; }
+    }
+}
+
+component ChartCard inherits Panel {
+    in property <bool> small;
+    // 리필권·쿠폰·크레딧은 Claude·Codex만
+    private property <bool> wallet: Brand.has-wallet(History.provider);
+    inset: Theme.gap-l; inset-y: 14px; gap: Theme.gap-m;
+    HorizontalLayout { spacing: Theme.gap-m;
+        VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 2px;
+            Section { text: History.left ? @tr("남은 양") : @tr("사용률"); wrap: no-wrap; }
+            Hint { text: History.span; wrap: no-wrap; overflow: elide; }
+        }
+        // 확대해서 온 직접 지정이면 [원래 기간으로], 아니면 끌기·누르기 안내
+        if History.zoom-back != "" && History.range == 4: CenterItem { UiButton { small: true; icon: @image-url("icons/reset.svg");
+            text: @tr("원래 기간으로"); clicked => { Actions.unzoom-history(); } } }
+        if !(History.zoom-back != "" && History.range == 4) && !root.small && History.has-data && History.zoomable: CenterItem { Hint {
+            text: History.range == 2 || History.range == 3 || History.range == 5 ? @tr("드래그로 구간 확대 · 누르면 그날 하루") : @tr("드래그로 구간 확대");
+            wrap: no-wrap; } }
+    }
+    HorizontalLayout { alignment: start; spacing: 6px;
+        if !root.small: CenterItem { Hint { text: @tr("마일스톤"); wrap: no-wrap; } }
+        if !root.small: Rectangle { width: 2px; }
+        MilestoneChip { text: @tr("한도 리셋"); kind: "reset"; tint: Theme.good; on: History.ms-reset;
+            clicked => { Actions.pref("historyMsReset", History.ms-reset ? "false" : "true"); } }
+        if root.wallet: MilestoneChip { text: @tr("리필권 사용"); kind: "refill"; tint: Theme.warn; on: History.ms-refill;
+            clicked => { Actions.pref("historyMsRefill", History.ms-refill ? "false" : "true"); } }
+        if root.wallet: MilestoneChip { text: @tr("쿠폰·크레딧"); kind: "coupon"; tint: Theme.violet; on: History.ms-coupon;
+            clicked => { Actions.pref("historyMsCoupon", History.ms-coupon ? "false" : "true"); } }
+        MilestoneChip { text: @tr("알림 기준선"); kind: "alerts"; tint: Theme.accent; on: History.ms-alerts;
+            clicked => { Actions.pref("historyMsAlerts", History.ms-alerts ? "false" : "true"); } }
+    }
+    HistoryChart { small: root.small; }
+    HorizontalLayout { alignment: start; spacing: Theme.gap-l; padding-left: 40px;
+        LegendItem { color: Theme.accent; kind: 0; text: History.left ? @tr("남은 양") : @tr("사용률"); }
+        if History.alert-lines.length > 0: LegendItem { kind: 1;
+            color: History.alert-lines[0].default ? Theme.warn : Theme.accent;
+            text: !History.alert-lines[0].default ? @tr("알림 기준") : History.left ? @tr("20% 주의") : @tr("80% 주의"); }
+        if !root.small: LegendItem { text: @tr("한도 도달"); color: Theme.danger; kind: 3; }
+        LegendItem { text: @tr("기록 없음"); color: Theme.track; kind: 2; }
+    }
+}
+
+component Badge inherits Rectangle {
+    in property <string> text;
+    in property <color> tint;
+    height: 22px; border-radius: 11px; background: root.tint.with-alpha(Theme.dark ? 0.2 : 0.12);
+    HorizontalLayout { padding-left: 8px; padding-right: 8px;
+        Text { text: root.text; color: root.tint; font-size: Theme.size-tiny; vertical-alignment: center; }
+    }
+}
+
+// 리셋 주기 한 줄. 누르면 그 주기만 보기 (진행 중이면 이번 주기, 지난 주기는 직접 지정)
+component CycleRow inherits ClickTarget {
+    in property <HistoryCycle> cycle;
+    in property <bool> small;
+    private property <bool> picked: root.cycle.selected || (root.cycle.ongoing && History.range == 0);
+    // 마우스를 올리면 그래프에 이 주기의 구간 (지금 보는 기간 안에 있을 때만)
+    private property <bool> pointed: root.hovered && root.cycle.start-at >= 0 && root.cycle.end-at > root.cycle.start-at;
+    // 이 줄이 그래프에 건 구간 (없으면 -1)
+    private property <float> lit-from: -1;
+    private property <float> lit-to: -1;
+    // 건 구간을 지우고 (다른 줄이 바꿨으면 그대로), 마우스가 올라 있고 구간이 맞으면 지금 구간을 다시 걺
+    function sync() {
+        if root.lit-from >= 0 && History.highlight-from == root.lit-from && History.highlight-to == root.lit-to {
+            History.highlight-from = -1; History.highlight-to = -1;
+        }
+        root.lit-from = -1; root.lit-to = -1;
+        if root.pointed {
+            root.lit-from = root.cycle.start-at; root.lit-to = root.cycle.end-at;
+            History.highlight-from = root.lit-from; History.highlight-to = root.lit-to;
+        }
+    }
+    changed pointed => { root.sync(); }
+    // 마우스를 올린 채로 주기 구간이 바뀌면 새 구간으로 (보는 기간 밖이 되면 지움)
+    private property <string> band: root.cycle.start-at + ":" + root.cycle.end-at;
+    changed band => { root.sync(); }
+    label: root.cycle.period;
+    accessible-checkable: true; accessible-checked: root.picked;
+    min-height: 40px; border-radius: 8px;
+    background: root.picked ? Theme.soft : root.hovered ? Theme.track : transparent;
+    border-width: root.focused ? 1px : 0px; border-color: Theme.accent;
+    animate background { duration: 120ms; }
+    clicked => {
+        History.highlight-from = -1; History.highlight-to = -1; root.lit-from = -1; root.lit-to = -1;
+        if root.cycle.ongoing {
+            Actions.pref("historyRange", "cycle");
+        } else {
+            Actions.pref("historySpan", root.cycle.span);
+        }
+    }
+    HorizontalLayout { padding-left: 8px; padding-right: 8px; spacing: Theme.gap-m;
+        VerticalLayout { horizontal-stretch: 1; alignment: center; min-width: 0px;
+            Caption { text: root.cycle.period; wrap: no-wrap; overflow: elide; color: root.picked ? Theme.accent : Theme.ink; }
+        }
+        if root.cycle.ongoing: CenterItem { Badge { text: @tr("진행 중"); tint: Theme.accent; } }
+        if root.cycle.hit: CenterItem { Badge { text: @tr("한도 도달"); tint: Theme.danger; } }
+        if !root.small: CenterItem {
+            Rectangle { width: 96px; height: 6px; border-radius: 3px; background: Theme.track;
+                Rectangle { x: 0; y: 0; height: parent.height; border-radius: 3px; width: parent.width * clamp(root.cycle.peak / 100, 0, 1);
+                    background: History.level(root.cycle.peak, root.cycle.hit); }
+            }
+        }
+        CenterItem { Text { width: 44px; text: round(root.cycle.peak) + "%"; horizontal-alignment: right; font-weight: 600; font-size: Theme.size-body;
+            color: root.cycle.hit ? Theme.danger : (History.left ? root.cycle.peak <= 20 : root.cycle.peak >= 80) ? Theme.warn : Theme.ink; } }
+    }
+}
+
+component CyclesCard inherits Panel {
+    in property <bool> small;
+    inset: Theme.gap-l; inset-y: 14px; gap: 4px;
+    HorizontalLayout { spacing: Theme.gap-m; padding-bottom: 6px;
+        Section { text: @tr("최근 리셋 주기"); wrap: no-wrap; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        CenterItem { Hint { text: History.left ? @tr("주기마다 최저 남은 양") : @tr("주기마다 최고 사용률"); wrap: no-wrap; } }
+    }
+    for item[i] in History.cycles: VerticalLayout { spacing: 4px;
+        if i > 0: Rule {}
+        CycleRow { cycle: item; small: root.small; }
+    }
+}
+
+// 기간 고르기: 이번 주기 · 24시간 · 7일 · 30일 · (보관 기간이 길면 90일 | 1년 | 전체) · 직접 지정
+component RangeSegments inherits Segments {
+    private property <bool> long: History.retention > 0;
+    options: !root.long ? [@tr("이번 주기"), @tr("24시간"), @tr("7일"), @tr("30일"), @tr("직접 지정")]
+        : [@tr("이번 주기"), @tr("24시간"), @tr("7일"), @tr("30일"), History.long-name(), @tr("직접 지정")];
+    index: History.range <= 3 ? History.range : History.range == 4 ? (root.long ? 5 : 4) : root.long ? 4 : -1;
+    selected(i) => {
+        Actions.pref("historyRange", i == 0 ? "cycle" : i == 1 ? "24h" : i == 2 ? "7d" : i == 3 ? "30d" : i == 4 && root.long ? History.long-key() : "custom");
+    }
+}
+
+// 사용량 · 남은 양
+component BasisSegments inherits Segments {
+    options: [@tr("사용량"), @tr("남은 양")]; index: History.left ? 1 : 0;
+    selected(i) => { Actions.pref("historyBasis", i == 1 ? "left" : "used"); }
+}
+
+// 날짜·시각 고르기 한 쌍
+component SpanPick inherits HorizontalLayout {
+    in property <string> title;
+    in property <int> day;
+    in property <[string]> hours;
+    in property <int> hour;
+    callback day-picked(int);
+    callback hour-picked(int);
+    spacing: Theme.gap-s;
+    CenterItem { Hint { text: root.title; wrap: no-wrap; } }
+    Dropdown { width: 150px; model: History.days; current: root.day; popup-start: true; label: root.title;
+        selected(i) => { root.day-picked(i); } }
+    Dropdown { width: 96px; model: root.hours; current: root.hour; popup-start: true; label: root.title;
+        selected(i) => { root.hour-picked(i); } }
+}
+
+// 직접 지정 기간: 시작 [날짜][시각] ~ 끝 [날짜][시각]. 좁으면 두 줄
+component CustomSpan inherits Panel {
+    in property <length> room;
+    private property <bool> stacked: root.room < 640px;
+    inset: 14px; inset-y: 10px; gap: 8px;
+    if !root.stacked: HorizontalLayout { alignment: start; spacing: Theme.gap-m;
+        SpanPick { title: @tr("시작"); day: History.from-day; hours: History.start-hours; hour: History.from-hour;
+            day-picked(i) => { Actions.pref("historySpan", "from:" + i + ":" + History.from-hour); }
+            hour-picked(i) => { Actions.pref("historySpan", "from:" + History.from-day + ":" + i); } }
+        CenterItem { Hint { text: "~"; } }
+        SpanPick { title: @tr("끝"); day: History.to-day; hours: History.end-hours; hour: History.to-hour - 1;
+            day-picked(i) => { Actions.pref("historySpan", "to:" + i + ":" + History.to-hour); }
+            hour-picked(i) => { Actions.pref("historySpan", "to:" + History.to-day + ":" + (i + 1)); } }
+    }
+    if root.stacked: SpanPick { title: @tr("시작"); day: History.from-day; hours: History.start-hours; hour: History.from-hour;
+        day-picked(i) => { Actions.pref("historySpan", "from:" + i + ":" + History.from-hour); }
+        hour-picked(i) => { Actions.pref("historySpan", "from:" + History.from-day + ":" + i); } }
+    if root.stacked: SpanPick { title: @tr("끝"); day: History.to-day; hours: History.end-hours; hour: History.to-hour - 1;
+        day-picked(i) => { Actions.pref("historySpan", "to:" + i + ":" + History.to-hour); }
+        hour-picked(i) => { Actions.pref("historySpan", "to:" + History.to-day + ":" + (i + 1)); } }
+}
+
+// 기간(왼쪽)과 사용량·남은 양(오른쪽). 좁으면 두 줄. 직접 지정이면 아래에 기간 고르기
+component ViewControls inherits VerticalLayout {
+    in property <length> room;
+    private property <bool> stacked: root.room < 540px;
+    private property <float> custom: History.range == 4 ? 1 : 0;
+    animate custom { duration: Motion.resizing ? 0ms : 200ms; easing: ease-out; }
+    if !root.stacked: HorizontalLayout { alignment: space-between;
+        RangeSegments {}
+        BasisSegments {}
+    }
+    if root.stacked: VerticalLayout { spacing: Theme.gap-s;
+        HorizontalLayout { alignment: start; RangeSegments {} }
+        HorizontalLayout { alignment: start; BasisSegments {} }
+    }
+    if root.custom > 0: Fold { k: root.custom; gap: 10px;
+        CustomSpan { room: root.room; }
+    }
+}
+
+export component HistoryPage inherits VerticalLayout {
+    // 내용 폭 (카드 안쪽 줄 나누기 계산용)
+    in property <length> room;
+    in property <bool> small;
+    // 기간·계정·그래프·보는 기간을 바꾸면 그래프 강조를 지움 (예전 구간·종류가 남지 않게)
+    private property <string> view: History.range + "|" + History.account + "|" + History.meter + "|" + History.span;
+    changed view => { History.highlight-kind = ""; History.highlight-from = -1; History.highlight-to = -1; }
+    spacing: Theme.gap-l;
+    if !History.on: OffPanel { small: root.small; }
+    if History.on && History.accounts.length == 0: Panel { inset: 32px; gap: 8px;
+        Caption { text: @tr("연결된 계정 없음"); font-size: Theme.size-section; horizontal-alignment: center; }
+        Hint { text: @tr("사용량 페이지에서 계정을 추가하면 다음 사용량 확인부터 기록"); horizontal-alignment: center; }
+    }
+    if History.on && History.accounts.length > 0: SourcePanel { room: root.room; }
+    if History.on && History.accounts.length > 0: ViewControls { room: root.room; }
+    if History.on && History.accounts.length > 0: KpiGrid { stacked: root.room < 640px; }
+    if History.on && History.accounts.length > 0: ChartCard { small: root.small; }
+    if History.on && History.cycles.length > 0: CyclesCard { small: root.small; }
+}

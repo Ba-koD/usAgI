@@ -12,9 +12,12 @@
 //! 파일 기반 로그인은 HTTPS로 먼저 확인합니다. CLI가 `/usage`에 모델을 호출한 것으로
 //! 확인되면 그 계정에는 같은 명령을 다시 보내지 않습니다.
 //!
-//! 사용량 API가 요청 제한(429)이면 API만 기다리고 다른 경로로 이어서 확인합니다:
-//! Claude Code가 저장해 둔 최근 값(요청 없음) → 공식 CLI `/usage`. 둘 다 받은 시각이 확인된 값만 씁니다.
+//! 사용량 API가 요청 제한(429)이면 API만 기다리고, 기다리는 동안은 요청 없는 경로만 확인합니다:
+//! Claude Code가 저장해 둔 최근 값 (받은 시각이 확인된 값만). 공식 CLI `/usage`는 같은 로그인으로
+//! 같은 사용량 서버에 묻기 때문에 이때 실행하지 않습니다 (실행하면 서버가 쉬지 못해 대기가 끝나자마자 다시 제한됨).
+//! CLI는 사용량 API를 쓸 수 없을 때(로그인 파일 없음·만료·인증 거부) 씁니다.
 //! CLI도 요청 제한으로 새 값을 받지 못하면 CLI도 기다립니다 (기다리는 동안은 실행하지 않음).
+//! 사용량 API가 다시 값을 받으면 CLI의 대기와 연달아 받은 횟수도 지웁니다.
 
 use crate::accounts::Account;
 use crate::bridge::{BridgeFile, BridgeWindow, ModelWindow};
@@ -57,53 +60,88 @@ const SAVED_MAX_AGE_SECS: f64 = 10.0 * 60.0;
 
 pub(crate) fn read_usage_for_session(acc: &Account, fingerprint: Option<u64>, mode: UsageMode) -> Result<BridgeFile, UsageError> {
     let key = acc.usage_key();
-    usage_retry::run(&key, || {
-        // 사용량 API. 요청 제한(429)이면 API만 기다리고 (기다리는 동안은 묻지 않음) 아래 경로로 이어서 확인
-        let api_limited = match usage_retry::run(&usage_retry::api_key(&key), || crate::claude_oauth::read(acc, fingerprint)) {
-            Ok(Some(usage)) => return Ok(usage),
+    read_routes(
+        &key,
+        mode,
+        || crate::claude_oauth::read(acc, fingerprint),
+        || saved(acc, crate::bridge::read(&key).map_or(0.0, |file| file.updated_at), crate::time::now()),
+        || cli(acc, &key),
+    )
+}
+
+/// 경로 순서: 사용량 API → (API나 CLI가 요청 제한으로 기다리는 중이면) Claude Code 저장 값 → 공식 CLI `/usage`.
+/// `saved`는 요청 없이 파일만 읽음. `cli`는 API를 쓸 수 없을 때만 (API가 요청 제한으로 기다리는 동안은 실행하지 않음)
+fn read_routes(
+    key: &str,
+    mode: UsageMode,
+    api: impl FnOnce() -> Result<Option<BridgeFile>, UsageError>,
+    saved: impl FnOnce() -> Option<BridgeFile>,
+    cli: impl FnOnce() -> Result<BridgeFile, UsageError>,
+) -> Result<BridgeFile, UsageError> {
+    usage_retry::run(key, || {
+        let api_key = usage_retry::api_key(key);
+        // 사용량 API. 요청 제한(429)이면 API만 기다림 (기다리는 동안은 묻지 않음)
+        let api_limited = match usage_retry::run(&api_key, api) {
+            Ok(Some(usage)) => {
+                // 사용량 서버가 이 로그인에 다시 답함: CLI의 지난 요청 제한 대기와 횟수는 근거가 없어 지움
+                usage_retry::clear(&usage_retry::cli_key(key));
+                return Ok(usage);
+            }
             Ok(None) => false,
             Err(UsageError::RateLimited(_) | UsageError::Deferred) => true,
             Err(error) => return Err(error),
         };
-        if api_limited || usage_retry::cli_waiting(&key) {
-            let shown = crate::bridge::read(&key).map_or(0.0, |file| file.updated_at);
-            if let Some(file) = saved(acc, shown, crate::time::now()) {
+        if api_limited || usage_retry::cli_waiting(key) {
+            if let Some(file) = saved() {
                 crate::event_log::record(format_args!("saved age={:.0}s", (crate::time::now() - file.updated_at).max(0.0)));
                 return Ok(file);
             }
         }
+        // CLI `/usage`도 같은 로그인으로 같은 사용량 서버에 물음. API가 기다리는 동안 실행하면 서버가 쉬지 못해
+        // 대기가 끝나자마자 다시 제한됨. 계정은 막지 않아 다음 확인에서 저장 값을 다시 확인
+        if api_limited {
+            return Err(api_waiting(usage_retry::deadline(&api_key), crate::time::now()));
+        }
         if mode == UsageMode::ApiOnly {
             return Err(UsageError::NoApiSession);
         }
-        let rejected = crate::claude_oauth::file_session_rejected(&acc.path());
-        let result = if supported(&key) {
-            // CLI도 요청 제한으로 새 값을 받지 못하면 CLI만 기다림 (기다리는 동안은 실행하지 않음)
-            usage_retry::run(&usage_retry::cli_key(&key), || run(acc))
-        } else {
-            Err(UsageError::Failed(crate::tr!(
-                "설치된 Claude Code 버전은 사용량 조회 미지원. Claude Code 업데이트 필요",
-                "This Claude Code version does not support usage checks. Update Claude Code."
-            ).into()))
-        };
-        result.map_err(|error| match error {
-            UsageError::RateLimited(_) | UsageError::Deferred if api_limited => UsageError::Limited(crate::tr!(
-                "사용량 API와 Claude Code 모두 요청 제한",
-                "Usage API and Claude Code are both rate limited"
-            ).into()),
-            UsageError::RateLimited(_) | UsageError::Deferred => UsageError::Limited(crate::tr!(
-                "Claude Code 요청 제한으로 새 값 없음",
-                "Claude Code got no new values (rate limited)"
-            ).into()),
-            UsageError::Failed(error) if api_limited => UsageError::Limited(crate::tr!(
-                format!("사용량 API 요청 제한 · CLI 확인 실패: {error}"),
-                format!("Usage API rate limited · CLI check failed: {error}")
-            )),
-            UsageError::Failed(error) if rejected => UsageError::Failed(crate::tr!(
-                format!("Claude 인증 거부 (401/403) · {error}"),
-                format!("Claude authentication was rejected (401/403) · {error}")
-            )),
-            other => other,
-        })
+        cli()
+    })
+}
+
+/// 사용량 API가 요청 제한으로 기다리는 중이고 Claude Code 저장 값에도 새 값이 없음
+fn api_waiting(until: Option<f64>, now: f64) -> UsageError {
+    UsageError::Limited(match until.filter(|at| *at > now) {
+        Some(at) => {
+            let clock = crate::texts::fmt_clock(at, now);
+            crate::tr!(format!("사용량 API 요청 제한 · {clock}까지 대기"), format!("Usage API rate limited · Waiting until {clock}"))
+        }
+        None => crate::tr!("사용량 API 요청 제한으로 대기", "Usage API rate limited · Waiting").into(),
+    })
+}
+
+/// 공식 CLI `/usage` (사용량 API를 쓸 수 없을 때: 로그인 파일 없음·만료·인증 거부).
+/// CLI도 요청 제한으로 새 값을 받지 못하면 CLI만 기다림 (기다리는 동안은 실행하지 않음)
+fn cli(acc: &Account, key: &str) -> Result<BridgeFile, UsageError> {
+    let rejected = crate::claude_oauth::file_session_rejected(&acc.path());
+    let result = if supported(key) {
+        usage_retry::run(&usage_retry::cli_key(key), || run(acc))
+    } else {
+        Err(UsageError::Failed(crate::tr!(
+            "설치된 Claude Code 버전은 사용량 조회 미지원. Claude Code 업데이트 필요",
+            "This Claude Code version does not support usage checks. Update Claude Code."
+        ).into()))
+    };
+    result.map_err(|error| match error {
+        UsageError::RateLimited(_) | UsageError::Deferred => UsageError::Limited(crate::tr!(
+            "Claude Code 요청 제한으로 새 값 없음",
+            "Claude Code got no new values (rate limited)"
+        ).into()),
+        UsageError::Failed(error) if rejected => UsageError::Failed(crate::tr!(
+            format!("Claude 인증 거부 (401/403) · {error}"),
+            format!("Claude authentication was rejected (401/403) · {error}")
+        )),
+        other => other,
     })
 }
 
@@ -241,6 +279,91 @@ fn run_text(acc: &Account) -> Result<BridgeFile, UsageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routes::Route;
+
+    fn usage_from(route: Route, at: f64) -> BridgeFile {
+        BridgeFile { updated_at: at, from_usage: true, source: Some(route), ..Default::default() }
+    }
+
+    fn no_cli() -> Result<BridgeFile, UsageError> {
+        panic!("CLI /usage를 실행함")
+    }
+
+    #[test]
+    fn api_rate_limit_rests_the_server_and_checks_saved_values_only() {
+        let key = "usage-cmd-api-wait-test";
+        let now = crate::time::now();
+        // 429: API만 기다리고 Claude Code 저장 값을 씀. CLI는 같은 사용량 서버에 물으므로 실행하지 않음
+        let first = read_routes(key, UsageMode::WithCli, || Err(UsageError::rate_limited(None)), || Some(usage_from(Route::Saved, now - 30.0)), no_cli);
+        assert_eq!(first.map(|file| file.source), Ok(Some(Route::Saved)));
+        assert!(usage_retry::api_waiting(key));
+        // 대기 중: API에도 묻지 않고 저장 값만 확인. 새 값이 없으면 조회 제한
+        let waiting = read_routes(key, UsageMode::WithCli, || panic!("대기 중 API 요청"), || None, no_cli);
+        let Err(UsageError::Limited(message)) = &waiting else { panic!("{waiting:?}") };
+        assert!(message.contains("API"), "{message}");
+        // 계정은 막지 않음: 다음 확인에서 저장 값을 다시 확인 (Claude Code가 새 값을 받으면 바로 반영)
+        assert_eq!(usage_retry::deadline(key), None);
+        let later = read_routes(key, UsageMode::WithCli, || panic!("대기 중 API 요청"), || Some(usage_from(Route::Saved, now - 5.0)), no_cli);
+        assert_eq!(later.map(|file| file.updated_at), Ok(now - 5.0));
+        // 리셋 직후 확인(API만)도 같음
+        let reset = read_routes(key, UsageMode::ApiOnly, || panic!("대기 중 API 요청"), || None, no_cli);
+        assert!(matches!(reset, Err(UsageError::Limited(_))), "{reset:?}");
+        assert!(!usage_retry::cli_waiting(key), "CLI를 실행하지 않았으므로 CLI 대기도 없음");
+        usage_retry::forget(key);
+    }
+
+    #[test]
+    fn api_misses_without_a_rate_limit_still_use_the_cli() {
+        let key = "usage-cmd-cli-fallback-test";
+        let now = crate::time::now();
+        let no_saved = || -> Option<BridgeFile> { panic!("요청 제한이 아닌데 저장 값 확인") };
+        // 로그인 파일 없음·만료·인증 거부(401/403)는 모두 Ok(None): 바로 CLI /usage
+        let cli = read_routes(key, UsageMode::WithCli, || Ok(None), no_saved, || Ok(usage_from(Route::Cli, now)));
+        assert_eq!(cli.map(|file| file.source), Ok(Some(Route::Cli)));
+        // 리셋 직후 확인은 API만
+        let reset = read_routes(key, UsageMode::ApiOnly, || Ok(None), no_saved, no_cli);
+        assert_eq!(reset.unwrap_err(), UsageError::NoApiSession);
+        // 요청 제한이 아닌 API 오류는 그대로
+        let failed = read_routes(key, UsageMode::WithCli, || Err(UsageError::Failed("timeout".into())), no_saved, no_cli);
+        assert_eq!(failed.unwrap_err(), UsageError::Failed("timeout".into()));
+        assert!(!usage_retry::api_waiting(key));
+        usage_retry::forget(key);
+    }
+
+    #[test]
+    fn api_values_clear_the_cli_wait_and_streak() {
+        let key = "usage-cmd-cli-clear-test";
+        let now = crate::time::now();
+        let cli_key = usage_retry::cli_key(key);
+        // CLI가 요청 제한으로 새 값을 받지 못함 (API 로그인 파일이 없던 때)
+        assert!(usage_retry::run::<()>(&cli_key, || Err(UsageError::rate_limited(None))).is_err());
+        assert!(usage_retry::cli_waiting(key));
+        // CLI가 기다리는 동안은 저장 값을 먼저 확인
+        let saved = read_routes(key, UsageMode::WithCli, || Ok(None), || Some(usage_from(Route::Saved, now - 20.0)), no_cli);
+        assert_eq!(saved.map(|file| file.source), Ok(Some(Route::Saved)));
+        // 사용량 API가 값을 받으면 CLI의 지난 대기와 횟수를 지움
+        let api = read_routes(key, UsageMode::WithCli, || Ok(Some(usage_from(Route::Api, now))), || panic!("API 값을 받았는데 저장 값 확인"), no_cli);
+        assert_eq!(api.map(|file| file.source), Ok(Some(Route::Api)));
+        assert!(!usage_retry::cli_waiting(key));
+        let again = usage_retry::run::<()>(&cli_key, || Err(UsageError::rate_limited(None)));
+        let Err(UsageError::RateLimited(again)) = again else { panic!("{again:?}") };
+        assert!(again - crate::time::now() < 310.0, "다시 5분부터 (10분이 아님)");
+        usage_retry::forget(key);
+    }
+
+    #[test]
+    fn api_wait_message_names_the_resume_time_when_known() {
+        let now = 1_796_301_200.0;
+        let text = |error| match error {
+            UsageError::Limited(text) => text,
+            other => panic!("{other:?}"),
+        };
+        let timed = text(api_waiting(Some(now + 300.0), now));
+        let plain = text(api_waiting(None, now));
+        assert!(timed.contains(&crate::texts::fmt_clock(now + 300.0, now)), "{timed}");
+        assert_ne!(timed, plain);
+        assert_eq!(api_waiting(Some(now - 1.0), now), api_waiting(None, now), "지난 시각은 말하지 않음");
+    }
 
     fn profile_with_saved_usage(fetched_at: f64, account: &str, saved_for: &str) -> (tempfile::TempDir, Account) {
         let dir = tempfile::tempdir().unwrap();

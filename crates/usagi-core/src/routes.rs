@@ -87,6 +87,8 @@ pub enum RouteStatus {
     Limited,
     /// 사용량 API가 요청 제한일 때만 씀
     Standby,
+    /// 사용량 API가 요청 제한으로 기다리는 동안 쓰지 않음 (같은 사용량 서버에 묻는 경로)
+    Paused,
     Installed,
     NotInstalled,
     NeedsUpdate,
@@ -113,6 +115,7 @@ impl RouteStatus {
             Self::Rejected => crate::tr!("인증 거부", "Authentication rejected").into(),
             Self::Limited => crate::tr!("조회 제한", "Rate limited").into(),
             Self::Standby => crate::tr!("요청 제한 때 사용", "Used when requests are limited").into(),
+            Self::Paused => crate::tr!("API 대기 중 사용 안 함", "Not used while the API waits").into(),
             Self::Installed => crate::tr!("설치됨", "Installed").into(),
             Self::NotInstalled => crate::tr!("설치 안 됨", "Not installed").into(),
             Self::NeedsUpdate => crate::tr!("업데이트 필요", "Update needed").into(),
@@ -129,7 +132,7 @@ impl RouteStatus {
         match self {
             Self::Linked | Self::Received(_) | Self::Installed | Self::SignedIn => Tone::Good,
             Self::NotLinked | Self::NoRecords | Self::Expired | Self::NoLoginFile | Self::NotInstalled | Self::AppOff
-            | Self::Standby | Self::Unchecked => Tone::Off,
+            | Self::Standby | Self::Paused | Self::Unchecked => Tone::Off,
             Self::Rejected | Self::Limited | Self::NeedsUpdate | Self::SignedOut | Self::NoAnswer | Self::Failed => Tone::Bad,
         }
     }
@@ -184,6 +187,17 @@ fn api_status(acc: &Account, login_file: &str) -> RouteStatus {
     api_from_answer(api_answer(&key), acc.path().join(login_file).is_file())
 }
 
+/// Claude CLI 상태: 설치·버전 → CLI 자신의 요청 제한 → 사용량 API가 기다리는 동안은 쓰지 않음
+/// (`/usage`도 같은 사용량 서버에 묻기 때문)
+fn claude_cli_status(installed: RouteStatus, supported: bool, cli_waiting: bool, api_waiting: bool) -> RouteStatus {
+    match installed {
+        RouteStatus::Installed if !supported => RouteStatus::NeedsUpdate,
+        RouteStatus::Installed if cli_waiting => RouteStatus::Limited,
+        RouteStatus::Installed if api_waiting => RouteStatus::Paused,
+        status => status,
+    }
+}
+
 /// 공급자별 경로와 상태 (조회 순서대로).
 /// `used`: 지금 값을 받은 경로와 시각, `records_at`: 사용량 기록으로 마지막에 값을 받은 시각
 pub(crate) fn check(acc: &Account, used: Option<(Route, f64)>, records_at: Option<f64>) -> Vec<RouteRow> {
@@ -200,11 +214,13 @@ pub(crate) fn check(acc: &Account, used: Option<(Route, f64)>, records_at: Optio
             } else {
                 api_status(acc, ".credentials.json")
             };
-            let cli = match installed("claude") {
-                RouteStatus::Installed if !crate::usage_cmd::supported(&acc.usage_key()) => RouteStatus::NeedsUpdate,
-                RouteStatus::Installed if crate::usage_retry::cli_waiting(&acc.usage_key()) => RouteStatus::Limited,
-                status => status,
-            };
+            let key = acc.usage_key();
+            let cli = claude_cli_status(
+                installed("claude"),
+                crate::usage_cmd::supported(&key),
+                crate::usage_retry::cli_waiting(&key),
+                crate::usage_retry::api_waiting(&key),
+            );
             let saved = match used {
                 Some((Route::Saved, at)) => RouteStatus::Received(at),
                 _ => RouteStatus::Standby,
@@ -225,6 +241,21 @@ pub(crate) fn check(acc: &Account, used: Option<(Route, f64)>, records_at: Optio
             ]
         }
         crate::antigravity::PROVIDER => crate::antigravity::route_rows(),
+        "copilot" => vec![
+            row(Route::Cli, "GitHub CLI", "gh auth token · gh auth login", installed("copilot")),
+            row(Route::Api, "Copilot quota", "GitHub Copilot user quota", used.map_or(RouteStatus::Unchecked, |(_, at)| RouteStatus::Received(at))),
+        ],
+        "cursor" => vec![
+            row(Route::App, "Cursor", "Local app login", match crate::cursor::credential_state() { crate::cursor::CredentialState::Encrypted => RouteStatus::Expired, crate::cursor::CredentialState::Available => RouteStatus::SignedIn, crate::cursor::CredentialState::Missing => RouteStatus::NoLoginFile }),
+            row(Route::Api, "Cursor quota", "Dashboard Connect RPC", used.map_or(RouteStatus::Unchecked, |(_, at)| RouteStatus::Received(at))),
+        ],
+        "grok" => vec![
+            row(Route::Cli, "Grok Build CLI", "grok agent stdio · grok login", used.map_or_else(|| if crate::grok::has_credential() { RouteStatus::SignedIn } else { installed("grok") }, |(_, at)| RouteStatus::Received(at))),
+        ],
+        "gemini" => vec![
+            row(Route::Cli, "Gemini CLI", "Local OAuth login", if crate::gemini_cli::has_credential() { RouteStatus::SignedIn } else { installed("gemini") }),
+            row(Route::Api, "Code Assist quota", "retrieveUserQuota", used.map_or(RouteStatus::Unchecked, |(_, at)| RouteStatus::Received(at))),
+        ],
         _ => Vec::new(),
     }
 }
@@ -274,6 +305,18 @@ mod tests {
         assert_eq!(serde_json::to_string(&Route::Saved).unwrap(), "\"saved\"");
         assert_eq!(RouteStatus::Standby.tone(), Tone::Off);
         assert_eq!(RouteStatus::Limited.tone(), Tone::Bad);
+    }
+
+    #[test]
+    fn claude_cli_rests_while_the_api_waits() {
+        use RouteStatus::*;
+        assert_eq!(claude_cli_status(Installed, true, false, false), Installed);
+        assert_eq!(claude_cli_status(Installed, true, false, true), Paused, "API 대기 중에는 CLI도 쓰지 않음");
+        assert_eq!(claude_cli_status(Installed, true, true, true), Limited, "CLI 자신의 요청 제한이 먼저");
+        assert_eq!(claude_cli_status(Installed, false, false, true), NeedsUpdate);
+        assert_eq!(claude_cli_status(NotInstalled, true, false, true), NotInstalled);
+        assert_eq!(Paused.tone(), Tone::Off, "고장이 아니라 쉬는 중");
+        assert_ne!(Paused.text(0.0), Standby.text(0.0));
     }
 
     #[test]

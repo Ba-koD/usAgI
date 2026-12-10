@@ -67,6 +67,10 @@ pub enum ProviderId {
     Claude,
     Codex,
     Antigravity,
+    Copilot,
+    Cursor,
+    Grok,
+    Gemini,
 }
 
 impl ProviderId {
@@ -75,6 +79,10 @@ impl ProviderId {
             ProviderId::Claude => "Claude",
             ProviderId::Codex => "Codex",
             ProviderId::Antigravity => "Antigravity",
+            ProviderId::Copilot => "Copilot",
+            ProviderId::Cursor => "Cursor",
+            ProviderId::Grok => "Grok",
+            ProviderId::Gemini => "Gemini",
         }
     }
 
@@ -84,6 +92,10 @@ impl ProviderId {
             "claude" => Some(ProviderId::Claude),
             "codex" => Some(ProviderId::Codex),
             antigravity::PROVIDER => Some(ProviderId::Antigravity),
+            "copilot" => Some(ProviderId::Copilot),
+            "cursor" => Some(ProviderId::Cursor),
+            "grok" => Some(ProviderId::Grok),
+            "gemini" => Some(ProviderId::Gemini),
             _ => None,
         }
     }
@@ -121,7 +133,7 @@ impl Trouble {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Meter {
     pub label: String,
     pub ratio: f64,
@@ -268,7 +280,7 @@ pub fn mark_trouble(snap: &mut Snapshot, accounts: &[Account]) {
             name: display_name(id, acc),
             meters: Vec::new(),
             updated_at: None,
-            note: None,
+            note: (acc.provider == "cursor" && crate::cursor::encrypted_local_token()).then(|| crate::tr!("Cursor 3.x 암호화 토큰은 보안상 직접 읽지 않음", "Cursor 3.x encrypted local token is not read for security").into()),
             forecast: None,
             show: acc.show,
             email: None,
@@ -301,6 +313,9 @@ pub fn mark_trouble(snap: &mut Snapshot, accounts: &[Account]) {
                     continue;
                 }
                 view.trouble = Some(trouble);
+                if acc.provider == "cursor" && crate::cursor::encrypted_local_token() {
+                    view.note = Some(crate::tr!("Cursor 3.x 암호화 토큰은 보안상 직접 읽지 않음", "Cursor 3.x encrypted local token is not read for security").into());
+                }
                 for m in &mut view.meters {
                     m.exact = false;
                 }
@@ -934,10 +949,17 @@ struct AgySource {
     usage: Option<AgySnapshot>,
 }
 
+struct QuotaSource {
+    acc: Account,
+    usage_path: PathBuf,
+    usage: Option<crate::provider_quota::Usage>,
+}
+
 struct Sources {
     claude: Vec<ClaudeSource>,
     codex: Vec<CodexSource>,
     antigravity: Vec<AgySource>,
+    quotas: Vec<QuotaSource>,
     /// 설정 화면에서 정한 계정 순서 (위젯·메뉴 막대도 이 순서)
     order: Vec<String>,
     accounts: Vec<Account>,
@@ -968,6 +990,7 @@ impl Sources {
         let mut claude = Vec::new();
         let mut codex = Vec::new();
         let mut antigravity = Vec::new();
+        let mut quotas = Vec::new();
         for acc in accounts {
             let extra = active.get(&acc.usage_key()).filter(|dir| accounts::fallback_profile_available(dir));
             match acc.provider.as_str() {
@@ -1008,10 +1031,15 @@ impl Sources {
                     usage_path: log_watch::watch_path(codex::saved_path(&acc.usage_key())),
                     usage: None,
                 }),
+                "copilot" | "cursor" | "grok" | "gemini" if cfg.shows(&acc.provider) => quotas.push(QuotaSource {
+                    acc: acc.clone(),
+                    usage_path: log_watch::watch_path(crate::provider_quota::saved_path(&acc.usage_key())),
+                    usage: None,
+                }),
                 _ => {}
             }
         }
-        Sources { claude, codex, antigravity, order: accounts.iter().map(|a| a.id.clone()).collect(), accounts: accounts.to_vec() }
+        Sources { claude, codex, antigravity, quotas, order: accounts.iter().map(|a| a.id.clone()).collect(), accounts: accounts.to_vec() }
     }
 
     fn watch_interests(&self) -> Interests {
@@ -1020,7 +1048,8 @@ impl Sources {
                 .chain(self.codex.iter().flat_map(|s| &s.reader.roots)).cloned().collect(),
             usage: self.claude.iter().map(|s| &s.usage_path)
                 .chain(self.codex.iter().map(|s| &s.usage_path))
-                .chain(self.antigravity.iter().map(|s| &s.usage_path)).cloned().collect(),
+                .chain(self.antigravity.iter().map(|s| &s.usage_path))
+                .chain(self.quotas.iter().map(|s| &s.usage_path)).cloned().collect(),
         }
     }
 
@@ -1056,6 +1085,11 @@ impl Sources {
                 src.usage = antigravity::load(&src.acc.usage_key());
             }
         }
+        for src in &mut self.quotas {
+            if changes.rescan || changes.paths.contains_key(&src.usage_path) {
+                src.usage = crate::provider_quota::load(&src.acc.usage_key());
+            }
+        }
     }
 
     fn rescan(&mut self) {
@@ -1072,6 +1106,9 @@ impl Sources {
         for src in self.antigravity.iter_mut().filter(|s| s.acc.usage_key() == key) {
             src.usage = antigravity::load(key);
         }
+        for src in self.quotas.iter_mut().filter(|s| s.acc.usage_key() == key) {
+            src.usage = crate::provider_quota::load(key);
+        }
     }
 
     /// 계정별 (계정, 지금 값을 받은 경로와 그 값의 시각, 사용량 기록으로 마지막에 받은 시각)
@@ -1087,7 +1124,10 @@ impl Sources {
         let agy = self.antigravity.iter().map(|src| {
             (&src.acc, src.usage.as_ref().and_then(|s| Some((s.source?, s.ts))), None)
         });
-        claude.chain(codex).chain(agy).collect()
+        let quotas = self.quotas.iter().map(|src| {
+            (&src.acc, src.usage.as_ref().map(|s| (crate::routes::Route::Api, s.ts)), None)
+        });
+        claude.chain(codex).chain(agy).chain(quotas).collect()
     }
 
     fn reset_times(&self) -> HashMap<String, Vec<f64>> {
@@ -1103,7 +1143,11 @@ impl Sources {
             let usage = src.usage.as_ref()?;
             Some((src.acc.usage_key(), agy_reset_times(usage).collect()))
         });
-        claude.chain(codex).chain(agy).collect()
+        let quotas = self.quotas.iter().filter_map(|src| {
+            let usage = src.usage.as_ref()?;
+            Some((src.acc.usage_key(), usage.meters.iter().filter_map(|m| m.resets_at).collect()))
+        });
+        claude.chain(codex).chain(agy).chain(quotas).collect()
     }
 
     fn snapshot(&mut self, cfg: &Config) -> Snapshot {
@@ -1180,6 +1224,18 @@ impl Sources {
         for src in &self.antigravity {
             if let Some(s) = &src.usage {
                 providers.push(antigravity_view(&src.acc, s, now));
+            }
+        }
+        for src in &self.quotas {
+            if let Some(s) = &src.usage {
+                if let Some(id) = ProviderId::of(&src.acc.provider) {
+                    providers.push(ProviderView {
+                        id, account_id: src.acc.id.clone(), name: display_name(id, &src.acc),
+                        meters: s.meters.clone(), updated_at: Some(s.ts), note: None, forecast: None,
+                        show: src.acc.show, email: None, workspace_id: None, plan: s.plan.clone(),
+                        credits: None, refills: None, extra: None, coupons: Vec::new(), balance: s.balance.clone(), trouble: None,
+                    });
+                }
             }
         }
         sort_by_order(&mut providers, &self.order);
@@ -1491,6 +1547,7 @@ impl Engine {
                             // Antigravity는 로그인을 확인하는 길이 사용량 확인(앱·CLI)뿐이라 로그아웃이어도 주기마다 확인:
                             // 다시 로그인하면 다음 확인에서 바로 반영
                             if !force && logged_out && retry_at.is_none() && !acc.is_antigravity()
+                                && !matches!(acc.provider.as_str(), "copilot" | "cursor" | "grok" | "gemini")
                                 && !crate::login::has_file_session(&acc.provider, &acc.path())
                             {
                                 continue;
@@ -1526,6 +1583,7 @@ impl Engine {
                                 "codex" => live.lock().ok().and_then(|g| g.get(&key).copied()),
                                 // 실행 중인 앱에 물어보는 것도 토큰 0. 쓰는 중인지 따로 알 길이 없어 갱신 주기대로
                                 antigravity::PROVIDER => None,
+                                "copilot" | "cursor" | "grok" | "gemini" => None,
                                 _ if force || retry_at.is_some() => None,
                                 _ => continue,
                             };
@@ -1583,6 +1641,18 @@ impl Engine {
                                     antigravity::read_usage(target).and_then(|snapshot| {
                                         let through = checked_quota_through(started_at, time::now(), agy_reset_times(&snapshot));
                                         primary.commit_usage(|| antigravity::save(&worker_key, &snapshot)).map(|()| through)
+                                    })
+                                } else if matches!(target.provider.as_str(), "copilot" | "cursor" | "grok" | "gemini") {
+                                    let usage = match target.provider.as_str() {
+                                        "copilot" => crate::copilot::read_usage(),
+                                        "cursor" => crate::cursor::read_usage(),
+                                        "grok" => crate::grok::read_usage(),
+                                        "gemini" => crate::gemini_cli::read_usage(),
+                                        _ => unreachable!(),
+                                    };
+                                    usage.map_err(crate::provider_quota::usage_error).and_then(|usage| {
+                                        let through = checked_quota_through(started_at, time::now(), usage.meters.iter().filter_map(|m| m.resets_at));
+                                        primary.commit_usage(|| crate::provider_quota::save(&worker_key, &usage)).map(|()| through)
                                     })
                                 } else {
                                     fallback::codex_usage(&primary, target, mode)
@@ -1783,12 +1853,25 @@ impl Engine {
 #[cfg(feature = "mock")]
 fn mock_snapshot(now: f64) -> Snapshot {
     let accounts = accounts::load(&State::load());
+    mock_snapshot_for(&accounts, now)
+}
+
+#[cfg(any(test, feature = "mock"))]
+fn mock_snapshot_for(accounts: &[Account], now: f64) -> Snapshot {
     let wave = |base: f64, phase: f64| (base + 0.08 * (now / 40.0 + phase).sin()).clamp(0.0, 1.0);
     let mut providers = Vec::new();
     let mut logins = HashMap::new();
     for (i, acc) in accounts.iter().enumerate() {
         let p = i as f64;
-        let meter = |label: &str, ratio: f64, resets_in: f64| Meter { label: label.into(), ratio, resets_at: Some(now + resets_in), exact: true, missing: false };
+        // 리셋 시각은 창 길이(5시간·7일)마다 고정 (시간이 지나도 같은 창이 이어지게: 사용량 기록이 새 창으로 보지 않음)
+        let meter = |label: &str, ratio: f64, resets_in: f64| {
+            let period = if label.ends_with("주간") { 7.0 * DAY }
+                else if label.ends_with("30일") { 30.0 * DAY }
+                else if label.ends_with("24시간") { DAY }
+                else { 5.0 * HOUR };
+            let resets_at = ((now - resets_in) / period).floor() * period + period + resets_in;
+            Meter { label: label.into(), ratio, resets_at: Some(resets_at), exact: true, missing: false }
+        };
         let (id, name, meters) = if acc.is_claude() {
             (ProviderId::Claude, "Claude", vec![meter("5시간", wave(0.62, p), 2.2 * HOUR), meter("주간", wave(0.38, p + 1.0), 4.0 * DAY), meter("Fable 주간", wave(0.15, p + 2.0), 4.0 * DAY)])
         } else if acc.is_antigravity() {
@@ -1797,6 +1880,14 @@ fn mock_snapshot(now: f64) -> Snapshot {
                 meter("5시간", wave(0.33, p), 1.4 * HOUR), meter("주간", wave(0.21, p + 1.0), 6.0 * DAY),
                 meter("Claude·GPT 5시간", wave(0.71, p + 2.0), 3.6 * HOUR), meter("Claude·GPT 주간", wave(0.44, p + 3.0), 6.0 * DAY),
             ])
+        } else if acc.provider == "copilot" {
+            (ProviderId::Copilot, "Copilot", vec![meter("Copilot 30일", wave(0.43, p), 12.0 * DAY), meter("Chat 30일", wave(0.22, p + 1.0), 12.0 * DAY), meter("Completions 30일", wave(0.61, p + 2.0), 12.0 * DAY)])
+        } else if acc.provider == "cursor" {
+            (ProviderId::Cursor, "Cursor", vec![meter("Cursor 30일", wave(0.58, p), 9.0 * DAY), meter("Auto 30일", wave(0.36, p + 1.0), 9.0 * DAY), meter("API 30일", wave(0.19, p + 2.0), 9.0 * DAY)])
+        } else if acc.provider == "grok" {
+            (ProviderId::Grok, "Grok", vec![meter("Grok 주간", wave(0.34, p), 3.0 * DAY)])
+        } else if acc.provider == "gemini" {
+            (ProviderId::Gemini, "Gemini", vec![meter("Gemini 5시간", wave(0.51, p), 2.0 * HOUR), meter("Gemini 주간", wave(0.29, p + 1.0), 4.0 * DAY)])
         } else {
             (ProviderId::Codex, "Codex", vec![meter("5시간", wave(0.47, p), 3.1 * HOUR), meter("주간", wave(0.12, p + 2.0), 5.5 * DAY)])
         };
@@ -1847,6 +1938,33 @@ mod tests {
     use super::*;
     use crate::bridge::BridgeWindow;
     use crate::tracker::Mood;
+
+    #[test]
+    fn mock_snapshot_has_all_seven_providers_and_matching_recent_history_reset() {
+        let now = 1_800_000_000.0;
+        let ids = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"];
+        let accounts: Vec<Account> = ids.iter().map(|id| Account {
+            id: format!("{id}-1"), provider: (*id).into(), dir: format!("fixture/{id}"),
+            label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None,
+        }).collect();
+        let snap = mock_snapshot_for(&accounts, now);
+        assert_eq!(snap.providers.len(), 7);
+        assert!(snap.providers.iter().zip(ids).all(|(view, id)| view.id == ProviderId::of(id).unwrap() && !view.meters.is_empty()));
+        assert!(snap.logins.values().all(|login| login.logged_in == Some(true)));
+        let dir = tempfile::tempdir().unwrap();
+        let mut recorder = crate::history::Recorder::new(dir.path().join("history.jsonl"));
+        recorder.seed_mock(&snap);
+        recorder.record(&snap);
+        let points = recorder.points(now);
+        for view in &snap.providers {
+            for meter in &view.meters {
+                let latest = points.iter().rev().find(|p| p.account_id == view.account_id && p.meter == meter.label && p.ts >= now - crate::time::DAY);
+                if let Some(latest) = latest {
+                    assert!((latest.resets_at.unwrap() - meter.resets_at.unwrap()).abs() <= 60.0, "{} {}", view.account_id, meter.label);
+                }
+            }
+        }
+    }
 
     #[test]
     fn restarts_count_the_claude_interval_from_the_saved_values() {
@@ -2407,6 +2525,7 @@ mod tests {
         assert_eq!(failure_backoff(40, 120.0), 3840.0, "64분에서 멈춤");
         assert_eq!(Trouble::of(&UsageError::Failed("timeout".into())), Some(Trouble::Connection));
         assert_eq!(Trouble::of(&UsageError::RateLimited(0.0)), Some(Trouble::RateLimited));
+        assert_eq!(Trouble::of(&UsageError::Limited("API".into())), Some(Trouble::RateLimited));
         assert_eq!(Trouble::of(&UsageError::IdentityChanged), Some(Trouble::Reconnect));
         assert_eq!(Trouble::of(&UsageError::Busy), None, "겹친 확인은 장애가 아님");
     }
@@ -2514,6 +2633,20 @@ mod tests {
         assert!(view.meters[0].exact);
         assert!(!view.meters[1].exact);
         assert!(view.meters[1].resets_at.is_none());
+    }
+
+    #[test]
+    fn api_wait_without_new_values_keeps_checking_on_schedule() {
+        // 사용량 API 대기 중이고 저장 값에도 새 값이 없음: 조회 제한으로 표시하되 계정 확인은 막지 않음
+        // (다음 확인에서 요청 없이 저장 값을 다시 확인)
+        let mut probe = ProbeState { running: true, ..ProbeState::default() };
+        probe.finished(Err(UsageError::Limited("API wait".into())), 100.0, None);
+        assert_eq!(probe.trouble, Some(Trouble::RateLimited));
+        assert_eq!(probe.failed_at, Some(100.0));
+        assert_eq!(probe.tried_at, Some(100.0));
+        assert!(probe.retry_at.is_none());
+        assert_eq!(probe.error.as_deref(), Some("API wait"));
+        assert_eq!(failure_backoff(probe.failures, 1.0), 60.0, "1분 주기면 1분 뒤 다시 확인");
     }
 
     #[test]
