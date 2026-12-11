@@ -16,8 +16,8 @@ notify = true
 [data]
 # Claude Code 로그 폴더를 더 읽을 때 (사용 중인지 표시용). 보통 빈 값.
 claude_dirs = []
-# 표시할 공급자: "claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"
-providers = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"]
+# 표시할 공급자: "claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"
+providers = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"]
 "#;
 
 /// 영어 화면일 때 새로 만드는 설정 파일 (키는 같음)
@@ -32,8 +32,8 @@ notify = true
 [data]
 # Extra Claude Code log folders to read (for the in-use indicator). Usually empty.
 claude_dirs = []
-# Providers to show: "claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"
-providers = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"]
+# Providers to show: "claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"
+providers = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"]
 "#;
 
 #[derive(Clone, Debug)]
@@ -51,7 +51,7 @@ impl Config {
     pub fn shows(&self, provider: &str) -> bool {
         self.providers.iter().any(|p| p == provider)
             || (provider == crate::antigravity::PROVIDER && self.providers == ["claude", "codex"])
-            || (matches!(provider, "copilot" | "cursor" | "grok" | "gemini")
+            || (matches!(provider, "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro")
                 && (self.providers == ["claude", "codex"] || self.providers == ["claude", "codex", "antigravity"]))
     }
 }
@@ -63,7 +63,7 @@ impl Default for Config {
             notify: true,
             claude_dirs: Vec::new(),
             poll_seconds: 3.0,
-            providers: vec!["claude".into(), "codex".into(), crate::antigravity::PROVIDER.into(), "copilot".into(), "cursor".into(), "grok".into(), "gemini".into()],
+            providers: vec!["claude".into(), "codex".into(), crate::antigravity::PROVIDER.into(), "copilot".into(), "cursor".into(), "grok".into(), "gemini".into(), "windsurf".into(), "jetbrains".into(), "kiro".into()],
             error: None,
         }
     }
@@ -897,7 +897,7 @@ mod tests {
             assert_eq!(f.alerts.tired_percent, Some(80.0));
             assert_eq!(f.alerts.notify, Some(true));
             assert_eq!(f.data.claude_dirs, Some(Vec::new()));
-            assert_eq!(f.data.providers, Some(["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"].map(str::to_string).to_vec()));
+            assert_eq!(f.data.providers, Some(["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"].map(str::to_string).to_vec()));
         }
     }
 }

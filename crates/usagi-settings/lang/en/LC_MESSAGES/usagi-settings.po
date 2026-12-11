@@ -108,6 +108,21 @@ msgctxt "Brand"
 msgid "Gemini CLI 계정 연결"
 msgstr "Connect Gemini CLI account"
 
+#: ui/components.slint
+msgctxt "Brand"
+msgid "Windsurf 계정 연결"
+msgstr "Connect Windsurf account"
+
+#: ui/components.slint
+msgctxt "Brand"
+msgid "JetBrains AI 계정 연결"
+msgstr "Connect JetBrains AI account"
+
+#: ui/components.slint
+msgctxt "Brand"
+msgid "Kiro 계정 연결"
+msgstr "Connect Kiro account"
+
 #: ui/settings.slint:170
 msgctxt "SettingsView"
 msgid "공식 로그인 진행 중"
@@ -1885,6 +1900,16 @@ msgstr "Cursor app"
 msgctxt "Brand"
 msgid "로컬 OAuth"
 msgstr "Local OAuth"
+
+#: ui/components.slint
+msgctxt "Brand"
+msgid "Windsurf 앱"
+msgstr "Windsurf app"
+
+#: ui/components.slint
+msgctxt "Brand"
+msgid "IDE 로컬 캐시"
+msgstr "Local IDE cache"
 
 #: ui/components.slint
 msgctxt "AccountCard"

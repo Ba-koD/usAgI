@@ -24,7 +24,7 @@ pub fn candidates(acc: &Account, all: &[Account]) -> Vec<PathBuf> {
 
 fn candidates_in(profiles_dir: &Path, acc: &Account, all: &[Account]) -> Vec<PathBuf> {
     // Antigravity 로그인은 앱 한 곳에만 있어 대신 쓸 폴더가 없음
-    if acc.is_antigravity() || matches!(acc.provider.as_str(), "copilot" | "cursor" | "grok" | "gemini") {
+    if acc.is_antigravity() || matches!(acc.provider.as_str(), "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro") {
         return Vec::new();
     }
     let prefix = format!("{}-", acc.provider);
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn app_and_cli_providers_have_no_codex_fallback() {
         let dir = tempfile::tempdir().unwrap();
-        for provider in ["copilot", "cursor", "grok", "gemini"] {
+        for provider in ["copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"] {
             let account: Account = serde_json::from_value(serde_json::json!({
                 "id": format!("{provider}-1"), "provider": provider, "dir": dir.path().to_string_lossy()
             })).unwrap();

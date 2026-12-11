@@ -69,6 +69,17 @@ pub(crate) fn usage_error(message: &'static str) -> crate::usage_retry::UsageErr
         "Install Grok Build CLI and run grok login" => crate::tr!("Grok Build CLI 설치 후 grok login 실행 필요", "Install Grok Build CLI and run grok login"),
         "Grok billing is unavailable through the local CLI" => crate::tr!("로컬 Grok CLI에서 청구 정보를 읽을 수 없음", "Grok billing is unavailable through the local CLI"),
         "Run grok login to see billing usage" => crate::tr!("청구 사용량을 보려면 grok login 실행 필요", "Run grok login to see billing usage"),
+        "Windsurf app closed" => crate::tr!("Windsurf 앱 꺼짐", "Windsurf app closed"),
+        "Windsurf local server unavailable" => crate::tr!("Windsurf 로컬 서버 응답 없음", "Windsurf local server unavailable"),
+        "Windsurf response unavailable" => crate::tr!("Windsurf 사용량 응답 없음", "Windsurf usage response unavailable"),
+        "Windsurf sign-in required" => crate::tr!("Windsurf 로그인 필요", "Windsurf sign-in required"),
+        "JetBrains AI quota cache unavailable" => crate::tr!("JetBrains AI 사용량 캐시 없음", "JetBrains AI quota cache unavailable"),
+        "Kiro CLI not installed" => crate::tr!("Kiro CLI 설치 필요", "Kiro CLI installation needed"),
+        "Kiro CLI unavailable" => crate::tr!("Kiro CLI 실행 실패", "Kiro CLI unavailable"),
+        "Kiro CLI timed out" => crate::tr!("Kiro CLI 응답 시간 초과", "Kiro CLI response timed out"),
+        "Kiro sign-in required" => crate::tr!("Kiro 로그인 필요", "Kiro sign-in required"),
+        "Kiro usage unavailable" => crate::tr!("Kiro 사용량 응답 없음", "Kiro usage unavailable"),
+        "Kiro usage rate limited" | "Windsurf usage rate limited" => return UsageError::Limited(crate::tr!("조회 제한", "Quota checks limited").into()),
         _ => crate::tr!("사용량 조회 실패", "Quota check failed"),
     };
     UsageError::Failed(localized.into())

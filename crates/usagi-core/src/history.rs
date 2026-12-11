@@ -295,7 +295,7 @@ fn valid_meter(label: &str) -> bool {
 
 /// 앱이 만드는 창 이름 그대로인지 (`codex::window_label` 모양)
 fn canonical_window(window: &str) -> bool {
-    if window == "주간" {
+    if window == "주간" || window == "월간" {
         return true;
     }
     ["시간", "일", "분"].iter().any(|suffix| {
@@ -306,7 +306,7 @@ fn canonical_window(window: &str) -> bool {
 }
 
 /// 모델·묶음 이름의 첫 낱말이 될 수 있는 계열 (대소문자 무시)
-const MODEL_FAMILIES: &[&str] = &["claude", "fable", "opus", "sonnet", "haiku", "gpt", "codex", "o1", "o3", "o4", "gemini", "gemma", "copilot", "cursor", "grok", "premium", "chat", "completions", "auto", "api"];
+const MODEL_FAMILIES: &[&str] = &["claude", "fable", "opus", "sonnet", "haiku", "gpt", "codex", "o1", "o3", "o4", "gemini", "gemma", "copilot", "cursor", "grok", "premium", "chat", "completions", "auto", "api", "프롬프트", "플로우", "보너스"];
 /// 계열 뒤에 붙는 등급·종류 낱말 (대소문자 무시)
 const MODEL_GRADES: &[&str] = &[
     "pro", "flash", "lite", "ultra", "nano", "mini", "max", "plus", "turbo", "spark", "preview", "thinking", "think", "deep",
@@ -2650,6 +2650,7 @@ mod tests {
             "Claude·GPT 5시간", "Claude·GPT 주간", "claude-gpt 주간", "gemini-pro 5시간", "Gemini 2.5 Flash 5시간", "GPT-5-Codex 주간",
             "GPT-4o 주간", "o4-mini 주간", "GPT_5 주간",
             "Copilot 30일", "Chat 30일", "Completions 30일", "Cursor 30일", "Auto 30일", "API 30일", "Grok 주간", "Gemini Pro 5시간", "Gemini Flash 24시간",
+            "월간", "프롬프트 30일", "플로우 30일", "보너스 30일",
         ] {
             assert!(valid_meter(good), "{good}");
         }

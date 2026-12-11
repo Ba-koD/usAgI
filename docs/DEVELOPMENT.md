@@ -363,3 +363,9 @@ Get-Content "$env:USERPROFILE\.usagi\update-signing.key" -Raw | gh secret set UP
 ## 소프트웨어 렌더러 사본
 
 `vendor/i-slint-renderer-software`: Slint 1.19.1의 소프트웨어 렌더러 사본. Windows `ReusedBuffer` 부분 다시 그리기에서 겹치는 더티 사각형에 반투명 Path를 두 번 합성하던 문제를 `path.rs`의 겹치지 않는 사각형 분해로 수정. 원본 체크섬, 수정 범위, Slint 업그레이드 절차는 `vendor/i-slint-renderer-software/USAGI.md` 참고. upstream의 warn 수준 `unexpected_cfgs` `check-cfg` 표 유지. 단위 테스트는 `cargo test --manifest-path vendor/i-slint-renderer-software/Cargo.toml --features path` 실행.
+
+## 추가 공급자 사용량 원본
+
+- Windsurf: 실행 중인 Windsurf `language_server`의 `GetUserStatus` 로컬 루프백 응답. 프로세스의 Windsurf 식별자와 CSRF 인자를 확인한 뒤 해당 서버에만 요청. 브라우저 쿠키·저장 토큰 읽기 없음.
+- JetBrains AI: 설치된 IDE의 `options/AIAssistantQuotaManager2.xml` 중 최근 유효 파일. 읽기 전용으로 `quotaInfo`와 `nextRefill` 값 해석. 네트워크 요청·토큰 읽기 없음.
+- Kiro: 공식 `kiro-cli chat --no-interactive "/usage"` 출력. 명령 인자를 직접 전달하고 실행 시간과 출력 크기 제한. 브라우저 쿠키·토큰 파일 읽기 없음.

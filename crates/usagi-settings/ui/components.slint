@@ -452,6 +452,9 @@ export global Brand {
     out property <[ProviderInfo]> more: [
         { id: "grok", name: "Grok", tag: "grok CLI · OAuth", keys: "xai x.ai 그록" },
         { id: "gemini", name: "Gemini CLI", tag: @tr("로컬 OAuth"), keys: "google gemini 구글 제미나이" },
+        { id: "windsurf", name: "Windsurf", tag: @tr("Windsurf 앱"), keys: "codeium 윈드서프 코디엄" },
+        { id: "jetbrains", name: "JetBrains AI", tag: @tr("IDE 로컬 캐시"), keys: "intellij pycharm webstorm rider 젯브레인" },
+        { id: "kiro", name: "Kiro", tag: "kiro CLI", keys: "aws amazon 키로" },
     ];
     public pure function logo(provider: string) -> image {
         return provider == "codex" ? @image-url("icons/codex.svg")
@@ -460,23 +463,29 @@ export global Brand {
             : provider == "cursor" ? @image-url("icons/cursor.svg")
             : provider == "grok" ? @image-url("icons/grok.svg")
             : provider == "gemini" ? @image-url("icons/gemini.svg")
+            : provider == "windsurf" ? @image-url("icons/windsurf.svg")
+            : provider == "jetbrains" ? @image-url("icons/jetbrains.svg")
+            : provider == "kiro" ? @image-url("icons/kiro.svg")
             : @image-url("icons/claude.svg");
     }
     public pure function tint(provider: string) -> color {
-        return provider == "codex" || provider == "grok" || provider == "copilot" || provider == "cursor" ? Theme.ink
+        return provider == "codex" || provider == "grok" || provider == "copilot" || provider == "cursor" || provider == "windsurf" || provider == "jetbrains" ? Theme.ink
             // 여러 색 로고는 칠하지 않고 SVG 고유 색 그대로 (colorize: transparent = 칠하지 않음)
-            : provider == "antigravity" || provider == "gemini" ? transparent
+            : provider == "antigravity" || provider == "gemini" || provider == "kiro" ? transparent
             : #d97757;
     }
     public pure function name(provider: string) -> string {
         return provider == "codex" ? "ChatGPT · Codex" : provider == "antigravity" ? "Antigravity" : provider == "copilot" ? "GitHub Copilot"
-            : provider == "cursor" ? "Cursor" : provider == "grok" ? "Grok" : provider == "gemini" ? "Gemini CLI" : "Claude";
+            : provider == "cursor" ? "Cursor" : provider == "grok" ? "Grok" : provider == "gemini" ? "Gemini CLI"
+            : provider == "windsurf" ? "Windsurf" : provider == "jetbrains" ? "JetBrains AI" : provider == "kiro" ? "Kiro" : "Claude";
     }
     // 로그인 안내 제목
     public pure function connect-title(provider: string) -> string {
         return provider == "codex" ? @tr("ChatGPT · Codex 계정 연결") : provider == "antigravity" ? @tr("Antigravity 계정 연결")
             : provider == "copilot" ? @tr("GitHub Copilot 계정 연결") : provider == "cursor" ? @tr("Cursor 계정 연결")
-            : provider == "grok" ? @tr("Grok 계정 연결") : provider == "gemini" ? @tr("Gemini CLI 계정 연결") : @tr("Claude 계정 연결");
+            : provider == "grok" ? @tr("Grok 계정 연결") : provider == "gemini" ? @tr("Gemini CLI 계정 연결")
+            : provider == "windsurf" ? @tr("Windsurf 계정 연결") : provider == "jetbrains" ? @tr("JetBrains AI 계정 연결")
+            : provider == "kiro" ? @tr("Kiro 계정 연결") : @tr("Claude 계정 연결");
     }
     // 리필권·쿠폰·크레딧 기록이 있는 공급자
     public pure function has-wallet(provider: string) -> bool {
@@ -2712,7 +2721,9 @@ export component ProviderSearch inherits VerticalLayout {
     private property <bool> searching: root.query != "";
     private property <bool> found: (root.searching && (Brand.matches(Brand.primary[0], root.query) || Brand.matches(Brand.primary[1], root.query)
             || Brand.matches(Brand.primary[2], root.query) || Brand.matches(Brand.primary[3], root.query) || Brand.matches(Brand.primary[4], root.query)))
-        || Brand.matches(Brand.more[0], root.query) || Brand.matches(Brand.more[1], root.query);
+        || Brand.matches(Brand.more[0], root.query) || Brand.matches(Brand.more[1], root.query)
+        || Brand.matches(Brand.more[2], root.query) || Brand.matches(Brand.more[3], root.query)
+        || Brand.matches(Brand.more[4], root.query);
     public function focus-field() { field.focus(); }
     spacing: 0px;
     field := TextField { placeholder: @tr("공급자 검색…"); text <=> root.query; }

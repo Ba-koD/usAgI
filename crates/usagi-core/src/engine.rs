@@ -71,9 +71,20 @@ pub enum ProviderId {
     Cursor,
     Grok,
     Gemini,
+    Windsurf,
+    JetBrains,
+    Kiro,
 }
 
 impl ProviderId {
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Self::Windsurf => "WS", Self::JetBrains => "JB", Self::Kiro => "KR",
+            Self::Claude => "CL", Self::Codex => "CX", Self::Antigravity => "AG",
+            Self::Copilot => "CP", Self::Cursor => "CU", Self::Grok => "GK", Self::Gemini => "GM",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             ProviderId::Claude => "Claude",
@@ -83,6 +94,9 @@ impl ProviderId {
             ProviderId::Cursor => "Cursor",
             ProviderId::Grok => "Grok",
             ProviderId::Gemini => "Gemini",
+            ProviderId::Windsurf => "Windsurf",
+            ProviderId::JetBrains => "JetBrains AI",
+            ProviderId::Kiro => "Kiro",
         }
     }
 
@@ -96,6 +110,9 @@ impl ProviderId {
             "cursor" => Some(ProviderId::Cursor),
             "grok" => Some(ProviderId::Grok),
             "gemini" => Some(ProviderId::Gemini),
+            "windsurf" => Some(ProviderId::Windsurf),
+            "jetbrains" => Some(ProviderId::JetBrains),
+            "kiro" => Some(ProviderId::Kiro),
             _ => None,
         }
     }
@@ -1031,7 +1048,7 @@ impl Sources {
                     usage_path: log_watch::watch_path(codex::saved_path(&acc.usage_key())),
                     usage: None,
                 }),
-                "copilot" | "cursor" | "grok" | "gemini" if cfg.shows(&acc.provider) => quotas.push(QuotaSource {
+                "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro" if cfg.shows(&acc.provider) => quotas.push(QuotaSource {
                     acc: acc.clone(),
                     usage_path: log_watch::watch_path(crate::provider_quota::saved_path(&acc.usage_key())),
                     usage: None,
@@ -1229,10 +1246,12 @@ impl Sources {
         for src in &self.quotas {
             if let Some(s) = &src.usage {
                 if let Some(id) = ProviderId::of(&src.acc.provider) {
+                    let (email, display) = if id == ProviderId::Windsurf { crate::windsurf::identity() } else { (None, None) };
+                    let name = if src.acc.label.trim().is_empty() { display.map(|d| format!("{} ({d})", id.name())).unwrap_or_else(|| display_name(id, &src.acc)) } else { display_name(id, &src.acc) };
                     providers.push(ProviderView {
-                        id, account_id: src.acc.id.clone(), name: display_name(id, &src.acc),
+                        id, account_id: src.acc.id.clone(), name,
                         meters: s.meters.clone(), updated_at: Some(s.ts), note: None, forecast: None,
-                        show: src.acc.show, email: None, workspace_id: None, plan: s.plan.clone(),
+                        show: src.acc.show, email, workspace_id: None, plan: s.plan.clone(),
                         credits: None, refills: None, extra: None, coupons: Vec::new(), balance: s.balance.clone(), trouble: None,
                     });
                 }
@@ -1547,7 +1566,7 @@ impl Engine {
                             // Antigravity는 로그인을 확인하는 길이 사용량 확인(앱·CLI)뿐이라 로그아웃이어도 주기마다 확인:
                             // 다시 로그인하면 다음 확인에서 바로 반영
                             if !force && logged_out && retry_at.is_none() && !acc.is_antigravity()
-                                && !matches!(acc.provider.as_str(), "copilot" | "cursor" | "grok" | "gemini")
+                                && !matches!(acc.provider.as_str(), "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro")
                                 && !crate::login::has_file_session(&acc.provider, &acc.path())
                             {
                                 continue;
@@ -1583,7 +1602,7 @@ impl Engine {
                                 "codex" => live.lock().ok().and_then(|g| g.get(&key).copied()),
                                 // 실행 중인 앱에 물어보는 것도 토큰 0. 쓰는 중인지 따로 알 길이 없어 갱신 주기대로
                                 antigravity::PROVIDER => None,
-                                "copilot" | "cursor" | "grok" | "gemini" => None,
+                                "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro" => None,
                                 _ if force || retry_at.is_some() => None,
                                 _ => continue,
                             };
@@ -1642,12 +1661,15 @@ impl Engine {
                                         let through = checked_quota_through(started_at, time::now(), agy_reset_times(&snapshot));
                                         primary.commit_usage(|| antigravity::save(&worker_key, &snapshot)).map(|()| through)
                                     })
-                                } else if matches!(target.provider.as_str(), "copilot" | "cursor" | "grok" | "gemini") {
+                                } else if matches!(target.provider.as_str(), "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro") {
                                     let usage = match target.provider.as_str() {
                                         "copilot" => crate::copilot::read_usage(),
                                         "cursor" => crate::cursor::read_usage(),
                                         "grok" => crate::grok::read_usage(),
                                         "gemini" => crate::gemini_cli::read_usage(),
+                                        "windsurf" => crate::windsurf::read_usage(),
+                                        "jetbrains" => crate::jetbrains::read_usage(),
+                                        "kiro" => crate::kiro::read_usage(),
                                         _ => unreachable!(),
                                     };
                                     usage.map_err(crate::provider_quota::usage_error).and_then(|usage| {
@@ -1888,6 +1910,12 @@ fn mock_snapshot_for(accounts: &[Account], now: f64) -> Snapshot {
             (ProviderId::Grok, "Grok", vec![meter("Grok 주간", wave(0.34, p), 3.0 * DAY)])
         } else if acc.provider == "gemini" {
             (ProviderId::Gemini, "Gemini", vec![meter("Gemini 5시간", wave(0.51, p), 2.0 * HOUR), meter("Gemini 주간", wave(0.29, p + 1.0), 4.0 * DAY)])
+        } else if acc.provider == "windsurf" {
+            (ProviderId::Windsurf, "Windsurf", vec![meter("프롬프트 30일", wave(0.42, p), 18.0 * DAY), meter("플로우 30일", wave(0.27, p + 1.0), 18.0 * DAY)])
+        } else if acc.provider == "jetbrains" {
+            (ProviderId::JetBrains, "JetBrains AI", vec![meter("월간", wave(0.36, p), 14.0 * DAY)])
+        } else if acc.provider == "kiro" {
+            (ProviderId::Kiro, "Kiro", vec![meter("월간", wave(0.56, p), 11.0 * DAY), meter("보너스 30일", wave(0.18, p + 1.0), 11.0 * DAY)])
         } else {
             (ProviderId::Codex, "Codex", vec![meter("5시간", wave(0.47, p), 3.1 * HOUR), meter("주간", wave(0.12, p + 2.0), 5.5 * DAY)])
         };
@@ -1940,15 +1968,15 @@ mod tests {
     use crate::tracker::Mood;
 
     #[test]
-    fn mock_snapshot_has_all_seven_providers_and_matching_recent_history_reset() {
+    fn mock_snapshot_has_all_ten_providers_and_matching_recent_history_reset() {
         let now = 1_800_000_000.0;
-        let ids = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"];
+        let ids = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"];
         let accounts: Vec<Account> = ids.iter().map(|id| Account {
             id: format!("{id}-1"), provider: (*id).into(), dir: format!("fixture/{id}"),
             label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None,
         }).collect();
         let snap = mock_snapshot_for(&accounts, now);
-        assert_eq!(snap.providers.len(), 7);
+        assert_eq!(snap.providers.len(), 10);
         assert!(snap.providers.iter().zip(ids).all(|(view, id)| view.id == ProviderId::of(id).unwrap() && !view.meters.is_empty()));
         assert!(snap.logins.values().all(|login| login.logged_in == Some(true)));
         let dir = tempfile::tempdir().unwrap();

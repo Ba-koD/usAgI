@@ -16,6 +16,10 @@ pub fn meter_label(label: &str) -> String {
     match label {
         "5시간" => "5-hour".into(),
         "주간" => "Weekly".into(),
+        "월간" => "Monthly".into(),
+        "프롬프트 30일" => "Prompt 30-day".into(),
+        "플로우 30일" => "Flow 30-day".into(),
+        "보너스 30일" => "Bonus 30-day".into(),
         other => match other.rsplit_once(' ') {
             // 모델·묶음별 한도: "Fable 주간" → "Fable weekly", "Claude·GPT 5시간" → "Claude·GPT 5-hour"
             Some((group, "주간")) => format!("{group} weekly"),
@@ -64,6 +68,7 @@ pub fn short_meter_label(label: &str) -> String {
         if w == "주간" {
             return "7d".into();
         }
+        if w == "월간" { return "30d".into(); }
         [("시간", "h"), ("일", "d"), ("분", "m")]
             .iter()
             .find_map(|(ko, en)| w.strip_suffix(ko).filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).map(|n| format!("{n}{en}")))
@@ -76,6 +81,7 @@ pub fn short_meter_label(label: &str) -> String {
                 "copilot" => "Cp", "premium" => "Pr", "chat" => "Ch", "completions" => "Co",
                 "cursor" => "Cu", "auto" => "Au", "api" => "Ap", "grok" => "Gk",
                 "gemini" => "Gm", "gemini pro" => "GP", "gemini flash" => "GF", "gemini lite" => "GL",
+                "프롬프트" => "Pr", "플로우" => "Fl", "보너스" => "Bo",
                 _ => return format!("{}{}{}", initials(group), if group.contains('·') { " " } else { "" }, window(w)),
             };
             format!("{short}{}", window(w))
@@ -661,5 +667,25 @@ mod tests {
         assert_eq!(short_meter_label("Copilot 30일"), "Cp30d");
         assert_eq!(short_meter_label("API 30일"), "Ap30d");
         assert_eq!(short_meter_label("Gemini Flash 24시간"), "GF24h");
+    }
+
+    #[test]
+    fn wave_one_labels_are_explicit_in_both_languages() {
+        use crate::engine::ProviderId;
+        let labels = ["프롬프트 30일", "플로우 30일", "월간", "보너스 30일"];
+        crate::i18n::set(crate::i18n::Lang::Ko);
+        assert_eq!(labels.map(meter_label), ["프롬프트 30일", "플로우 30일", "월간", "보너스 30일"]);
+        assert_eq!(short_meter_label("프롬프트 30일"), "Pr30d");
+        assert_eq!(short_meter_label("플로우 30일"), "Fl30d");
+        assert_eq!(short_meter_label("월간"), "30d");
+        assert_eq!(short_meter_label("보너스 30일"), "Bo30d");
+        assert_eq!([ProviderId::Windsurf.short_name(), ProviderId::JetBrains.short_name(), ProviderId::Kiro.short_name()], ["WS", "JB", "KR"]);
+        let _en = English::on();
+        assert_eq!(labels.map(meter_label), ["Prompt 30-day", "Flow 30-day", "Monthly", "Bonus 30-day"]);
+        assert_eq!(short_meter_label("프롬프트 30일"), "Pr30d");
+        assert_eq!(short_meter_label("플로우 30일"), "Fl30d");
+        assert_eq!(short_meter_label("월간"), "30d");
+        assert_eq!(short_meter_label("보너스 30일"), "Bo30d");
+        assert_eq!([ProviderId::Windsurf.short_name(), ProviderId::JetBrains.short_name(), ProviderId::Kiro.short_name()], ["WS", "JB", "KR"]);
     }
 }

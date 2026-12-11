@@ -14,7 +14,7 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 
 /// 로그인 안내의 공급자: 계정 id ("codex-2") 또는 새 계정이면 공급자 이름 ("antigravity")
 fn login_provider(id: &str) -> &'static str {
-    ["antigravity", "codex", "copilot", "cursor", "grok", "gemini"].into_iter().find(|p| id.starts_with(p)).unwrap_or("claude")
+    ["antigravity", "codex", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"].into_iter().find(|p| id.starts_with(p)).unwrap_or("claude")
 }
 
 fn flag(v: &Value, key: &str) -> bool {
@@ -392,6 +392,9 @@ fn tab_names(accounts: &[Value]) -> Vec<String> {
         "cursor" => "Cursor",
         "grok" => "Grok",
         "gemini" => "Gemini",
+        "windsurf" => "Windsurf",
+        "jetbrains" => "JetBrains AI",
+        "kiro" => "Kiro",
         _ => "Claude",
     });
     (0..accounts.len())
@@ -1625,8 +1628,8 @@ mod tests {
     fn tabs_number_only_accounts_that_would_look_the_same() {
         let a = |provider: &str, label: &str| json!({"provider": provider, "label": label});
         assert_eq!(tab_names(&[a("claude", ""), a("codex", ""), a("claude", "회사"), a("claude", "")]), ["Claude 1", "Codex", "회사", "Claude 2"]);
-        let all = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"].map(|p| a(p, ""));
-        assert_eq!(tab_names(&all), ["Claude", "Codex", "Antigravity", "Copilot", "Cursor", "Grok", "Gemini"]);
+        let all = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"].map(|p| a(p, ""));
+        assert_eq!(tab_names(&all), ["Claude", "Codex", "Antigravity", "Copilot", "Cursor", "Grok", "Gemini", "Windsurf", "JetBrains AI", "Kiro"]);
         assert_eq!(tab_names(&[a("gemini", ""), a("gemini", ""), a("grok", "")]), ["Gemini 1", "Gemini 2", "Grok"]);
     }
 
@@ -1636,9 +1639,12 @@ mod tests {
         assert_eq!(login_provider("antigravity-2"), "antigravity");
         assert_eq!(login_provider("codex"), "codex");
         assert_eq!(login_provider("claude-1"), "claude");
-        for p in ["copilot", "cursor", "grok", "gemini"] {
+        for p in ["copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"] {
             assert_eq!(login_provider(p), p);
             assert_eq!(login_provider(&format!("{p}-3")), p);
+        }
+        for p in ["windsurf", "jetbrains", "kiro"] {
+            assert_eq!(login_provider(&format!("{p}-1")), p);
         }
         assert_eq!(login_provider("claude"), "claude");
         assert_eq!(login_provider(""), "claude", "모르는 id는 Claude");

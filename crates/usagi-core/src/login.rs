@@ -141,8 +141,8 @@ pub(crate) fn program_candidates(provider: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let home = crate::logs::home_dir();
     match provider {
-        "copilot" | "grok" | "gemini" | "sqlite3" => {
-            let command = match provider { "copilot" => "gh", other => other };
+        "copilot" | "grok" | "gemini" | "kiro" | "sqlite3" => {
+            let command = match provider { "copilot" => "gh", "kiro" => "kiro-cli", other => other };
             out.push(PathBuf::from(command));
             if cfg!(windows) { out.push(PathBuf::from(format!("{command}.exe"))); out.push(PathBuf::from(format!("{command}.cmd"))); }
             if let Some(h) = &home {
@@ -508,6 +508,9 @@ pub(crate) fn file_status(provider: &str, dir: &Path) -> Option<LoginStatus> {
         },
         "grok" => Some(LoginStatus { logged_in: if crate::grok::has_credential() { Some(true) } else { None }, checked_at: time::now(), ..Default::default() }),
         "gemini" => Some(LoginStatus { logged_in: Some(crate::gemini_cli::has_credential()), checked_at: time::now(), ..Default::default() }),
+        "windsurf" => Some(LoginStatus { logged_in: None, checked_at: time::now(), ..Default::default() }),
+        "jetbrains" => Some(LoginStatus { logged_in: None, checked_at: time::now(), ..Default::default() }),
+        "kiro" => Some(LoginStatus { logged_in: None, checked_at: time::now(), ..Default::default() }),
         _ => None,
     }
 }
@@ -525,6 +528,9 @@ pub(crate) fn cli_name(provider: &str) -> &'static str {
         "cursor" => "Cursor",
         "grok" => "Grok Build CLI",
         "gemini" => "Gemini CLI",
+        "windsurf" => "Windsurf",
+        "jetbrains" => "JetBrains AI",
+        "kiro" => "Kiro CLI",
         _ => "Codex CLI",
     }
 }
@@ -536,6 +542,9 @@ pub fn install_hint(provider: &str) -> String {
         "cursor" => return crate::tr!("Cursor 설치·로그인: https://cursor.com/downloads", "Install and sign in to Cursor: https://cursor.com/downloads").into(),
         "grok" => return crate::tr!("Grok Build CLI 설치: https://x.ai/grok/build · 설치 후 grok login", "Install Grok Build CLI: https://x.ai/grok/build · then run grok login").into(),
         "gemini" => return crate::tr!("Gemini CLI 설치: https://github.com/google-gemini/gemini-cli · 설치 후 gemini 로그인", "Install Gemini CLI: https://github.com/google-gemini/gemini-cli · then sign in with gemini").into(),
+        "windsurf" => return crate::tr!("Windsurf 앱 실행 필요", "Windsurf app required").into(),
+        "jetbrains" => return crate::tr!("JetBrains AI 사용량 캐시 필요", "JetBrains AI quota cache required").into(),
+        "kiro" => return crate::tr!("Kiro CLI 설치 및 로그인 필요", "Kiro CLI installation and sign-in required").into(),
         _ => {}
     }
     let (name, script) = match (provider, cfg!(windows)) {
@@ -658,7 +667,7 @@ pub fn status(acc: &Account) -> LoginStatus {
             None => run(acc, &["login", "status"]).map(|t| parse_codex(&t)),
         },
         crate::antigravity::PROVIDER => return crate::antigravity::login_status(acc),
-        "copilot" | "cursor" | "grok" | "gemini" => return file_status(&acc.provider, &acc.path()).unwrap_or_default(),
+        "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro" => return file_status(&acc.provider, &acc.path()).unwrap_or_default(),
         _ => return LoginStatus::default(),
     };
     result.unwrap_or_else(|e| LoginStatus { logged_in: None, checked_at: time::now(), error: Some(e), ..Default::default() })

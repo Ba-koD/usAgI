@@ -794,6 +794,9 @@ impl Controller {
                     "cursor" => self.connect("cursor", None, prefer_existing),
                     "grok" => self.connect("grok", None, prefer_existing),
                     "gemini" => self.connect("gemini", None, prefer_existing),
+                    "windsurf" => self.connect("windsurf", None, prefer_existing),
+                    "jetbrains" => self.connect("jetbrains", None, prefer_existing),
+                    "kiro" => self.connect("kiro", None, prefer_existing),
                     _ => {}
                 }
             }
@@ -806,6 +809,9 @@ impl Controller {
                     Some("cursor") => fx.push(Effect::Open("https://cursor.com/downloads".into())),
                     Some("grok") => fx.push(Effect::Open("https://x.ai/grok/build".into())),
                     Some("gemini") => fx.push(Effect::Open("https://github.com/google-gemini/gemini-cli".into())),
+                    Some("windsurf") => fx.push(Effect::Open("https://windsurf.com/download".into())),
+                    Some("jetbrains") => fx.push(Effect::Open("https://www.jetbrains.com/ai/".into())),
+                    Some("kiro") => fx.push(Effect::Open("https://kiro.dev/cli/".into())),
                     _ => {}
                 }
             }
@@ -1325,7 +1331,7 @@ impl Controller {
 
     fn finish_connection(&mut self, provider: &str, target: Option<&str>, destination: Destination) {
         // Antigravity 다시 로그인: 카드는 그대로 두고 로그인 상태와 사용량을 바로 다시 확인
-        if let (crate::antigravity::PROVIDER | "copilot" | "cursor" | "grok" | "gemini", Some(id), Destination::Existing { .. }) = (provider, target, &destination) {
+        if let (crate::antigravity::PROVIDER | "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro", Some(id), Destination::Existing { .. }) = (provider, target, &destination) {
             self.engine.check_logins();
             self.engine.probe_now(Some(id.to_owned()));
             return;
@@ -1437,6 +1443,9 @@ impl Controller {
                 "cursor" => self.connect("cursor", Some(id.into()), false),
                 "grok" => self.connect("grok", Some(id.into()), false),
                 "gemini" => self.connect("gemini", Some(id.into()), false),
+                "windsurf" => self.connect("windsurf", Some(id.into()), false),
+                "jetbrains" => self.connect("jetbrains", Some(id.into()), false),
+                "kiro" => self.connect("kiro", Some(id.into()), false),
                 _ => {}
             }
         }
@@ -2104,6 +2113,45 @@ mod tests {
         // 기존 업데이트 상태 기계 테스트는 mock 기능으로 빌드해도 실제 분기를 검증한다.
         c.mock_updates = false;
         c
+    }
+
+    #[test]
+    fn local_providers_open_install_and_route_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = ctl("test", None);
+        for (provider, url) in [
+            ("windsurf", "https://windsurf.com/download"),
+            ("jetbrains", "https://www.jetbrains.com/ai/"),
+            ("kiro", "https://kiro.dev/cli/"),
+        ] {
+            c.install_help = Some(provider.into());
+            let effects = ipc(&mut c, json!({"cmd": "openInstall"}));
+            assert!(effects.contains(&Effect::Open(url.into())), "{provider}");
+
+            ipc(&mut c, json!({"cmd": "addNew", "provider": provider, "preferExisting": true}));
+            let attempt = c.connecting.take().expect("new connection");
+            assert_eq!(attempt.provider, provider);
+            assert_eq!(attempt.account_id, None);
+
+            let id = format!("{provider}-test");
+            let account = Account {
+                id: id.clone(), provider: provider.into(), dir: dir.path().join(provider).to_string_lossy().into(),
+                label: String::new(), show: true, chain: None, revision: 0,
+                statusline_original: None, identity: None,
+            };
+            accounts::save(&mut c.notices.state, &[account]).unwrap();
+            c.login_account(&id);
+            let attempt = c.connecting.take().expect("account connection");
+            assert_eq!(attempt.provider, provider);
+            assert_eq!(attempt.account_id.as_deref(), Some(id.as_str()));
+
+            c.finish_connection(provider, Some(&id), Destination::Existing {
+                profile: dir.path().join(format!("{provider}-other")), program: None,
+            });
+            let cards = accounts::load(c.state());
+            assert_eq!(cards.len(), 1, "{provider} reconnect must keep its card");
+            assert_eq!(cards[0].id, id);
+        }
     }
 
     #[test]
