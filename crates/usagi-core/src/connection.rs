@@ -107,7 +107,8 @@ impl Connection {
         let default_profile = if prefer_existing && account_id.is_none() {
             match provider {
                 "claude" => accounts::default_claude_dir(),
-                _ => accounts::default_codex_dir(),
+                "codex" => accounts::default_codex_dir(),
+                _ => None,
             }
             .filter(|dir| {
                 dir.is_dir()

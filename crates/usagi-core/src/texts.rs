@@ -381,8 +381,11 @@ pub fn provider_line(p: &ProviderView) -> String {
     if let Some(trouble) = p.trouble {
         return format!("{} · {}", p.name, trouble.text());
     }
-    if !p.meters.iter().any(|m| m.exact) {
+    if !p.meters.iter().any(|m| m.exact) && p.balance.is_none() {
         return crate::tr!(format!("{} · 연결 필요", p.name), format!("{} · Not connected", p.name));
+    }
+    if p.meters.is_empty() {
+        if let Some(balance) = &p.balance { return format!("{} · {}", p.name, balance.amount_label()); }
     }
     let parts: Vec<String> =
         p.meters.iter().map(|m| format!("{} {}", meter_label(&m.label), fmt_usage(m.ratio, false))).collect();

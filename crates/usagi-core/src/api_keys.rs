@@ -23,11 +23,14 @@ pub(crate) fn env_var(provider: &str) -> Option<&'static str> {
     })
 }
 
+fn env_key(provider: &str) -> Option<String> {
+    let name = env_var(provider)?;
+    let value = std::env::var(name).ok()?;
+    crate::secret_store::validate_key(&value).ok()
+}
+
 pub(crate) fn env_detected(provider: &str) -> bool {
-    let Some(name) = env_var(provider) else { return false };
-    let Ok(value) = std::env::var(name) else { return false };
-    let value = crate::secret_store::Sensitive(value.into_bytes());
-    std::str::from_utf8(&value.0).is_ok_and(crate::secret_store::valid_key)
+    env_key(provider).is_some()
 }
 
 pub(crate) fn settings_url(provider: &str) -> Option<&'static str> {
@@ -235,13 +238,13 @@ pub(crate) fn mock_usage(provider: &str) -> Usage {
 
 pub(crate) fn read_usage(account: &Account) -> Result<Usage, UsageError> {
     let raw = match account.key_mode.as_deref() {
-        Some("env") => std::env::var(env_var(&account.provider).ok_or_else(|| Error::InvalidKey.usage_error())?)
-            .map_err(|_| Error::InvalidKey.usage_error())?,
+        Some("env") => env_key(&account.provider).ok_or_else(|| Error::InvalidKey.usage_error())?,
         Some("secret") => crate::secret_store::load(&account.id)
             .map_err(|_| Error::InvalidKey.usage_error())?
             .ok_or_else(|| Error::InvalidKey.usage_error())?,
         _ => return Err(Error::InvalidKey.usage_error()),
     };
+    let raw = crate::secret_store::validate_key(&raw).map_err(|_| Error::InvalidKey.usage_error())?;
     let key = crate::secret_store::Sensitive(raw.into_bytes());
     let key = std::str::from_utf8(&key.0).map_err(|_| Error::InvalidKey.usage_error())?;
     match fetch_usage(&account.provider, key) {
@@ -257,6 +260,19 @@ pub(crate) fn read_usage(account: &Account) -> Result<Usage, UsageError> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn whitespace_padded_env_key_is_detected_and_normalized_for_polling() {
+        const NAME: &str = "ZAI_API_KEY";
+        let previous = std::env::var_os(NAME);
+        std::env::set_var(NAME, "sk-test-1234 \r\n");
+        assert!(env_detected("zai"));
+        assert_eq!(env_key("zai").as_deref(), Some("sk-test-1234"));
+        std::env::set_var(NAME, "sk-test-1234é");
+        assert!(!env_detected("zai"));
+        assert_eq!(env_key("zai"), None);
+        if let Some(value) = previous { std::env::set_var(NAME, value); }
+        else { std::env::remove_var(NAME); }
+    }
     #[test]
     fn openrouter_key_and_credits() {
         let key = openrouter_key(&json!({"data":{"usage":2.0,"limit":10.0,"limit_remaining":8.0,"limit_reset":"daily","is_free_tier":false}})).unwrap();

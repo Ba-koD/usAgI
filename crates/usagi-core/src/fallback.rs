@@ -185,7 +185,7 @@ pub fn resolve(acc: &Account, all: &[Account]) -> (LoginStatus, Option<PathBuf>,
         }
     }
     // 2) 같은 계정으로 로그인된 다른 폴더
-    if !acc.is_claude() && codex_identity(acc).is_none() {
+    if !acc.is_claude() && (acc.provider != "codex" || codex_identity(acc).is_none()) {
         return (st, None, None);
     }
     for dir in candidates(acc, all) {

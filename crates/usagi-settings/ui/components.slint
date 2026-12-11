@@ -556,6 +556,7 @@ export component Fold inherits Rectangle {
     in property <float> k: 1;
     in property <length> gap;
     clip: true;
+    visible: root.k > 0.001;
     height: (root.gap + body.preferred-height) * root.k;
     opacity: min(1, root.k * 1.25);
     body := VerticalLayout { x: 0; y: root.gap; width: parent.width; height: self.preferred-height; @children }
@@ -1210,7 +1211,6 @@ component AlertChip inherits Rectangle {
             Actions.alert("replace", root.meter.key, 1, root.item.value, root.edit-lead);
         }
     }
-    // 팝업 안 입력값 (팝업이 열려 있을 때만 유효)
     private property <int> edit-pct: root.shown;
     private property <int> edit-lead: root.item.value;
 }
@@ -1338,7 +1338,7 @@ component AddAlert inherits ClickTarget {
     }
     pop := PopupWindow {
         close-policy: close-on-click-outside;
-        x: 0; y: parent.height + 6px; width: 372px; height: alert-content.preferred-height;
+        x: 0; y: parent.height + 6px; width: 388px; height: alert-content.preferred-height;
         PopupFrame {
             dismiss => { pop.close(); }
             alert-content := VerticalLayout {
@@ -1385,6 +1385,7 @@ component AddAlert inherits ClickTarget {
                         CenterItem { Text { text: "%"; color: Theme.sub; font-size: Theme.size-small; } }
                         Rectangle { horizontal-stretch: 1; }
                         UiButton { text: @tr("추가"); primary: true;
+                            enabled: !Actions.has-threshold(root.meter.taken-pct, root.meter.left ? 100 - custom-pct.value : custom-pct.value);
                             clicked => { Actions.alert("add", root.meter.key, 0, 0, root.meter.left ? 100 - custom-pct.value : custom-pct.value); pop.close(); } }
                     }
                     if root.kind == 1: HorizontalLayout { spacing: 8px;
@@ -2064,10 +2065,10 @@ export component AccountCard inherits Panel {
                 clicked => { Actions.account("login", root.entry.id, ""); } } }
             CenterItem { UiButton { text: @tr("삭제"); label: @tr("{} 계정 삭제", root.entry.title); small: true; danger: true; ghost: true;
                 clicked => {
-                    Actions.ask("remove", root.entry.id, root.entry.auth-kind == "apiKey" ? @tr("{} 계정 삭제 확인", root.entry.title) : @tr("{} 계정을 삭제할까요?", root.entry.title),
+                    Actions.ask("remove", root.entry.id, @tr("{} 계정 삭제 확인", root.entry.title),
                         root.entry.auth-kind == "apiKey" ? @tr("usAgI의 사용량과 암호화 저장된 API 키 삭제\n공급자 측 키는 유지")
-                            : root.entry.managed ? @tr("usAgI의 사용량과 계정 설정을 삭제합니다.\n전용 프로필의 로그인 파일과 대화 기록도 지웁니다.")
-                            : @tr("usAgI의 사용량과 계정 설정을 삭제합니다.\n공급자 로그인과 대화 기록은 유지합니다."));
+                            : root.entry.managed ? @tr("usAgI의 사용량과 계정 설정 삭제\n전용 프로필의 로그인 파일과 대화 기록도 함께 삭제")
+                            : @tr("usAgI의 사용량과 계정 설정 삭제\n공급자 로그인과 대화 기록은 유지"));
                 } } }
         }
     }
@@ -2155,9 +2156,12 @@ export component Dropdown inherits ClickTarget {
             list := ScrollView {
                 x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
                 content-width: self.visible-width;
+                content-height: max(self.visible-height, options.preferred-height);
                 horizontal-scrollbar-policy: always-off;
+                vertical-scrollbar-policy: as-needed;
                 options := VerticalLayout {
                     width: list.visible-width; height: self.preferred-height; spacing: 2px;
+                    padding-right: 14px;
                     for t[i] in root.model: MenuChoice { text: t; active: i == root.current;
                         clicked => { root.selected(i); menu.close(); } }
                     if root.picks.length > 0: VerticalLayout { padding: 4px; Rule {} }
@@ -2233,7 +2237,7 @@ export component PlaceCard inherits VerticalLayout {
     in property <bool> dim;
     private property <float> note-k: root.note != "" ? 1 : 0;
     animate note-k { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-    private property <length> cell-h: 92px;
+    private property <length> cell-h: root.cells == 4 ? 100px : 92px;
     // 칸마다 왼쪽·위 위치와 너비
     private property <[{x: length, y: length, w: length}]> spots: root.cells == 4
         ? [{ x: 0px, y: 0px, w: root.width * 0.5 }, { x: root.width * 0.5, y: 0px, w: root.width * 0.5 }, { x: 0px, y: root.cell-h, w: root.width * 0.5 }, { x: root.width * 0.5, y: root.cell-h, w: root.width * 0.5 }]
@@ -2338,11 +2342,12 @@ export component SizeInput inherits HorizontalLayout {
     in property <bool> enabled: true;
     callback edited(int);
     spacing: 8px;
+    height: root.width < 300px ? 52px : 36px;
     changed size => { step.value = root.size; }
     step := Stepper { label: @tr("크기"); minimum: 50; maximum: 3000; step: 10; value: root.size; field-width: 52px; enabled: root.enabled;
         committed(v) => { if v != root.size { root.edited(v); } } }
     CenterItem { Text { text: "%"; color: Theme.sub; font-size: Theme.size-small; } }
-    CenterItem { horizontal-stretch: 1; Hint { text: root.locked ? "" : @tr("위젯 모서리를 끌어도 조절"); } }
+    CenterItem { horizontal-stretch: 1; min-width: 0px; Hint { text: root.locked ? "" : @tr("위젯 모서리를 끌어도 조절"); wrap: word-wrap; } }
 }
 
 // 표시 값 아이콘: 퍼센트는 %, 남은 시간은 시계, 둘 다는 한쪽 원이 채운 시계인 % (퍼센트 먼저면 시계가 아래, 시간 먼저면 위).
@@ -2637,6 +2642,8 @@ component LookDetail inherits VerticalLayout {
 }
 component LookTree inherits HorizontalLayout {
     in property <[Account]> accounts; in property <Look> look; in property <int> most-graphs; in property <bool> small; in property <int> basis;
+    in property <length> room;
+    private property <bool> compact: root.small || root.room - (root.small ? 136px : 196px) - 1px - 2 * Theme.pad < 560px;
     Rectangle { width: root.small ? 136px : 196px; background: Theme.segment;
         VerticalLayout { padding: 8px; spacing: 2px; alignment: start;
             LookItem { text: @tr("전체"); active: Widgets.account == ""; clicked => { Widgets.account = ""; Widgets.graph = ""; } }
@@ -2656,16 +2663,16 @@ component LookTree inherits HorizontalLayout {
     }
     Rectangle { width: 1px; background: Theme.line; }
     VerticalLayout { horizontal-stretch: 1; min-width: 0px; padding-left: root.small ? 12px : Theme.pad; padding-right: self.padding-left; padding-top: 8px; padding-bottom: 14px; alignment: start;
-        if Widgets.account == "": Arrive { VerticalLayout { padding-top: root.small ? 0px : 6px; LookRows { look: root.look; graphs: root.most-graphs; small: true; flat: root.small; enabled: Widgets.live; basis: root.basis; } } }
+        if Widgets.account == "": Arrive { VerticalLayout { padding-top: root.compact ? 0px : 6px; LookRows { look: root.look; graphs: root.most-graphs; small: true; flat: root.compact; enabled: Widgets.live; basis: root.basis; } } }
         for a in root.accounts: VerticalLayout {
             if Widgets.account == a.id && (Widgets.graph == "" || a.meters.length <= 1): Arrive { VerticalLayout { spacing: 8px;
                 if a.meters.length <= 1: SettingRow { spacing: root.small ? 8px : Theme.gap-l; icon: @image-url("icons/eye.svg"); title: @tr("위젯에 표시");
                     Toggle { label: @tr("{} 위젯에 표시", a.title); checked: (Widgets.card ? a.screen : a.bar) > 0; enabled: Widgets.live; clicked => { Actions.graph(Widgets.target, a.id + ":", !self.checked); } } }
-                LookDetail { id: a.id; title: a.tab; look: Widgets.card ? a.screen-look : a.bar-look; enabled: Widgets.live && (Widgets.card ? a.screen : a.bar) > 0; graphs: Widgets.card ? a.screen-graphs : a.bar-graphs; small: root.small; basis: a.basis; own-basis: a.own-basis; }
+                LookDetail { id: a.id; title: a.tab; look: Widgets.card ? a.screen-look : a.bar-look; enabled: Widgets.live && (Widgets.card ? a.screen : a.bar) > 0; graphs: Widgets.card ? a.screen-graphs : a.bar-graphs; small: root.compact; basis: a.basis; own-basis: a.own-basis; }
             } }
             if Widgets.account == a.id && Widgets.graph != "" && a.meters.length > 1: VerticalLayout {
                 for m in a.meters: VerticalLayout { if Widgets.graph == m.key: Arrive {
-                    LookDetail { id: m.key; head: a.tab; title: m.label; look: Widgets.card ? m.screen-look : m.bar-look; enabled: Widgets.live && (Widgets.card ? m.screen : m.bar); single: true; small: root.small; basis: m.left ? 1 : 0; own-basis: m.own-basis; } } } }
+                    LookDetail { id: m.key; head: a.tab; title: m.label; look: Widgets.card ? m.screen-look : m.bar-look; enabled: Widgets.live && (Widgets.card ? m.screen : m.bar); single: true; small: root.compact; basis: m.left ? 1 : 0; own-basis: m.own-basis; } } } }
         }
     }
 }
@@ -2676,10 +2683,11 @@ export component LookPane inherits VerticalLayout {
     // 위젯 전체의 모양, 한 계정에 표시하는 그래프의 최대 수, 전체 기준 (0 사용량, 1 남은 양)
     in property <Look> look; in property <int> most-graphs; in property <int> basis;
     in property <bool> small;
+    in property <length> room;
     spacing: 10px;
     Section { text: @tr("모양"); opacity: Widgets.live ? 1 : 0.5; }
     Panel { inset: 0px; gap: 0px; dim: !Widgets.live; smooth: Motion.swapping;
-        LookTree { accounts: root.accounts; look: root.look; most-graphs: root.most-graphs; small: root.small; basis: root.basis; }
+        LookTree { accounts: root.accounts; look: root.look; most-graphs: root.most-graphs; small: root.small; basis: root.basis; room: root.room; }
     }
 }
 
@@ -2762,23 +2770,20 @@ export component ProviderSearch inherits VerticalLayout {
 // 계정 추가 단추와 공급자 고르기 메뉴: 다섯 공급자 + [그 외] 검색
 export component AddAccount inherits ClickTarget {
     private property <string> dbg: Debug.open;
-    private property <int> sign-in-mode;
-    private property <string> add-mode: root.sign-in-mode == 1 ? "preferExisting" : "";
-    private property <bool> more-open;
-    private property <string> query;
+    private property <string> popup-mode;
     changed dbg => {
-        if root.dbg == "providers" { root.open(); }
-        if root.dbg == "providers-more" { root.open(); root.more-open = true; }
+        if root.dbg == "providers" || root.dbg == "providers-more" || root.dbg == "providers-more-bottom" { root.open(root.dbg); }
     }
-    function open() { root.more-open = false; root.query = ""; providers.show(); }
-    function show-primary() { root.more-open = false; root.query = ""; }
-    function add(provider: string) { Actions.account("addNew", provider, root.add-mode); providers.close(); }
+    function open(mode: string) {
+        root.popup-mode = mode;
+        providers.show();
+    }
     label: @tr("계정 추가");
     height: 28px; border-radius: 14px; border-width: 1px;
     border-color: root.focused ? Theme.accent : Theme.line; background: root.hovered ? Theme.track : Theme.selected;
     opacity: root.enabled ? 1 : 0.45;
     animate background { duration: 120ms; }
-    clicked => { root.sign-in-mode = 0; root.open(); }
+    clicked => { root.open(""); }
     HorizontalLayout { padding-left: 9px; padding-right: 12px; spacing: 5px;
         CenterItem { Image { width: 14px; height: 14px; source: @image-url("icons/plus.svg"); colorize: Theme.ink; } }
         Text { text: @tr("추가"); font-size: Theme.size-small; vertical-alignment: center; color: Theme.ink; accessible-role: none; }
@@ -2787,27 +2792,66 @@ export component AddAccount inherits ClickTarget {
     // 목록: 공급자 다섯 줄 + [그 외] = 6 × 34px + 5 × 2px = 214px
     providers := PopupWindow {
         close-policy: close-on-click-outside; y: parent.height + 6px; width: 288px; height: provider-content.preferred-height;
+        property <int> sign-in-mode;
+        property <bool> more-open: root.popup-mode == "providers-more" || root.popup-mode == "providers-more-bottom";
+        property <string> query;
+        property <bool> bottom-pending: root.popup-mode == "providers-more-bottom";
+        property <bool> search-found: (self.query != "" && (Brand.matches(Brand.primary[0], self.query) || Brand.matches(Brand.primary[1], self.query)
+                || Brand.matches(Brand.primary[2], self.query) || Brand.matches(Brand.primary[3], self.query) || Brand.matches(Brand.primary[4], self.query)))
+            || Brand.matches(Brand.more[0], self.query) || Brand.matches(Brand.more[1], self.query)
+            || Brand.matches(Brand.more[2], self.query) || Brand.matches(Brand.more[3], self.query)
+            || Brand.matches(Brand.more[4], self.query) || Brand.matches(Brand.more[5], self.query)
+            || Brand.matches(Brand.more[6], self.query) || Brand.matches(Brand.more[7], self.query)
+            || Brand.matches(Brand.more[8], self.query);
+        function add(provider: string) {
+            Actions.account("addNew", provider, self.sign-in-mode == 1 && (provider == "claude" || provider == "codex") ? "preferExisting" : "");
+            self.close();
+        }
+        changed query => { more-list.content-y = 0px; }
+        changed more-open => { more-list.content-y = 0px; }
+        Timer { interval: 20ms; running: providers.bottom-pending; triggered => {
+            more-list.content-y = min(0px, more-list.visible-height - more-list.content-height);
+            providers.bottom-pending = false;
+        } }
         PopupFrame {
             dismiss => { providers.close(); }
             provider-content := VerticalLayout { padding: 6px; spacing: 2px;
-                Segments { options: [@tr("새 로그인"), @tr("기존 로그인 우선")]; index: root.sign-in-mode;
-                    selected(i) => { root.sign-in-mode = i; } }
+                Rectangle { height: 36px;
+                    Segments { visible: !providers.more-open; options: [@tr("새 로그인"), @tr("기존 로그인 우선")]; index: providers.sign-in-mode;
+                        selected(i) => { providers.sign-in-mode = i; } }
+                    Hint { visible: providers.more-open; x: 8px; y: 0; width: parent.width - 16px; height: parent.height;
+                        text: @tr("새 로그인·기존 우선은 Claude·Codex 전용"); vertical-alignment: center; }
+                }
                 Rectangle { height: 2px; }
                 Rectangle { height: 214px; clip: true;
                     VerticalLayout { x: 0; y: 0; width: parent.width; height: parent.height; spacing: 2px; alignment: start;
-                        visible: !root.more-open;
-                        for p in Brand.primary: ProviderRow { info: p; clicked => { root.add(p.id); } }
-                        MoreRow { open: false; clicked => { root.more-open = true; search.focus-field(); } }
+                        visible: !providers.more-open;
+                        for p in Brand.primary: ProviderRow { info: p; clicked => { providers.add(p.id); } }
+                        MoreRow { open: false; clicked => { providers.more-open = true; search.focus(); } }
                     }
                     VerticalLayout { x: 0; y: 0; width: parent.width; height: parent.height; spacing: 2px;
-                        visible: root.more-open;
-                        BackRow { clicked => { root.show-primary(); } }
+                        visible: providers.more-open;
+                        BackRow { clicked => { providers.more-open = false; providers.query = ""; } }
+                        search := TextField { placeholder: @tr("공급자 검색…"); text <=> providers.query; }
                         more-list := ScrollView {
                             vertical-stretch: 1;
                             content-width: self.visible-width;
+                            content-height: max(self.visible-height, more-rows.preferred-height);
                             horizontal-scrollbar-policy: always-off;
-                            search := ProviderSearch { x: 0; y: 0; width: more-list.visible-width; height: self.preferred-height;
-                                query <=> root.query; picked(id) => { root.add(id); } }
+                            vertical-scrollbar-policy: as-needed;
+                            more-rows := VerticalLayout {
+                                width: more-list.visible-width; height: self.preferred-height; spacing: 0px;
+                                padding-right: 14px;
+                                for p in Brand.primary: VerticalLayout {
+                                    if providers.query != "" && Brand.matches(p, providers.query): ProviderRow { info: p; clicked => { providers.add(p.id); } }
+                                }
+                                for p in Brand.more: VerticalLayout {
+                                    if Brand.matches(p, providers.query): ProviderRow { info: p; clicked => { providers.add(p.id); } }
+                                }
+                                if providers.query != "" && !providers.search-found: Rectangle { height: 34px;
+                                    Hint { x: 12px; width: parent.width - 24px; text: @tr("검색 결과 없음"); wrap: no-wrap; overflow: elide; }
+                                }
+                            }
                         }
                     }
                 }

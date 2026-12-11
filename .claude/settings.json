@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo Re-read AGENTS.md and the active intent and behavior spec after compaction."
+          }
+        ]
+      }
+    ]
+  }
+}

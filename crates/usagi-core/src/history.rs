@@ -1405,26 +1405,16 @@ fn rank(label: &str) -> (u64, bool, &str) {
 
 /// 계정 이름: 붙인 이름, 없으면 공급자 이름 (같은 공급자의 이름 없는 계정이 여럿이면 번호)
 fn account_names(list: &[Account]) -> Vec<String> {
-    let plain = |a: &Account| {
-        a.label.trim().is_empty().then_some(match a.provider.as_str() {
-            "codex" => "Codex",
-            crate::antigravity::PROVIDER => "Antigravity",
-            "copilot" => "Copilot",
-            "cursor" => "Cursor",
-            "grok" => "Grok",
-            "gemini" => "Gemini",
-            "openrouter" => "OpenRouter",
-            "deepseek" => "DeepSeek",
-            "kimi" => "Kimi",
-            "zai" => "Z.ai",
-            _ => "Claude",
-        })
+    let plain = |a: &Account| -> Option<String> {
+        a.label.trim().is_empty().then(||
+            crate::engine::ProviderId::from_key(&a.provider).map_or_else(|| a.provider.clone(), |id| id.name().into())
+        )
     };
     (0..list.len())
         .map(|i| match plain(&list[i]) {
             None => list[i].label.trim().to_string(),
-            Some(name) if list.iter().filter(|a| plain(a) == Some(name)).count() == 1 => name.to_string(),
-            Some(name) => format!("{name} {}", list[..=i].iter().filter(|a| plain(a) == Some(name)).count()),
+            Some(name) if list.iter().filter(|a| plain(a).as_deref() == Some(name.as_str())).count() == 1 => name,
+            Some(name) => format!("{name} {}", list[..=i].iter().filter(|a| plain(a).as_deref() == Some(name.as_str())).count()),
         })
         .collect()
 }
@@ -2424,6 +2414,17 @@ pub fn synthetic(snap: &Snapshot, now: f64) -> (Vec<Point>, Vec<Event>) {
 mod tests {
     use super::*;
     use crate::engine::{Meter, ProviderId, ProviderView, Trouble};
+
+    #[test]
+    fn unlabeled_accounts_use_all_provider_names() {
+        let accounts: Vec<_> = ProviderId::ALL.iter().map(|id| account(id.key(), id.key(), "")).collect();
+        let names = account_names(&accounts);
+        assert_eq!(names.len(), ProviderId::ALL.len());
+        for (id, name) in ProviderId::ALL.into_iter().zip(names) {
+            assert_eq!(name, id.name(), "{}", id.key());
+            if id != ProviderId::Claude { assert_ne!(name, "Claude"); }
+        }
+    }
 
     #[test]
     fn chart_metadata_has_one_first_hit_per_cycle_and_exact_peak_coordinates() {

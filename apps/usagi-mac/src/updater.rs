@@ -144,7 +144,7 @@ pub fn apply(staged: &Path) -> Result<(), String> {
     let old = app.with_extension("app.old");
     if usagi_core::config::portable_dir().is_some_and(|dir| dir.starts_with(&app) || dir.starts_with(&old)) {
         return Err(usagi_core::tr!(
-            "포터블 데이터를 앱 밖으로 옮기지 못해 업데이트를 중단했습니다. 앱 폴더의 쓰기 권한이나 옆의 .data 폴더를 확인하세요.",
+            "포터블 데이터 이동 실패로 업데이트 중단. 앱 폴더 쓰기 권한 또는 옆의 .data 폴더 확인 필요",
             "The update was stopped because portable data could not be moved outside the app. Check folder permissions or the .data folder next to the app."
         ).into());
     }

@@ -49,12 +49,12 @@ pub struct Config {
 impl Config {
     /// 이 공급자를 표시할지. Antigravity가 생기기 전의 기본값(claude·codex)을 그대로 둔 설정 파일은 전체로 봄
     pub fn shows(&self, provider: &str) -> bool {
+        let legacy_default = self.providers == ["claude", "codex"]
+            || self.providers == ["claude", "codex", "antigravity"]
+            || self.providers == ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini"]
+            || self.providers == ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"];
         self.providers.iter().any(|p| p == provider)
-            || (provider == crate::antigravity::PROVIDER && self.providers == ["claude", "codex"])
-            || (matches!(provider, "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro" | "openrouter" | "deepseek" | "kimi" | "zai")
-                && (self.providers == ["claude", "codex"] || self.providers == ["claude", "codex", "antigravity"]))
-            || (crate::api_keys::is_api_key(provider)
-                && self.providers == ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"])
+            || (legacy_default && crate::engine::ProviderId::of(provider).is_some())
     }
 }
 
@@ -600,6 +600,22 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_defaults_upgrade_without_overriding_explicit_subset() {
+        let all: Vec<String> = crate::engine::ProviderId::ALL.iter().map(|id| id.key().into()).collect();
+        for count in [2, 3, 7, 10, 14] {
+            let config = Config { providers: all[..count].to_vec(), ..Config::default() };
+            for id in crate::engine::ProviderId::ALL {
+                assert!(config.shows(id.key()), "legacy {count}: {}", id.key());
+            }
+        }
+        let subset = Config { providers: vec!["claude".into()], ..Config::default() };
+        assert!(subset.shows("claude"));
+        for id in crate::engine::ProviderId::ALL.into_iter().filter(|id| *id != crate::engine::ProviderId::Claude) {
+            assert!(!subset.shows(id.key()), "explicit subset: {}", id.key());
+        }
+    }
 
     #[test]
     fn mac_portable_data_survives_replacement_by_an_older_updater() {

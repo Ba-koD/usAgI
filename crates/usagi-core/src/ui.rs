@@ -204,7 +204,7 @@ pub(crate) fn accounts_json(state: &State, snap: Option<&Snapshot>, paces: &Pace
                 "bar": bar, "screen": screen,
                 "looks": looks(state, &a.id),
                 "email": email, "plan": view.and_then(|v| v.plan.as_deref())
-                    .map(|p| if a.is_antigravity() { p.trim().to_owned() } else { codex::plan_label(p) })
+                    .map(|p| plan_badge(&a.provider, p))
                     .filter(|p| !p.is_empty()), "dup": dup,
                 "collapsed": state.0.get("prefs").and_then(|p| p.get("collapsed")).and_then(|c| c.as_array())
                     .is_some_and(|c| c.iter().any(|x| x.as_str() == Some(a.id.as_str()))),
@@ -238,8 +238,8 @@ pub(crate) fn accounts_json(state: &State, snap: Option<&Snapshot>, paces: &Pace
                     .map(|b| json!({ "amount": b.amount_label(), "autoReload": b.auto_reload })),
                 "managed": accounts::is_managed(a),
                 "name": view.map(|v| v.name.clone())
-                    .unwrap_or_else(|| crate::engine::ProviderId::of(&a.provider).map_or("Codex", crate::engine::ProviderId::name).into()),
-                "exact": view.is_some_and(|v| v.meters.iter().any(|m| m.exact)),
+                    .unwrap_or_else(|| if !a.label.trim().is_empty() { a.label.trim().to_owned() } else { crate::engine::ProviderId::of(&a.provider).map_or_else(|| a.provider.clone(), |id| id.name().into()) }),
+                "exact": view.is_some_and(has_exact_data),
                 "note": view.and_then(|v| v.note.clone()),
                 // 마지막 확인이 실패해 값이 정확하지 않은 이유 (연결 오류·조회 제한·다시 연결 필요)
                 "trouble": view.and_then(|v| v.trouble).map(|t| t.text()),
@@ -270,6 +270,14 @@ pub(crate) fn accounts_json(state: &State, snap: Option<&Snapshot>, paces: &Pace
         .collect()
 }
 
+fn plan_badge(provider: &str, plan: &str) -> String {
+    if provider == "codex" { codex::plan_label(plan) } else { plan.trim().to_owned() }
+}
+
+fn has_exact_data(view: &crate::engine::ProviderView) -> bool {
+    view.balance.is_some() || view.meters.iter().any(|meter| meter.exact)
+}
+
 /// 만료 알림 한 종류가 끝나는 시각 (지금 알 수 있고 아직 지나지 않은 것만)
 fn expiry_end(kind: crate::expiry::Kind, view: Option<&crate::engine::ProviderView>, login: Option<&crate::login::LoginStatus>, now: f64) -> Option<f64> {
     use crate::expiry::Kind;
@@ -287,7 +295,7 @@ fn expiry_end(kind: crate::expiry::Kind, view: Option<&crate::engine::ProviderVi
 fn route_json(report: &crate::routes::RouteReport, view: Option<&crate::engine::ProviderView>, logged_out: bool, now: f64) -> Value {
     let trouble = view.and_then(|v| v.trouble).map(|t| t.text());
     let reason = if logged_out { Some(crate::tr!("로그인 필요", "Sign-in needed")) } else { trouble };
-    let shows_values = reason.is_none() && view.is_some_and(|v| v.meters.iter().any(|m| m.exact));
+    let shows_values = reason.is_none() && view.is_some_and(has_exact_data);
     let used = report.used.filter(|_| shows_values).map(|(route, _)| route);
     json!({
         "head": crate::routes::headline(report, shows_values, reason, now),
@@ -507,10 +515,17 @@ pub fn apply_meter_ipc(state: &mut State, cmd: &str, msg: &Value) -> bool {
 
 pub fn clear_usage(a: &Account) {
     let key = a.usage_key();
-    let _ = std::fs::remove_file(crate::codex::saved_path(&key));
-    let _ = std::fs::remove_file(crate::bridge::path(&key));
-    let _ = std::fs::remove_file(crate::antigravity::saved_path(&key));
+    remove_usage_files(&usage_paths(&key));
     crate::usage_retry::forget(&key);
+}
+
+fn usage_paths(key: &str) -> [std::path::PathBuf; 4] {
+    [crate::codex::saved_path(key), crate::bridge::path(key),
+        crate::antigravity::saved_path(key), crate::provider_quota::saved_path(key)]
+}
+
+fn remove_usage_files(paths: &[std::path::PathBuf]) {
+    for path in paths { let _ = std::fs::remove_file(path); }
 }
 
 /// 계정 제거와 함께 저장할 알림·그래프 설정 정리.
@@ -535,5 +550,76 @@ pub fn forget_account_settings(state: &mut State, a: &Account) {
         if let Some(list) = prefs.get_mut("collapsed").and_then(|v| v.as_array_mut()) {
             list.retain(|x| x.as_str() != Some(a.id.as_str()));
         }
+    }
+}
+
+#[cfg(test)]
+mod provider_audit_tests {
+    use super::*;
+    use crate::engine::ProviderId;
+
+    fn account(id: ProviderId) -> Account {
+        Account {
+            id: format!("{}-1", id.key()), provider: id.key().into(), dir: format!("fixture/{}", id.key()),
+            label: String::new(), show: true, chain: None, revision: 0,
+            statusline_original: None, identity: None, key_mode: None, key_hint: None,
+        }
+    }
+
+    #[test]
+    fn plan_badges_are_provider_specific_for_every_variant() {
+        for id in ProviderId::ALL {
+            for plan in ["Pro", "PRO", "Kiro Pro Max", "SuperGrok Heavy"] {
+                let shown = plan_badge(id.key(), plan);
+                if id == ProviderId::Codex {
+                    if plan.eq_ignore_ascii_case("pro") { assert_eq!(shown, "Pro 200"); }
+                    else { assert!(!shown.is_empty()); }
+                } else {
+                    assert_eq!(shown, plan, "{} {plan}", id.key());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_provider_removal_includes_quota_cache_and_deletes_files() {
+        for id in ProviderId::ALL {
+            let account = account(id);
+            let key = account.usage_key();
+            let paths = usage_paths(&key);
+            let quota = crate::provider_quota::saved_path(&key);
+            assert!(paths.contains(&quota), "{}", id.key());
+            std::fs::create_dir_all(quota.parent().unwrap()).unwrap();
+            std::fs::write(&quota, b"fixture").unwrap();
+            clear_usage(&account);
+            assert!(!quota.exists(), "{}", id.key());
+        }
+    }
+
+    #[test]
+    fn balance_only_accounts_are_exact_and_connected_in_both_languages() {
+        let now = 1_800_000_000.0;
+        for id in [ProviderId::OpenRouter, ProviderId::DeepSeek, ProviderId::Kimi] {
+            let mut snap = crate::engine::mock_snapshot_for(&[account(id)], now);
+            let view = &mut snap.providers[0];
+            view.meters.clear();
+            view.balance = Some(crate::bridge::Balance { amount: 24.5, currency: "USD".into(), auto_reload: None });
+            assert!(has_exact_data(view));
+            let report = crate::routes::RouteReport {
+                used: Some((crate::routes::Route::Api, now)),
+                rows: vec![crate::routes::RouteRow {
+                    route: crate::routes::Route::Api, name: "API".into(), detail: "fixture".into(),
+                    status: crate::routes::RouteStatus::Received(now),
+                }],
+            };
+            for lang in [crate::i18n::Lang::Ko, crate::i18n::Lang::En] {
+                crate::i18n::set(lang);
+                assert_eq!(crate::texts::provider_line(view), format!("{} · $24.50", id.name()));
+                let route = route_json(&report, Some(view), false, now);
+                assert_eq!(route["rows"][0]["used"], true);
+                assert_eq!(route["head"], if lang == crate::i18n::Lang::Ko { "지금 값: API · 방금" } else { "Current values: API · just now" });
+            }
+        }
+        crate::i18n::set(crate::i18n::Lang::Ko);
     }
 }

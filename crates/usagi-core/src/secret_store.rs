@@ -15,16 +15,23 @@ fn safe_id(id: &str) -> io::Result<()> {
 }
 
 pub fn validate_key(input: &str) -> Result<String, &'static str> {
-    let key = input.trim();
-    if !valid_key(input) {
+    let key = input.trim_ascii();
+    if !valid_key(key) {
         return Err(crate::tr!("API 키 형식 오류", "Invalid API key format"));
     }
     Ok(key.to_owned())
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn keychain_service_name(dev_build: bool, portable: bool, config_dir: &std::path::Path) -> String {
+    if !dev_build && !portable { return "me.intp.usagi.apikey".into(); }
+    let scope = if portable { "portable" } else { "dev" };
+    let digest = crate::sha256::hex(config_dir.to_string_lossy().as_bytes());
+    format!("me.intp.usagi.apikey.{scope}.{}", &digest[..16])
+}
+
 pub(crate) fn valid_key(input: &str) -> bool {
-    let key = input.trim();
-    !key.is_empty() && key.len() <= MAX_KEY_BYTES && !key.chars().any(|c| c.is_ascii_control() || c.is_ascii_whitespace())
+    !input.is_empty() && input.len() <= MAX_KEY_BYTES && input.bytes().all(|b| b.is_ascii_graphic())
 }
 
 pub fn mask_hint(key: &str) -> String {
@@ -44,25 +51,25 @@ pub fn storage_note() -> &'static str {
 
 pub fn save(id: &str, secret: &str) -> io::Result<()> {
     safe_id(id)?;
-    #[cfg(windows)] { save_at(&crate::config::config_dir(), id, secret) }
-    #[cfg(target_os = "macos")] { mac::save(id, secret) }
-    #[cfg(all(not(any(windows, target_os = "macos")), test))] { memory::save(id, secret) }
+    #[cfg(all(windows, not(test)))] { save_at(&crate::config::config_dir(), id, secret) }
+    #[cfg(all(target_os = "macos", not(test)))] { mac::save(id, secret) }
+    #[cfg(test)] { memory::save(id, secret) }
     #[cfg(all(not(any(windows, target_os = "macos")), not(test)))] { let _ = secret; Err(Error::other("OS encrypted key storage unsupported on this platform")) }
 }
 
 pub fn load(id: &str) -> io::Result<Option<String>> {
     safe_id(id)?;
-    #[cfg(windows)] { load_at(&crate::config::config_dir(), id) }
-    #[cfg(target_os = "macos")] { mac::load(id) }
-    #[cfg(all(not(any(windows, target_os = "macos")), test))] { memory::load(id) }
+    #[cfg(all(windows, not(test)))] { load_at(&crate::config::config_dir(), id) }
+    #[cfg(all(target_os = "macos", not(test)))] { mac::load(id) }
+    #[cfg(test)] { memory::load(id) }
     #[cfg(all(not(any(windows, target_os = "macos")), not(test)))] { Err(Error::other("OS encrypted key storage unsupported on this platform")) }
 }
 
 pub fn delete(id: &str) -> io::Result<()> {
     safe_id(id)?;
-    #[cfg(windows)] { delete_at(&crate::config::config_dir(), id) }
-    #[cfg(target_os = "macos")] { mac::delete(id) }
-    #[cfg(all(not(any(windows, target_os = "macos")), test))] { memory::delete(id) }
+    #[cfg(all(windows, not(test)))] { delete_at(&crate::config::config_dir(), id) }
+    #[cfg(all(target_os = "macos", not(test)))] { mac::delete(id) }
+    #[cfg(test)] { memory::delete(id) }
     #[cfg(all(not(any(windows, target_os = "macos")), not(test)))] { Ok(()) }
 }
 
@@ -150,7 +157,7 @@ pub fn delete_at(dir: &Path, id: &str) -> io::Result<()> {
     }
 }
 
-#[cfg(all(not(windows), test))]
+#[cfg(test)]
 mod memory {
     use super::*;
     use std::collections::HashMap;
@@ -165,9 +172,6 @@ mod memory {
     pub fn delete(id: &str) -> io::Result<()> { KEYS.lock().unwrap().remove(id); Ok(()) }
 }
 
-#[cfg(all(target_os = "macos", test))]
-mod mac { pub use super::memory::{delete, load, save}; }
-
 #[cfg(all(target_os = "macos", not(test)))]
 mod mac {
     use super::*;
@@ -178,6 +182,10 @@ mod mac {
     const UTF8: u32 = 0x0800_0100;
     const NOT_FOUND: i32 = -25300;
     const DUPLICATE: i32 = -25299;
+
+    fn service_name() -> String {
+        keychain_service_name(crate::config::DEV_BUILD, crate::config::portable_dir().is_some(), &crate::config::config_dir())
+    }
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
@@ -229,7 +237,7 @@ mod mac {
     }
     fn set(dict: &Owned, key: CF, value: CF) { unsafe { CFDictionarySetValue(dict.0.cast_mut(), key, value); } }
     fn query(id: &str) -> io::Result<(Owned, Owned, Owned)> {
-        let service = string("me.intp.usagi.apikey")?;
+        let service = string(&service_name())?;
         let account = string(id)?;
         let attrs = dict()?;
         unsafe {
@@ -289,11 +297,26 @@ mod tests {
     #[test]
     fn format_and_hint() {
         assert_eq!(validate_key("  sk-abcd1234  ").unwrap(), "sk-abcd1234");
-        for key in ["", " ", "a b", "a\nb", "a\rb", "a\tb", "x\u{7f}y"] { assert!(validate_key(key).is_err()); }
+        assert_eq!(validate_key("sk-test-1234 \r\n").unwrap(), "sk-test-1234");
+        assert!(!valid_key(" sk-abcd1234"));
+        for key in ["", " ", "a b", "a\nb", "a\rb", "a\tb", "x\u{7f}y", "키-abc", "abc\u{00a0}def", "abc\u{00a0}"] { assert!(validate_key(key).is_err()); }
         assert!(validate_key(&"x".repeat(513)).is_err());
         assert_eq!(mask_hint("sk-abcd1234"), "…1234");
         assert_eq!(mask_hint("small"), "••••");
         assert_eq!(mask_hint("éééééééé"), "••••");
+    }
+    #[test]
+    fn keychain_scopes_never_overlap_production() {
+        let path = std::path::Path::new("portable-fixture/config");
+        let production = keychain_service_name(false, false, path);
+        let dev = keychain_service_name(true, false, path);
+        let portable = keychain_service_name(false, true, path);
+        assert_eq!(production, "me.intp.usagi.apikey");
+        assert_ne!(dev, production);
+        assert_ne!(portable, production);
+        assert_ne!(dev, portable);
+        assert_eq!(dev, keychain_service_name(true, false, path));
+        assert_eq!(portable, keychain_service_name(true, true, path));
     }
     #[test]
     fn rejects_unsafe_ids() {

@@ -60,6 +60,11 @@ msgstr "Reset"
 
 #: ui/settings.slint:144 ui/settings.slint:146
 msgctxt "SettingsView"
+msgid "{} 설정 초기화 확인"
+msgstr "Confirm reset of {} settings"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
 msgid "{} 설정 초기화"
 msgstr "Reset {} settings"
 
@@ -545,6 +550,11 @@ msgstr "Open advanced settings file"
 
 #: ui/settings.slint:332 ui/settings.slint:334
 msgctxt "SettingsView"
+msgid "모든 설정 초기화 확인"
+msgstr "Confirm reset of all settings"
+
+#: ui/settings.slint
+msgctxt "SettingsView"
 msgid "모든 설정 초기화"
 msgstr "Reset all settings"
 
@@ -1019,20 +1029,15 @@ msgctxt "AccountCard"
 msgid "usAgI의 사용량과 암호화 저장된 API 키 삭제\n공급자 측 키는 유지"
 msgstr "Deletes usage data and the encrypted API key from usAgI\nThe provider-side key remains active"
 
-#: ui/components.slint:942
+#: ui/components.slint
 msgctxt "AccountCard"
-msgid "{} 계정을 삭제할까요?"
-msgstr "Delete account {}?"
+msgid "usAgI의 사용량과 계정 설정 삭제\n전용 프로필의 로그인 파일과 대화 기록도 함께 삭제"
+msgstr "Delete usage and account settings from usAgI.\nAlso delete sign-in files and conversations in its dedicated profile."
 
 #: ui/components.slint
 msgctxt "AccountCard"
-msgid "usAgI의 사용량과 계정 설정을 삭제합니다.\n전용 프로필의 로그인 파일과 대화 기록도 지웁니다."
-msgstr "Deletes usage and account settings from usAgI.\nAlso deletes sign-in files and conversations in its dedicated profile."
-
-#: ui/components.slint
-msgctxt "AccountCard"
-msgid "usAgI의 사용량과 계정 설정을 삭제합니다.\n공급자 로그인과 대화 기록은 유지합니다."
-msgstr "Deletes usage and account settings from usAgI.\nYour provider sign-in and conversations are kept."
+msgid "usAgI의 사용량과 계정 설정 삭제\n공급자 로그인과 대화 기록은 유지"
+msgstr "Delete usage and account settings from usAgI.\nKeep the provider sign-in and conversations."
 
 #: ui/settings.slint:345
 msgctxt "SettingsView"
@@ -1051,8 +1056,13 @@ msgstr "Delete profile and history"
 
 #: ui/settings.slint:351
 msgctxt "SettingsView"
-msgid "{} 프로필·로컬 기록 삭제"
-msgstr "Delete the profile and local history for {}?"
+msgid "{} 프로필·로컬 기록 삭제 확인"
+msgstr "Confirm deletion of the profile and local history for {}"
+
+#: ui/components.slint
+msgctxt "AddAccount"
+msgid "새 로그인·기존 우선은 Claude·Codex 전용"
+msgstr "New sign-in and existing sign-in preference apply only to Claude and Codex"
 
 #: ui/settings.slint:352
 msgctxt "SettingsView"
@@ -2033,6 +2043,11 @@ msgstr "Search providers…"
 
 #: ui/components.slint
 msgctxt "ProviderSearch"
+msgid "검색 결과 없음"
+msgstr "No matches"
+
+#: ui/components.slint
+msgctxt "AddAccount"
 msgid "검색 결과 없음"
 msgstr "No matches"
 

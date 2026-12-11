@@ -651,6 +651,33 @@ mod tests {
     use serde_json::json;
     use usagi_core::time::{self, HOUR};
 
+    #[test]
+    fn settings_view_renders_responsive_look_layout_headlessly() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, PlatformError, WindowAdapter};
+        use slint::ComponentHandle;
+        use std::rc::Rc;
+
+        struct Headless(Rc<MinimalSoftwareWindow>);
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> { Ok(self.0.clone()) }
+        }
+
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let view = super::SettingsView::new().unwrap();
+        view.set_page(2);
+        view.show().unwrap();
+        for width in [640_u32, 700, 760, 1000] {
+            window.set_size(slint::PhysicalSize::new(width, 700));
+            slint::platform::update_timers_and_animations();
+            let mut pixels = vec![slint::Rgb8Pixel::new(0, 0, 0); width as usize * 700];
+            window.request_redraw();
+            assert!(window.draw_if_needed(|renderer| { renderer.render(&mut pixels, width as usize); }));
+            assert!(pixels.iter().any(|pixel| *pixel != pixels[0]), "blank settings view at {width}px");
+        }
+    }
+
     fn seoul(y: i32, m: u32, d: u32, h: u32, mi: u32) -> f64 {
         time::to_ts_in(y, m, d, h, mi, &time::tz_named("Asia/Seoul").unwrap()).unwrap()
     }

@@ -81,6 +81,23 @@ pub enum ProviderId {
 }
 
 impl ProviderId {
+    pub const ALL: [Self; 14] = [
+        Self::Claude, Self::Codex, Self::Antigravity, Self::Copilot, Self::Cursor,
+        Self::Grok, Self::Gemini, Self::Windsurf, Self::JetBrains, Self::Kiro,
+        Self::OpenRouter, Self::DeepSeek, Self::Kimi, Self::Zai,
+    ];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Claude => "claude", Self::Codex => "codex", Self::Antigravity => "antigravity",
+            Self::Copilot => "copilot", Self::Cursor => "cursor", Self::Grok => "grok",
+            Self::Gemini => "gemini", Self::Windsurf => "windsurf", Self::JetBrains => "jetbrains",
+            Self::Kiro => "kiro", Self::OpenRouter => "openrouter", Self::DeepSeek => "deepseek",
+            Self::Kimi => "kimi", Self::Zai => "zai",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> { Self::of(key) }
     pub fn short_name(self) -> &'static str {
         match self {
             Self::Windsurf => "WS", Self::JetBrains => "JB", Self::Kiro => "KR",
@@ -1155,7 +1172,9 @@ impl Sources {
             (&src.acc, src.usage.as_ref().and_then(|s| Some((s.source?, s.ts))), None)
         });
         let quotas = self.quotas.iter().map(|src| {
-            (&src.acc, src.usage.as_ref().map(|s| (crate::routes::Route::Api, s.ts)), None)
+            let id = ProviderId::of(&src.acc.provider).expect("known quota provider");
+            let route = crate::routes::quota_route(id).expect("quota route");
+            (&src.acc, src.usage.as_ref().map(|s| (route, s.ts)), None)
         });
         claude.chain(codex).chain(agy).chain(quotas).collect()
     }
@@ -1263,7 +1282,10 @@ impl Sources {
                     let name = if src.acc.label.trim().is_empty() { display.map(|d| format!("{} ({d})", id.name())).unwrap_or_else(|| display_name(id, &src.acc)) } else { display_name(id, &src.acc) };
                     providers.push(ProviderView {
                         id, account_id: src.acc.id.clone(), name,
-                        meters: s.meters.clone(), updated_at: Some(s.ts), note: None, forecast: None,
+                        meters: s.meters.iter().cloned().map(|mut meter| {
+                            if meter.resets_at.is_some_and(|at| at <= now) { meter.exact = false; }
+                            meter
+                        }).collect(), updated_at: Some(s.ts), note: Some(updated_note(now - s.ts)), forecast: None,
                         show: src.acc.show, email, workspace_id: None, plan: s.plan.clone(),
                         credits: None, refills: None, extra: None, coupons: Vec::new(), balance: s.balance.clone(), trouble: None,
                     });
@@ -1897,7 +1919,7 @@ fn mock_snapshot(now: f64) -> Snapshot {
 }
 
 #[cfg(any(test, feature = "mock"))]
-fn mock_snapshot_for(accounts: &[Account], now: f64) -> Snapshot {
+pub(crate) fn mock_snapshot_for(accounts: &[Account], now: f64) -> Snapshot {
     let wave = |base: f64, phase: f64| (base + 0.08 * (now / 40.0 + phase).sin()).clamp(0.0, 1.0);
     let mut providers = Vec::new();
     let mut logins = HashMap::new();
@@ -1996,7 +2018,7 @@ mod tests {
     #[test]
     fn mock_snapshot_has_all_fourteen_providers_and_matching_recent_history_reset() {
         let now = 1_800_000_000.0;
-        let ids = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro", "openrouter", "deepseek", "kimi", "zai"];
+        let ids = ProviderId::ALL.map(ProviderId::key);
         let accounts: Vec<Account> = ids.iter().map(|id| Account {
             id: format!("{id}-1"), provider: (*id).into(), dir: format!("fixture/{id}"),
             label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None,
@@ -2016,6 +2038,71 @@ mod tests {
                 if let Some(latest) = latest {
                     assert!((latest.resets_at.unwrap() - meter.resets_at.unwrap()).abs() <= 60.0, "{} {}", view.account_id, meter.label);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn all_provider_accounts_logos_and_localized_lines_are_live() {
+        let mut state = State::default();
+        let rows: Vec<_> = ProviderId::ALL.into_iter().map(|id| {
+            let api_key = crate::api_keys::is_api_key(id.key());
+            serde_json::json!({
+                "id": format!("{}-1", id.key()), "provider": id.key(),
+                "dir": if api_key { "api-key".to_owned() } else { format!("fixture/{}", id.key()) },
+                "key_mode": if api_key { Some("env") } else { None },
+            })
+        }).collect();
+        state.0.insert("accounts".into(), serde_json::json!(rows));
+        let accounts = accounts::load(&state);
+        assert_eq!(accounts.len(), ProviderId::ALL.len());
+        let snap = mock_snapshot_for(&accounts, 1_800_000_000.0);
+        for id in ProviderId::ALL {
+            assert_eq!(ProviderId::from_key(id.key()), Some(id));
+            assert_eq!(accounts.iter().filter(|account| account.provider == id.key()).count(), 1);
+            let mask = crate::logos::render(id, 24);
+            assert_eq!(mask.len(), 24 * 24, "logo: {}", id.key());
+            assert!(mask.iter().any(|alpha| *alpha > 0), "empty logo: {}", id.key());
+            let _color = crate::logos::brand_color(id);
+            let view = snap.providers.iter().find(|view| view.id == id).unwrap();
+            for lang in [crate::i18n::Lang::Ko, crate::i18n::Lang::En] {
+                crate::i18n::set(lang);
+                let line = crate::texts::provider_line(view);
+                assert!(line.starts_with(&view.name), "{} {lang:?}: {line}", id.key());
+                assert!(!line.contains(crate::tr!("연결 필요", "Not connected")), "{} {lang:?}", id.key());
+            }
+        }
+        crate::i18n::set(crate::i18n::Lang::Ko);
+    }
+
+    #[test]
+    fn quota_sources_report_the_route_shown_by_the_status_rows() {
+        use crate::routes::Route;
+        let now = 1_800_000_000.0;
+        let accounts: Vec<_> = ProviderId::ALL.into_iter().filter(|id| !matches!(id,
+            ProviderId::Claude | ProviderId::Codex | ProviderId::Antigravity)).map(|id| Account {
+            id: format!("{}-1", id.key()), provider: id.key().into(), dir: format!("fixture/{}", id.key()),
+            label: String::new(), show: true, chain: None, revision: 0,
+            statusline_original: None, identity: None, key_mode: None, key_hint: None,
+        }).collect();
+        let mut sources = Sources::build(&Config::default(), &accounts, &HashMap::new());
+        assert_eq!(sources.quotas.len(), 11);
+        for source in &mut sources.quotas {
+            source.usage = Some(crate::provider_quota::Usage { ts: now, meters: Vec::new(), plan: None, balance: None });
+        }
+        let used = sources.used_routes();
+        for id in ProviderId::ALL {
+            let expected = match id {
+                ProviderId::Grok | ProviderId::Kiro => Some(Route::Cli),
+                ProviderId::Windsurf | ProviderId::JetBrains => Some(Route::App),
+                ProviderId::Copilot | ProviderId::Cursor | ProviderId::Gemini | ProviderId::OpenRouter
+                | ProviderId::DeepSeek | ProviderId::Kimi | ProviderId::Zai => Some(Route::Api),
+                ProviderId::Claude | ProviderId::Codex | ProviderId::Antigravity => None,
+            };
+            assert_eq!(crate::routes::quota_route(id), expected, "{}", id.key());
+            if let Some(expected) = expected {
+                let route = used.iter().find(|(account, _, _)| account.provider == id.key()).unwrap().1.unwrap().0;
+                assert_eq!(route, expected, "{}", id.key());
             }
         }
     }

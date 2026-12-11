@@ -2,20 +2,12 @@
 use crate::provider_quota::{self, Usage};
 use serde_json::Value;
 use std::process::{Command, Stdio};
-use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const SERVICE: &str = "exa.language_server_pb.LanguageServerService/GetUserStatus";
-static LOCAL: LazyLock<ureq::Agent> = LazyLock::new(|| {
-    ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(4)))
-        .build()
-        .new_agent()
-});
 static IDENTITY: Mutex<Option<(Option<String>, Option<String>)>> = Mutex::new(None);
+static AVAILABILITY: Mutex<Option<bool>> = Mutex::new(None);
 
 pub(crate) fn identity() -> (Option<String>, Option<String>) {
     IDENTITY
@@ -48,13 +40,13 @@ fn powershell(script: &str) -> Command {
     command
 }
 
-fn capture(mut command: Command) -> Option<String> {
+fn capture(mut command: Command, timeout: Duration) -> Option<String> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let child = command.spawn().ok()?;
-    crate::login::capture_child_output(child, Duration::from_secs(6))
+    crate::login::capture_child_output(child, timeout)
         .ok()
         .map(|(stdout, _)| stdout)
 }
@@ -70,7 +62,7 @@ fn process_lines() -> Vec<String> {
         command.args(["-axo", "pid=,command="]);
         command
     };
-    capture(command)
+    capture(command, Duration::from_secs(6))
         .unwrap_or_default()
         .lines()
         .map(str::to_owned)
@@ -178,7 +170,7 @@ fn listening_ports(output: &str, extension_port: Option<u16>) -> Vec<u16> {
     ports
 }
 
-fn candidate_ports(server: &Server) -> Vec<u16> {
+fn candidate_ports(server: &Server, timeout: Duration) -> Vec<u16> {
     if let Some(port) = server.explicit_port {
         return vec![port];
     }
@@ -200,10 +192,10 @@ fn candidate_ports(server: &Server) -> Vec<u16> {
         ]);
         command
     };
-    listening_ports(&capture(command).unwrap_or_default(), server.extension_port)
+    listening_ports(&capture(command, timeout.min(Duration::from_secs(6))).unwrap_or_default(), server.extension_port)
 }
 
-fn rpc(server: &Server, port: u16, scheme: &str) -> Result<Value, &'static str> {
+fn rpc(server: &Server, port: u16, scheme: &str, timeout: Duration) -> Result<Value, &'static str> {
     let url = format!("{scheme}://127.0.0.1:{port}/{SERVICE}");
     let mut csrf = ureq::http::HeaderValue::from_str(&server.csrf)
         .map_err(|_| "Windsurf local server unavailable")?;
@@ -213,7 +205,11 @@ fn rpc(server: &Server, port: u16, scheme: &str) -> Result<Value, &'static str> 
         "extensionName": server.ide_name,
         "locale": "en",
     }});
-    let mut response = LOCAL
+    let agent = ureq::Agent::config_builder()
+        .proxy(None).max_redirects(0).http_status_as_error(false)
+        .timeout_global(Some(timeout.min(Duration::from_secs(2))))
+        .build().new_agent();
+    let mut response = agent
         .post(&url)
         .header("Content-Type", "application/json")
         .header("Connect-Protocol-Version", "1")
@@ -408,19 +404,26 @@ fn parse(value: &Value) -> Option<Usage> {
 }
 
 pub(crate) fn read_usage() -> Result<Usage, &'static str> {
+    let deadline = Instant::now() + Duration::from_secs(12);
     let servers: Vec<_> = process_lines()
         .iter()
         .filter_map(|line| server(line))
         .collect();
+    if let Ok(mut cache) = AVAILABILITY.lock() { *cache = Some(!servers.is_empty()); }
     if servers.is_empty() {
         return Err("Windsurf app closed");
     }
     let mut failure = "Windsurf local server unavailable";
     for server in servers {
-        for port in candidate_ports(&server) {
-            let value = rpc(&server, port, "https").or_else(|error| {
+        if Instant::now() >= deadline { break; }
+        for port in candidate_ports(&server, deadline.saturating_duration_since(Instant::now())) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() { break; }
+            let value = rpc(&server, port, "https", remaining).or_else(|error| {
                 if error == "Windsurf local server unavailable" {
-                    rpc(&server, port, "http")
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() { return Err(error); }
+                    rpc(&server, port, "http", remaining)
                 } else {
                     Err(error)
                 }
@@ -435,8 +438,8 @@ pub(crate) fn read_usage() -> Result<Usage, &'static str> {
     Err(failure)
 }
 
-pub(crate) fn available() -> bool {
-    process_lines().iter().any(|line| server(line).is_some())
+pub(crate) fn available() -> Option<bool> {
+    AVAILABILITY.lock().ok().and_then(|cache| *cache)
 }
 
 #[cfg(test)]

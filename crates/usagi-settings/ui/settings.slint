@@ -39,7 +39,7 @@ export component SettingsView inherits Window {
     private property <string> key-session-id: root.login.id;
     private property <string> key-input-value;
     private property <bool> key-revealed;
-    changed key-session-id => { root.key-input-value = ""; root.key-revealed = false; }
+    changed key-session-id => { root.key-input-value = ""; root.key-revealed = false; root.empty-more = false; }
     title: @tr("usAgI 설정");
     // 제목 표시줄 아이콘: 어두운 테마는 흰 토끼, 밝은 테마는 진한 토끼
     icon: root.prefs.logo == "white" || (root.prefs.logo != "ink" && Theme.dark) ? @image-url("icons/rabbit.svg") : @image-url("icons/rabbit-ink.svg");
@@ -266,7 +266,7 @@ export component SettingsView inherits Window {
                         if root.page >= 2 && root.page <= 4: CenterItem { UiButton {
                             text: root.small ? "" : @tr("초기화"); icon: @image-url("icons/reset.svg"); danger: true; label: @tr("{} 설정 초기화", root.heading);
                             clicked => {
-                                Actions.ask("resetPage", root.page == 2 ? root.previewed : root.page == 3 ? "alerts" : "general", @tr("{} 설정 초기화", root.heading),
+                                Actions.ask("resetPage", root.page == 2 ? root.previewed : root.page == 3 ? "alerts" : "general", @tr("{} 설정 초기화 확인", root.heading),
                                     root.page == 2 ? @tr("배치와 모양, 계정·그래프별 설정을 기본값으로 되돌림. 켜기·끄기와 다른 위젯 설정은 유지") : root.page == 3 ? @tr("알림 켜기·끄기, 사용량·만료 알림, 그래프별 알림을 기본값으로 되돌림. 계정·로그인은 유지") : (root.windows ? @tr("화면 테마, 언어, 로고 색, 갱신 주기, 사용량 기록 켜기를 기본값으로 되돌림. 저장된 기록, 시작 시 실행과 계정은 유지") : @tr("화면 테마, 언어, 갱신 주기, 사용량 기록 켜기를 기본값으로 되돌림. 저장된 기록, 시작 시 실행과 계정은 유지")));
                             }
                         } }
@@ -375,23 +375,23 @@ export component SettingsView inherits Window {
                             // 다섯 공급자 + [그 외]: 넓으면 한 줄, 좁으면 세 개씩 두 줄
                             if root.empty-one-row: HorizontalLayout { alignment: center; spacing: Theme.gap-s;
                                 for p in Brand.primary: UiButton { text: p.name; icon: Brand.logo(p.id); icon-colored: true; icon-color: Brand.tint(p.id);
-                                    clicked => { Actions.account("addNew", p.id, "preferExisting"); } }
+                                    clicked => { Actions.account("addNew", p.id, p.id == "claude" || p.id == "codex" ? "preferExisting" : ""); } }
                                 UiButton { text: @tr("그 외"); icon: @image-url("icons/search.svg"); active: root.empty-more; clicked => { root.empty-more = !root.empty-more; if root.empty-more { empty-search.focus-field(); } else { empty-search.query = ""; } } }
                             }
                             if !root.empty-one-row: HorizontalLayout { alignment: center; spacing: Theme.gap-s;
                                 for i in 3: UiButton { text: Brand.primary[i].name; icon: Brand.logo(Brand.primary[i].id); icon-colored: true; icon-color: Brand.tint(Brand.primary[i].id);
-                                    clicked => { Actions.account("addNew", Brand.primary[i].id, "preferExisting"); } }
+                                    clicked => { Actions.account("addNew", Brand.primary[i].id, Brand.primary[i].id == "claude" || Brand.primary[i].id == "codex" ? "preferExisting" : ""); } }
                             }
                             if !root.empty-one-row: HorizontalLayout { alignment: center; spacing: Theme.gap-s;
                                 for i in 2: UiButton { text: Brand.primary[i + 3].name; icon: Brand.logo(Brand.primary[i + 3].id); icon-colored: true; icon-color: Brand.tint(Brand.primary[i + 3].id);
-                                    clicked => { Actions.account("addNew", Brand.primary[i + 3].id, "preferExisting"); } }
+                                    clicked => { Actions.account("addNew", Brand.primary[i + 3].id, Brand.primary[i + 3].id == "claude" || Brand.primary[i + 3].id == "codex" ? "preferExisting" : ""); } }
                                 UiButton { text: @tr("그 외"); icon: @image-url("icons/search.svg"); active: root.empty-more; clicked => { root.empty-more = !root.empty-more; if root.empty-more { empty-search.focus-field(); } else { empty-search.query = ""; } } }
                             }
                             // [그 외]: 검색 칸과 그 외 공급자 (글자를 치면 모든 공급자에서 찾음)
                             Fold { k: root.empty-more-k; gap: 4px;
                                 HorizontalLayout { alignment: center;
                                     empty-search := ProviderSearch { width: min(360px, root.pane-width - 2 * root.gutter - 64px);
-                                        picked(id) => { Actions.account("addNew", id, "preferExisting"); } }
+                                        picked(id) => { Actions.account("addNew", id, id == "claude" || id == "codex" ? "preferExisting" : ""); } }
                                 }
                             }
                         }
@@ -496,7 +496,7 @@ export component SettingsView inherits Window {
                                     titles: [@tr("크기"), @tr("불투명도"), @tr("위치"), @tr("계정 보기")];
                                     icons: [@image-url("icons/resize.svg"), @image-url("icons/opacity.svg"), @image-url("icons/move.svg"), @image-url("")];
                                     PeopleIcon { x: parent.at[3].x; y: parent.at[3].y - 28px; size: 16px; one: root.prefs.screen-one; }
-                                    SizeInput { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; height: 36px; size: root.prefs.screen-size; locked: root.prefs.screen-lock; enabled: Widgets.live;
+                                    SizeInput { x: parent.at[0].x; y: parent.at[0].y; width: parent.at[0].w; size: root.prefs.screen-size; locked: root.prefs.screen-lock; enabled: Widgets.live;
                                         edited(v) => { Actions.pref("screenWidgetSize", "" + v); } }
                                     SliderInput { x: parent.at[1].x; y: parent.at[1].y; width: parent.at[1].w; height: 36px; track: parent.at[1].w - 144px;
                                         label: @tr("불투명도"); unit: "%"; value: root.prefs.screen-opacity; minimum: 10; maximum: 100; enabled: Widgets.live;
@@ -514,7 +514,7 @@ export component SettingsView inherits Window {
                             }
                         }
                         // 전체 → 계정 → 그래프. 따로 설정을 켠 것만 다르게 표시
-                        if root.page == 2: LookPane { accounts: root.accounts; small: root.small; basis: root.prefs.basis == "left" ? 1 : 0;
+                        if root.page == 2: LookPane { accounts: root.accounts; small: root.small; room: root.pane-width - 2 * root.gutter; basis: root.prefs.basis == "left" ? 1 : 0;
                             look: root.card ? root.prefs.screen-look : root.prefs.bar-look; most-graphs: root.card ? root.prefs.most-screen-graphs : root.prefs.most-graphs; }
                         if root.page == 4: Group {
                             title: @tr("화면");
@@ -582,7 +582,7 @@ export component SettingsView inherits Window {
                             Rule {}
                             SettingRow { icon: @image-url("icons/reset.svg"); title: @tr("모든 설정 초기화"); subtitle: @tr("계정·로그인과 저장된 사용량 기록은 남기고 모든 설정과 알림 기준을 기본값으로 되돌림");
                                 UiButton { text: @tr("초기화"); danger: true;
-                                    clicked => { Actions.ask("resetSettings", "", @tr("모든 설정 초기화"), @tr("계정·로그인과 저장된 사용량 기록은 남기고 모든 설정과 알림 기준을 기본값으로 되돌림")); } } }
+                                    clicked => { Actions.ask("resetSettings", "", @tr("모든 설정 초기화 확인"), @tr("계정·로그인과 저장된 사용량 기록은 남기고 모든 설정과 알림 기준을 기본값으로 되돌림")); } } }
                         }
                         if root.page == 4 && root.inactive-profiles.length > 0: Group {
                             title: @tr("보관된 프로필");
@@ -593,7 +593,7 @@ export component SettingsView inherits Window {
                                 SettingRow { icon: @image-url("icons/people.svg"); title: profile;
                                     UiButton { text: @tr("다시 연결"); clicked => { Actions.account("restoreInactiveProfile", profile, ""); } }
                                     UiButton { text: @tr("프로필·기록 삭제"); danger: true;
-                                        clicked => { Actions.ask("removeInactiveProfile", profile, @tr("{} 프로필·로컬 기록 삭제", profile),
+                                        clicked => { Actions.ask("removeInactiveProfile", profile, @tr("{} 프로필·로컬 기록 삭제 확인", profile),
                                             @tr("usAgI 전용 폴더의 로그인 파일, 대화 기록, 설정을 영구 삭제.")); } }
                                 }
                             }

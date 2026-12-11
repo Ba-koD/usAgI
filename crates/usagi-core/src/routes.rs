@@ -47,6 +47,13 @@ fn api_from_answer(answer: Option<ApiAnswer>, has_login_file: bool) -> RouteStat
     }
 }
 
+fn windsurf_status(available: Option<bool>) -> RouteStatus {
+    match available {
+        Some(false) => RouteStatus::AppOff,
+        Some(true) | None => RouteStatus::Unchecked,
+    }
+}
+
 /// 사용량을 받은 경로 (저장된 사용량 파일에 함께 기록)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +68,18 @@ pub enum Route {
     Cli,
     /// 실행 중인 Antigravity 앱
     App,
+}
+
+/// Quota readers report the transport represented by the matching status row.
+pub(crate) const fn quota_route(id: crate::engine::ProviderId) -> Option<Route> {
+    use crate::engine::ProviderId;
+    match id {
+        ProviderId::Grok | ProviderId::Kiro => Some(Route::Cli),
+        ProviderId::Windsurf | ProviderId::JetBrains => Some(Route::App),
+        ProviderId::Copilot | ProviderId::Cursor | ProviderId::Gemini | ProviderId::OpenRouter
+        | ProviderId::DeepSeek | ProviderId::Kimi | ProviderId::Zai => Some(Route::Api),
+        ProviderId::Claude | ProviderId::Codex | ProviderId::Antigravity => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +220,7 @@ fn claude_cli_status(installed: RouteStatus, supported: bool, cli_waiting: bool,
 /// 공급자별 경로와 상태 (조회 순서대로).
 /// `used`: 지금 값을 받은 경로와 시각, `records_at`: 사용량 기록으로 마지막에 값을 받은 시각
 pub(crate) fn check(acc: &Account, used: Option<(Route, f64)>, records_at: Option<f64>) -> Vec<RouteRow> {
+    let quota = crate::engine::ProviderId::of(&acc.provider).and_then(quota_route);
     match acc.provider.as_str() {
         "claude" => {
             let linked = matches!(crate::accounts::link_state(acc), crate::accounts::Link::Linked);
@@ -242,26 +262,26 @@ pub(crate) fn check(acc: &Account, used: Option<(Route, f64)>, records_at: Optio
         }
         crate::antigravity::PROVIDER => crate::antigravity::route_rows(),
         "copilot" => vec![
-            row(Route::Cli, "GitHub CLI", "gh auth token · gh auth login", installed("copilot")),
-            row(Route::Api, "Copilot quota", "GitHub Copilot user quota", used.map_or(RouteStatus::Unchecked, |(_, at)| RouteStatus::Received(at))),
+            row(Route::Cli, "GitHub CLI", crate::tr!("gh auth token · gh auth login", "gh auth token · gh auth login"), installed("copilot")),
+            row(quota.expect("Copilot quota route"), crate::tr!("Copilot 할당량", "Copilot quota"), crate::tr!("GitHub Copilot 사용자 할당량", "GitHub Copilot user quota"), used.map_or(RouteStatus::Unchecked, |(_, at)| RouteStatus::Received(at))),
         ],
         "cursor" => vec![
-            row(Route::App, "Cursor", "Local app login", match crate::cursor::credential_state() { crate::cursor::CredentialState::Encrypted => RouteStatus::Expired, crate::cursor::CredentialState::Available => RouteStatus::SignedIn, crate::cursor::CredentialState::Missing => RouteStatus::NoLoginFile }),
-            row(Route::Api, "Cursor quota", "Dashboard Connect RPC", used.map_or(RouteStatus::Unchecked, |(_, at)| RouteStatus::Received(at))),
+            row(Route::App, "Cursor", crate::tr!("로컬 앱 로그인", "Local app login"), match crate::cursor::credential_state() { crate::cursor::CredentialState::Encrypted => RouteStatus::Expired, crate::cursor::CredentialState::Available => RouteStatus::SignedIn, crate::cursor::CredentialState::Missing => RouteStatus::NoLoginFile }),
+            row(quota.expect("Cursor quota route"), crate::tr!("Cursor 할당량", "Cursor quota"), crate::tr!("대시보드 연결 RPC", "Dashboard Connect RPC"), used.map_or(RouteStatus::Unchecked, |(_, at)| RouteStatus::Received(at))),
         ],
         "grok" => vec![
-            row(Route::Cli, "Grok Build CLI", "grok agent stdio · grok login", used.map_or_else(|| if crate::grok::has_credential() { RouteStatus::SignedIn } else { installed("grok") }, |(_, at)| RouteStatus::Received(at))),
+            row(quota.expect("Grok quota route"), "Grok Build CLI", crate::tr!("grok agent stdio · grok login", "grok agent stdio · grok login"), used.map_or_else(|| if crate::grok::has_credential() { RouteStatus::SignedIn } else { installed("grok") }, |(_, at)| RouteStatus::Received(at))),
         ],
         "gemini" => vec![
-            row(Route::Cli, "Gemini CLI", "Local OAuth login", if crate::gemini_cli::has_credential() { RouteStatus::SignedIn } else { installed("gemini") }),
-            row(Route::Api, "Code Assist quota", "retrieveUserQuota", used.map_or(RouteStatus::Unchecked, |(_, at)| RouteStatus::Received(at))),
+            row(Route::Cli, "Gemini CLI", crate::tr!("로컬 OAuth 로그인", "Local OAuth login"), if crate::gemini_cli::has_credential() { RouteStatus::SignedIn } else { installed("gemini") }),
+            row(quota.expect("Gemini quota route"), crate::tr!("Code Assist 할당량", "Code Assist quota"), crate::tr!("retrieveUserQuota 조회", "retrieveUserQuota"), used.map_or(RouteStatus::Unchecked, |(_, at)| RouteStatus::Received(at))),
         ],
-        "windsurf" => vec![row(Route::App, "Devin / Windsurf", crate::tr!("로컬 언어 서버 사용량", "Local language server usage"), used.map_or_else(|| if crate::windsurf::available() { RouteStatus::Unchecked } else { RouteStatus::AppOff }, |(_, at)| RouteStatus::Received(at)))],
-        "jetbrains" => vec![row(Route::App, "JetBrains AI", crate::tr!("로컬 XML 사용량 캐시", "Local XML quota cache"), used.map_or_else(|| if crate::jetbrains::available() { RouteStatus::Unchecked } else { RouteStatus::NoLoginFile }, |(_, at)| RouteStatus::Received(at)))],
-        "kiro" => vec![row(Route::Cli, "Kiro CLI", crate::tr!("공식 CLI 사용량 명령", "Official CLI usage command"), used.map_or_else(|| installed("kiro"), |(_, at)| RouteStatus::Received(at)))],
+        "windsurf" => vec![row(quota.expect("Windsurf quota route"), "Devin / Windsurf", crate::tr!("로컬 언어 서버 사용량", "Local language server usage"), used.map_or_else(|| windsurf_status(crate::windsurf::available()), |(_, at)| RouteStatus::Received(at)))],
+        "jetbrains" => vec![row(quota.expect("JetBrains quota route"), "JetBrains AI", crate::tr!("로컬 XML 사용량 캐시", "Local XML quota cache"), used.map_or_else(|| if crate::jetbrains::available() { RouteStatus::Unchecked } else { RouteStatus::NoLoginFile }, |(_, at)| RouteStatus::Received(at)))],
+        "kiro" => vec![row(quota.expect("Kiro quota route"), "Kiro CLI", crate::tr!("공식 CLI 사용량 명령", "Official CLI usage command"), used.map_or_else(|| installed("kiro"), |(_, at)| RouteStatus::Received(at)))],
         "openrouter" | "deepseek" | "kimi" | "zai" => vec![row(
-            Route::Api,
-            "API",
+            quota.expect("API key quota route"),
+            crate::tr!("API", "API"),
             crate::tr!("읽기 전용 사용량 조회", "Read-only usage check"),
             used.map_or(RouteStatus::Unchecked, |(_, at)| RouteStatus::Received(at)),
         )],
@@ -288,6 +308,13 @@ pub fn headline(report: &RouteReport, shows_values: bool, reason: Option<&str>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windsurf_is_unchecked_until_first_probe_and_stays_observed_afterward() {
+        assert_eq!(windsurf_status(None), RouteStatus::Unchecked);
+        assert_eq!(windsurf_status(Some(true)), RouteStatus::Unchecked);
+        assert_eq!(windsurf_status(Some(false)), RouteStatus::AppOff);
+    }
 
     #[test]
     fn saved_route_names_stay_stable() {

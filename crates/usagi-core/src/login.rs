@@ -195,7 +195,7 @@ pub(crate) fn program_candidates(provider: &str) -> Vec<PathBuf> {
                 out.push(PathBuf::from("/usr/local/bin/agy"));
             }
         }
-        _ => {
+        "codex" => {
             out.push(PathBuf::from("codex"));
             if cfg!(windows) {
                 if let Some(appdata) = std::env::var_os("APPDATA") {
@@ -226,6 +226,8 @@ pub(crate) fn program_candidates(provider: &str) -> Vec<PathBuf> {
                 }
             }
         }
+        "windsurf" | "jetbrains" | "openrouter" | "deepseek" | "kimi" | "zai" => {}
+        _ => return Vec::new(),
     }
     out
 }
@@ -536,7 +538,8 @@ pub(crate) fn cli_name(provider: &str) -> &'static str {
         "deepseek" => "DeepSeek",
         "kimi" => "Kimi",
         "zai" => "Z.ai",
-        _ => "Codex CLI",
+        "codex" => "Codex CLI",
+        _ => crate::tr!("알 수 없는 공급자", "Unknown provider"),
     }
 }
 
@@ -558,8 +561,10 @@ pub fn install_hint(provider: &str) -> String {
         // Antigravity는 앱이 먼저, CLI는 앱이 꺼져 있을 때 쓰는 대안
         (crate::antigravity::PROVIDER, true) => ("agy CLI", "irm https://antigravity.google/cli/install.ps1 | iex"),
         (crate::antigravity::PROVIDER, false) => ("agy CLI", "curl -fsSL https://antigravity.google/cli/install.sh | bash"),
-        (_, true) => ("Codex CLI", "irm https://chatgpt.com/codex/install.ps1 | iex"),
-        (_, false) => ("Codex CLI", "curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
+        ("codex", true) => ("Codex CLI", "irm https://chatgpt.com/codex/install.ps1 | iex"),
+        ("codex", false) => ("Codex CLI", "curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
+        ("openrouter" | "deepseek" | "kimi" | "zai", _) => return crate::tr!("API 키 설정 확인 필요", "API key settings required").into(),
+        (_, _) => return crate::tr!("공급자 설치 안내 없음", "No installation guide for provider").into(),
     };
     let shell = if cfg!(windows) { "PowerShell" } else { crate::tr!("터미널", "Terminal") };
     crate::tr!(format!("{name} 직접 설치: {shell}에서 {script}"), format!("Install {name} manually: in {shell}, run {script}"))
@@ -894,16 +899,20 @@ pub fn tier_label(tier: &str) -> Option<String> {
 }
 
 /// 공식 로그인 명령. CLI가 기본 브라우저에서 계정 승인을 요청합니다.
-pub fn login_args(acc: &Account) -> (String, Vec<String>) {
-    match acc.provider.as_str() {
-        "codex" => ((if cfg!(windows) { "codex.cmd" } else { "codex" }).into(), vec!["login".into()]),
-        _ => {
+pub fn login_args(acc: &Account) -> Option<(String, Vec<String>)> {
+    match crate::engine::ProviderId::from_key(&acc.provider)? {
+        crate::engine::ProviderId::Codex => Some(((if cfg!(windows) { "codex.cmd" } else { "codex" }).into(), vec!["login".into()])),
+        crate::engine::ProviderId::Claude => {
             let mut args = vec!["auth".into(), "login".into(), "--claudeai".into()];
             if let Some(email) = acc.identity.as_ref().and_then(|identity| identity.email.as_ref()) {
                 args.extend(["--email".into(), email.clone()]);
             }
-            ("claude".into(), args)
+            Some(("claude".into(), args))
         }
+        crate::engine::ProviderId::Antigravity | crate::engine::ProviderId::Copilot | crate::engine::ProviderId::Cursor
+        | crate::engine::ProviderId::Grok | crate::engine::ProviderId::Gemini | crate::engine::ProviderId::Windsurf
+        | crate::engine::ProviderId::JetBrains | crate::engine::ProviderId::Kiro | crate::engine::ProviderId::OpenRouter
+        | crate::engine::ProviderId::DeepSeek | crate::engine::ProviderId::Kimi | crate::engine::ProviderId::Zai => None,
     }
 }
 
@@ -1234,7 +1243,7 @@ impl LoginSession {
     }
 
     pub(crate) fn start_with(acc: &Account, prog: &Path) -> Result<Self, String> {
-        let (_, args) = login_args(acc);
+        let (_, args) = login_args(acc).ok_or_else(|| crate::tr!("로그인 명령 없음", "No sign-in command").to_owned())?;
         let mut cmd = quiet_command(prog);
         cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some((k, v)) = profile_env(acc) {

@@ -19,12 +19,16 @@ export component RuleEditor inherits Rectangle {
             index: Actions.rule-logic;
             selected(value) => { Actions.rule-logic = value; Actions.rule-logic-changed(); }
         }
-        ScrollView {
+        conditions := ScrollView {
             height: min(condition-list.preferred-height, max(96px, root.height - 324px));
             content-width: self.visible-width;
+            content-height: max(self.visible-height, condition-list.preferred-height);
             horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: as-needed;
+            changed content-height => { self.content-y = max(self.content-y, min(0px, self.visible-height - self.content-height)); }
             condition-list := VerticalLayout {
-                width: parent.width; height: self.preferred-height; spacing: 8px;
+                width: conditions.visible-width; height: self.preferred-height; spacing: 8px;
+                padding-right: 14px;
                 for condition[i] in Actions.rule-conditions: Panel {
                     inset: Theme.gap-s; gap: 0px;
                     HorizontalLayout { spacing: Theme.gap-s;

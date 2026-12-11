@@ -986,6 +986,9 @@ component CyclesCard inherits Panel {
 // 기간 고르기: 이번 주기 · 24시간 · 7일 · 30일 · (보관 기간이 길면 90일 | 1년 | 전체) · 직접 지정
 component RangeSegments inherits Segments {
     private property <bool> long: History.retention > 0;
+    in property <length> room;
+    horizontal-stretch: 1; min-width: 0px;
+    compact: root.room < 520px;
     options: !root.long ? [@tr("이번 주기"), @tr("24시간"), @tr("7일"), @tr("30일"), @tr("직접 지정")]
         : [@tr("이번 주기"), @tr("24시간"), @tr("7일"), @tr("30일"), History.long-name(), @tr("직접 지정")];
     index: History.range <= 3 ? History.range : History.range == 4 ? (root.long ? 5 : 4) : root.long ? 4 : -1;
@@ -1091,8 +1094,11 @@ component AccountPicker inherits ClickTarget {
                 list := ScrollView {
                     x: 0; y: 0; width: parent.width; height: parent.height;
                     content-width: self.visible-width;
+                    content-height: max(self.visible-height, choices.preferred-height);
                     horizontal-scrollbar-policy: always-off;
-                    VerticalLayout { width: list.visible-width; spacing: 2px; alignment: start;
+                    vertical-scrollbar-policy: as-needed;
+                    choices := VerticalLayout { width: list.visible-width; spacing: 2px; alignment: start;
+                        padding-right: 14px;
                         for item in History.accounts: AccountRow { item: item;
                             clicked => { Actions.pref("historyAccount", item.key); pop.close(); } }
                     }
@@ -1130,7 +1136,7 @@ component HistoryToolbar inherits Panel {
             if root.wide: CenterItem { BasisSegments {} }
         }
     }
-    HorizontalLayout { alignment: start; RangeSegments {} }
+    HorizontalLayout { alignment: start; RangeSegments { room: root.room; } }
     if !root.wide: HorizontalLayout { alignment: start; BasisSegments {} }
 }
 

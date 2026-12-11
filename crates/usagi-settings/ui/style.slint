@@ -158,6 +158,7 @@ export component UiButton inherits ClickTarget {
 // 고르기 칸의 한 칸. own은 따로 정한 것이 있다는 파란 점, faded는 지금 표시하지 않는 항목
 export component SegmentKey inherits ClickTarget {
     in property <string> text;
+    in property <bool> compact;
     in property <bool> active;
     in property <bool> own;
     in property <bool> faded;
@@ -175,9 +176,9 @@ export component SegmentKey inherits ClickTarget {
     label: root.text; border-radius: 6px; border-width: self.focused ? 1px : 0px; border-color: Theme.accent;
     background: root.active ? (root.marked ? transparent : Theme.selected) : self.hovered ? Theme.track : transparent;
     animate background { duration: 150ms; }
-    HorizontalLayout { padding-left: 12px; padding-right: 12px; spacing: 6px; alignment: root.own ? LayoutAlignment.center : LayoutAlignment.stretch;
+    HorizontalLayout { padding-left: root.compact ? 5px : 12px; padding-right: root.compact ? 5px : 12px; spacing: 6px; alignment: root.own ? LayoutAlignment.center : LayoutAlignment.stretch;
         Text { text: root.text; color: root.active ? Theme.ink : Theme.sub; opacity: root.faded ? 0.55 : 1;
-            font-size: Theme.size-body; vertical-alignment: center; horizontal-alignment: center; overflow: elide; accessible-role: none; }
+            font-size: root.compact ? Theme.size-small : Theme.size-body; vertical-alignment: center; horizontal-alignment: center; overflow: elide; accessible-role: none; }
         if root.own: CenterItem { Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent; } }
     }
 }
@@ -195,12 +196,13 @@ export component Segments inherits Rectangle {
     in property <[string]> options;
     in property <int> index;
     in property <bool> enabled: true;
+    in property <bool> compact;
     callback selected(int);
     height: 36px; border-radius: 9px; border-width: 1px; border-color: Theme.line; background: Theme.segment;
     // index -1: 고른 칸 없음 (여러 값이 섞임)
     mark := SlideMark { height: root.height - 6px; border-radius: 6px; background: Theme.selected; visible: self.placed && root.index >= 0; }
     HorizontalLayout { padding: 3px; spacing: 2px;
-        for title[i] in root.options: SegmentKey { text: title; active: i == root.index; marked: mark.placed; enabled: root.enabled; clicked => { root.selected(i); }
+        for title[i] in root.options: SegmentKey { text: title; compact: root.compact; active: i == root.index; marked: mark.placed; enabled: root.enabled; clicked => { root.selected(i); }
             moved(x, w) => { mark.go(x, 3px, w); } }
     }
 }

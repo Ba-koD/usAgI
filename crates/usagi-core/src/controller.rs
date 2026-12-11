@@ -343,7 +343,7 @@ impl Controller {
         snap.retain_current(&accounts);
         let mut changed = false;
         // Antigravity 카드는 이 PC에 로그인된 계정을 따라가므로 계정을 묶지 않음
-        for account in accounts.iter_mut().filter(|account| account.identity.is_none() && !account.is_antigravity()) {
+        for account in accounts.iter_mut().filter(|account| account.identity.is_none() && (account.is_claude() || account.provider == "codex")) {
             let from_status = || snap.logins.get(&account.id).filter(|status| status.logged_in == Some(true))
                 .and_then(login::Identity::from_status);
             account.identity = if account.is_claude() {
@@ -843,17 +843,20 @@ impl Controller {
             "openInstall" => {
                 if let Some(url) = api_keys::settings_url(&provider) {
                     fx.push(Effect::Open(url.into()));
-                } else { match self.install_help.as_deref() {
-                    Some("claude") => fx.push(Effect::Open("https://code.claude.com/docs/en/setup#install-claude-code".into())),
-                    Some("codex") => fx.push(Effect::Open("https://developers.openai.com/codex/cli".into())),
-                    Some(crate::antigravity::PROVIDER) => fx.push(Effect::Open(crate::antigravity::DOWNLOAD_URL.into())),
-                    Some("copilot") => fx.push(Effect::Open("https://cli.github.com/".into())),
-                    Some("cursor") => fx.push(Effect::Open("https://cursor.com/downloads".into())),
-                    Some("grok") => fx.push(Effect::Open("https://x.ai/grok/build".into())),
-                    Some("gemini") => fx.push(Effect::Open("https://github.com/google-gemini/gemini-cli".into())),
-                    Some("windsurf") => fx.push(Effect::Open("https://devin.ai/download".into())),
-                    Some("jetbrains") => fx.push(Effect::Open("https://www.jetbrains.com/ai/".into())),
-                    Some("kiro") => fx.push(Effect::Open("https://kiro.dev/cli/".into())),
+                } else {
+                    let selected = if crate::engine::ProviderId::of(&provider).is_some() { provider.as_str() }
+                        else { self.install_help.as_deref().unwrap_or("") };
+                    match selected {
+                    "claude" => fx.push(Effect::Open("https://code.claude.com/docs/en/setup#install-claude-code".into())),
+                    "codex" => fx.push(Effect::Open("https://developers.openai.com/codex/cli".into())),
+                    crate::antigravity::PROVIDER => fx.push(Effect::Open(crate::antigravity::DOWNLOAD_URL.into())),
+                    "copilot" => fx.push(Effect::Open("https://cli.github.com/".into())),
+                    "cursor" => fx.push(Effect::Open("https://cursor.com/downloads".into())),
+                    "grok" => fx.push(Effect::Open("https://x.ai/grok/build".into())),
+                    "gemini" => fx.push(Effect::Open("https://github.com/google-gemini/gemini-cli".into())),
+                    "windsurf" => fx.push(Effect::Open("https://devin.ai/download".into())),
+                    "jetbrains" => fx.push(Effect::Open("https://www.jetbrains.com/ai/".into())),
+                    "kiro" => fx.push(Effect::Open("https://kiro.dev/cli/".into())),
                     _ => {}
                 } }
             }
@@ -936,6 +939,13 @@ impl Controller {
                 "claude" => fx.push(Effect::Open(USAGE_URL_CLAUDE.into())),
                 "codex" => fx.push(Effect::Open(USAGE_URL_CODEX.into())),
                 crate::antigravity::PROVIDER => fx.push(Effect::OpenAntigravity),
+                "copilot" => fx.push(Effect::Open("https://github.com/settings/copilot".into())),
+                "cursor" => fx.push(Effect::Open("https://cursor.com/dashboard?tab=usage".into())),
+                "grok" => fx.push(Effect::Open("https://console.x.ai/".into())),
+                "gemini" => fx.push(Effect::Open("https://console.cloud.google.com/gemini".into())),
+                "windsurf" => fx.push(Effect::Open("https://app.devin.ai/settings/plans".into())),
+                "jetbrains" => fx.push(Effect::Open("https://account.jetbrains.com/".into())),
+                "kiro" => fx.push(Effect::Open("https://app.kiro.dev/".into())),
                 "openrouter" | "deepseek" | "kimi" | "zai" => fx.push(Effect::Open(api_keys::settings_url(&provider).expect("API key URL").into())),
                 _ => {}
             },
@@ -1441,6 +1451,18 @@ impl Controller {
         let existing = list.iter().position(|account| account.id == result.id && account.provider == result.provider);
         if existing.is_none() && result.id != format!("pending-{}", result.provider) { return false; }
         let id = existing.map(|index| list[index].id.clone()).unwrap_or_else(|| accounts::new_id(&result.provider, &list));
+        let old_mode = existing.and_then(|index| list[index].key_mode.clone());
+        let previous_secret = if old_mode.as_deref() == Some("secret") && matches!(&result.source, ApiKeySource::Secret(_)) {
+            match crate::secret_store::load(&id) {
+                Ok(secret) => secret,
+                Err(_) => {
+                    login.key_busy = false;
+                    login.failed = true;
+                    login.message = crate::tr!("이전 암호화 키 읽기 실패", "Could not read previous encrypted key").into();
+                    return true;
+                }
+            }
+        } else { None };
         let (mode, hint) = match &result.source {
             ApiKeySource::Secret(key) => {
                 let raw = std::str::from_utf8(&key.0).expect("validated API key");
@@ -1454,7 +1476,6 @@ impl Controller {
             }
             ApiKeySource::Env => ("env", None),
         };
-        let old_mode = existing.and_then(|index| list[index].key_mode.clone());
         if let Some(index) = existing {
             list[index].key_mode = Some(mode.into());
             list[index].key_hint = hint;
@@ -1467,11 +1488,14 @@ impl Controller {
             });
         }
         if !self.store_accounts(&list) {
-            if existing.is_none() && mode == "secret" { let _ = crate::secret_store::delete(&id); }
+            let rollback = if mode != "secret" { Ok(()) }
+                else if let Some(previous) = previous_secret { crate::secret_store::save(&id, &previous) }
+                else { crate::secret_store::delete(&id) };
             if let Some(login) = self.api_key_login.as_mut() {
                 login.key_busy = false;
                 login.failed = true;
-                login.message = crate::tr!("계정 설정 저장 실패", "Could not save account settings").into();
+                login.message = if rollback.is_ok() { crate::tr!("계정 설정 저장 실패", "Could not save account settings").into() }
+                    else { crate::tr!("계정 설정 저장 및 암호화 키 복원 실패", "Could not save account settings or restore the encrypted key").into() };
             }
             return true;
         }
@@ -1538,6 +1562,7 @@ impl Controller {
                     login::remember_program(provider, program);
                 }
                 if list.iter().any(|account| login::same_dir(&account.path(), Some(profile.clone()))) {
+                    self.set_error(crate::tr!("이미 연결된 프로필", "Profile already connected"));
                     return;
                 }
                 let archived_id = profile.file_name().and_then(|name| name.to_str()).filter(|name| {
@@ -1826,14 +1851,6 @@ impl Controller {
         let mut list = accounts::load(&self.notices.state);
         let Some(index) = list.iter().position(|a| a.id == id) else { return };
         let mut a = list.remove(index);
-        if api_keys::is_api_key(&a.provider) {
-            if let Err(error) = crate::secret_store::delete(&a.id) {
-                self.set_error(crate::tr!(format!("암호화 키 삭제 실패 ({error})"), format!("Could not delete encrypted key ({error})")));
-                return;
-            }
-            api_keys::clear_invalid(&a.id);
-            if self.api_key_login.as_ref().is_some_and(|login| login.id == a.id) { self.cancel_api_key_login(); }
-        }
         let profile = a.path();
         let delete_profile = if accounts::is_managed(&a) && !list.iter().any(|other| login::same_dir(&profile, Some(other.path()))) {
             match accounts::validate_managed_profile(&profile) {
@@ -1897,6 +1914,13 @@ impl Controller {
             }
             self.set_error(message);
             return;
+        }
+        if api_keys::is_api_key(&a.provider) {
+            if let Err(error) = crate::secret_store::delete(&a.id) {
+                self.set_error(crate::tr!(format!("암호화 키 삭제 실패 ({error})"), format!("Could not delete encrypted key ({error})")));
+            }
+            api_keys::clear_invalid(&a.id);
+            if self.api_key_login.as_ref().is_some_and(|login| login.id == a.id) { self.cancel_api_key_login(); }
         }
         if let Some(snap) = self.snap.as_mut() {
             snap.retain_current(&list);
@@ -1964,7 +1988,7 @@ impl Controller {
             // 예전 한도·로그인·리필권 알림 설정도 함께 (만료 알림 기본값이 그 값을 따르지 않게)
             "alerts" => &["notify", "usageNotify", "expiryNotify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
             "general" => &[
-                "theme", "locale", "logo", "refresh_minutes", "poll", "history", "historyRange", "historyAccount", "historyMeter", "historyBasis",
+                "theme", "locale", "logo", "refresh_minutes", "poll", "history", "historyRange", "historyAccount", "historyMeter", "historyMeters", "historyBasis",
                 "historyFrom", "historyTo", "historyMsReset", "historyMsRefill", "historyMsCoupon", "historyMsAlerts",
             ],
             _ => return Vec::new(),
@@ -2416,6 +2440,126 @@ mod tests {
             let url = api_keys::settings_url(provider).unwrap();
             assert!(ipc(&mut c, json!({"cmd":"openUsage","provider":provider})).contains(&Effect::Open(url.into())));
             assert!(ipc(&mut c, json!({"cmd":"openInstall","provider":provider})).contains(&Effect::Open(url.into())));
+        }
+    }
+
+    #[test]
+    fn failed_account_persistence_keeps_registered_api_secret() {
+        let mut c = ctl("test", None);
+        let account = Account {
+            id: "deepseek-transaction".into(), provider: "deepseek".into(), dir: "api-key".into(),
+            label: String::new(), show: true, chain: None, revision: 0,
+            statusline_original: None, identity: None, key_mode: Some("secret".into()), key_hint: None,
+        };
+        c.notices.state.0.insert("accounts".into(), json!([account]));
+        crate::secret_store::save("deepseek-transaction", "fixture-secret-1234").unwrap();
+        c.remove_account("deepseek-transaction", |_, _| Err(std::io::ErrorKind::PermissionDenied.into()));
+        assert_eq!(accounts::load(c.state()).len(), 1);
+        assert_eq!(crate::secret_store::load("deepseek-transaction").unwrap().as_deref(), Some("fixture-secret-1234"));
+        crate::secret_store::delete("deepseek-transaction").unwrap();
+    }
+
+    #[test]
+    fn failed_key_rotation_restores_previous_secret() {
+        let mut c = ctl("test", None);
+        let id = "deepseek-rotate";
+        let account = Account {
+            id: id.into(), provider: "deepseek".into(), dir: "api-key".into(),
+            label: String::new(), show: true, chain: None, revision: 0,
+            statusline_original: None, identity: None, key_mode: Some("secret".into()), key_hint: None,
+        };
+        c.notices.state.0.insert("accounts".into(), json!([account]));
+        crate::secret_store::save(id, "old-fixture-secret-1234").unwrap();
+        c.open_api_key_login("deepseek", Some(id));
+        let generation = c.api_key_login.as_ref().unwrap().generation;
+        let (tx, rx) = mpsc::channel();
+        c.api_key_result = Some(rx);
+        tx.send(ApiKeyResult {
+            id: id.into(), provider: "deepseek".into(), generation,
+            source: ApiKeySource::Secret(crate::secret_store::Sensitive(b"new-fixture-secret-5678".to_vec())),
+            usage: Ok(crate::provider_quota::Usage { ts: time::now(), meters: Vec::new(), plan: None, balance: None }),
+        }).unwrap();
+        let blocked = crate::config::State::path();
+        std::fs::create_dir_all(&blocked).unwrap();
+        assert!(c.poll_api_key());
+        assert_eq!(crate::secret_store::load(id).unwrap().as_deref(), Some("old-fixture-secret-1234"));
+        assert_eq!(accounts::load(c.state())[0].key_mode.as_deref(), Some("secret"));
+        std::fs::remove_dir(&blocked).unwrap();
+        crate::secret_store::delete(id).unwrap();
+    }
+
+    #[test]
+    fn missing_previous_secret_allows_rotation_and_deletes_new_key_on_failed_save() {
+        let mut c = ctl("test", None);
+        let id = "deepseek-missing-secret";
+        let account = Account {
+            id: id.into(), provider: "deepseek".into(), dir: "api-key".into(),
+            label: String::new(), show: true, chain: None, revision: 0,
+            statusline_original: None, identity: None, key_mode: Some("secret".into()), key_hint: None,
+        };
+        c.notices.state.0.insert("accounts".into(), json!([account]));
+        crate::secret_store::delete(id).unwrap();
+        let rotate = |c: &mut Controller| {
+            c.open_api_key_login("deepseek", Some(id));
+            let generation = c.api_key_login.as_ref().unwrap().generation;
+            let (tx, rx) = mpsc::channel();
+            c.api_key_result = Some(rx);
+            tx.send(ApiKeyResult {
+                id: id.into(), provider: "deepseek".into(), generation,
+                source: ApiKeySource::Secret(crate::secret_store::Sensitive(b"new-fixture-secret-5678".to_vec())),
+                usage: Ok(crate::provider_quota::Usage { ts: time::now(), meters: Vec::new(), plan: None, balance: None }),
+            }).unwrap();
+            assert!(c.poll_api_key());
+        };
+        rotate(&mut c);
+        assert_eq!(crate::secret_store::load(id).unwrap().as_deref(), Some("new-fixture-secret-5678"));
+        assert_eq!(accounts::load(c.state())[0].key_hint.as_deref(), Some("…5678"));
+
+        crate::secret_store::delete(id).unwrap();
+        let blocked = crate::config::State::path();
+        std::fs::remove_file(&blocked).unwrap();
+        std::fs::create_dir_all(&blocked).unwrap();
+        rotate(&mut c);
+        assert_eq!(crate::secret_store::load(id).unwrap(), None);
+        assert_eq!(accounts::load(c.state())[0].key_mode.as_deref(), Some("secret"));
+        std::fs::remove_dir(&blocked).unwrap();
+    }
+
+    #[test]
+    fn every_provider_opens_usage_and_install_destinations() {
+        let mut c = ctl("test", None);
+        use crate::engine::ProviderId as P;
+        let destinations: [(P, Option<&str>, &str); 14] = [
+            (P::Claude, Some("https://claude.ai/settings/usage"), "https://code.claude.com/docs/en/setup#install-claude-code"),
+            (P::Codex, Some("https://chatgpt.com/codex/settings/usage"), "https://developers.openai.com/codex/cli"),
+            (P::Antigravity, None, "https://antigravity.google/download"),
+            (P::Copilot, Some("https://github.com/settings/copilot"), "https://cli.github.com/"),
+            (P::Cursor, Some("https://cursor.com/dashboard?tab=usage"), "https://cursor.com/downloads"),
+            (P::Grok, Some("https://console.x.ai/"), "https://x.ai/grok/build"),
+            (P::Gemini, Some("https://console.cloud.google.com/gemini"), "https://github.com/google-gemini/gemini-cli"),
+            (P::Windsurf, Some("https://app.devin.ai/settings/plans"), "https://devin.ai/download"),
+            (P::JetBrains, Some("https://account.jetbrains.com/"), "https://www.jetbrains.com/ai/"),
+            (P::Kiro, Some("https://app.kiro.dev/"), "https://kiro.dev/cli/"),
+            (P::OpenRouter, Some("https://openrouter.ai/settings/keys"), "https://openrouter.ai/settings/keys"),
+            (P::DeepSeek, Some("https://platform.deepseek.com/api_keys"), "https://platform.deepseek.com/api_keys"),
+            (P::Kimi, Some("https://platform.moonshot.ai/console/api-keys"), "https://platform.moonshot.ai/console/api-keys"),
+            (P::Zai, Some("https://z.ai/manage-apikey/apikey-list"), "https://z.ai/manage-apikey/apikey-list"),
+        ];
+        assert_eq!(crate::engine::ProviderId::ALL.len(), destinations.len(), "add every new provider to the destination table");
+        for (id, expected) in crate::engine::ProviderId::ALL.into_iter().zip(destinations) {
+            let (listed, usage_url, install_url) = expected;
+            assert_eq!(id, listed, "provider table must follow ProviderId::ALL");
+            let provider = id.key();
+            let usage = ipc(&mut c, json!({"cmd":"openUsage","provider":provider}));
+            let usage_destinations: Vec<_> = usage.into_iter().filter(|effect| matches!(effect, Effect::Open(_) | Effect::OpenAntigravity)).collect();
+            assert_eq!(usage_destinations, vec![usage_url.map_or(Effect::OpenAntigravity, |url| Effect::Open(url.into()))], "usage: {provider}");
+            let install = ipc(&mut c, json!({"cmd":"openInstall","provider":provider}));
+            let install_destinations: Vec<_> = install.into_iter().filter(|effect| matches!(effect, Effect::Open(_) | Effect::OpenAntigravity)).collect();
+            assert_eq!(install_destinations, vec![Effect::Open(install_url.into())], "install: {provider}");
+        }
+        for provider in ["file:///etc", "other"] {
+            assert!(!ipc(&mut c, json!({"cmd":"openUsage","provider":provider})).iter()
+                .any(|effect| matches!(effect, Effect::Open(_) | Effect::OpenAntigravity)));
         }
     }
 
