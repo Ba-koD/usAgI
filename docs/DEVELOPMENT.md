@@ -71,6 +71,21 @@ Windows 배포용 `dist/release/usagi.exe`는 포터블 패키지 스크립트�
 | Cursor | 로컬 `state.vscdb`의 `cursorAuth/accessToken` (설치된 `sqlite3`로 읽음) 또는 Cursor Agent 로컬 로그인 → `POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` | 토큰 0 |
 | Grok | 공식 Grok Build CLI의 `grok agent stdio` ACP `initialize` → `_x.ai/billing`; `~/.grok/auth.json`/`GROK_OAUTH_TOKEN`은 로그인 존재 여부 확인에만 사용 | 모델 호출 없음 |
 | Gemini CLI | `~/.gemini/oauth_creds.json`의 유효한 OAuth 액세스 토큰 → 필요하면 `POST https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist`로 프로젝트 확인 → `POST https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota` | 토큰 0 |
+| OpenRouter | API 키로 `GET https://openrouter.ai/api/v1/key`, 한도 없을 때 `GET https://openrouter.ai/api/v1/credits` | 모델 호출 0 |
+| DeepSeek | API 키로 `GET https://api.deepseek.com/user/balance` | 모델 호출 0 |
+| Kimi | API 키로 `GET https://api.moonshot.ai/v1/users/me/balance`, 인증 거부 때 중국 계정 주소 `api.moonshot.cn` 재시도 | 모델 호출 0 |
+| Z.ai | API 키로 `GET https://api.z.ai/api/monitor/usage/quota/limit` | 모델 호출 0 |
+
+### API 키 계정과 IPC
+
+- `secret_store.rs`: Windows DPAPI 사용자 범위 암호문을 `<config_dir>/secrets/<계정 ID>.dpapi`에 소유자 전용 DACL로 저장, macOS Security.framework Keychain의 `me.intp.usagi.apikey` 서비스에 기기 전용 항목 저장
+- 환경 변수 모드: `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`에서 읽기만 하는 키 저장 0건. 계정 메타데이터의 `key_mode: "env"`와 사용량 스냅숏만 저장
+- 입력 검증: 앞뒤 공백 제거, 빈 키·512바이트 초과·내부 공백·제어 문자 거부. 계정 ID는 영문·숫자·`-`·`_`만 허용. 저장 상태의 `key_hint`는 끝 4글자 이하
+- 검증 경로: 모델 요청이 없는 읽기 전용 HTTPS GET, 리다이렉트 0건, 응답 상한 512 KiB, OS 프록시 적용. 키의 HTTP 헤더만 민감 정보로 설정, 진단 기록·IPC 응답·`state.json`·`history.jsonl`에 원문 키 없음
+- `addNew`와 기존 계정의 `login`: `state.loginSession`에 `id`, `provider`, `message`, `canOpen: false`, `acceptsCode: false`, `done: false`, `failed`, `acceptsKey: true`, `keyBusy`, `envVar`, `envDetected`, `keyStorageNote` 제공
+- `submitApiKey`: `{ "cmd": "submitApiKey", "id": "pending-openrouter", "provider": "openrouter", "key": "<원문>" }` 형식의 요청. 백그라운드 검증 성공 후 OS 암호화 저장과 계정 등록, 실패 시 키 미저장
+- `useEnvApiKey`: `{ "cmd": "useEnvApiKey", "id": "pending-openrouter", "provider": "openrouter" }` 형식의 요청. 환경 변수 읽기와 같은 비동기 검증, 암호화 키에서 전환할 때 이전 키 삭제
+- `loginCancel`: 진행 중 검증 결과 무효화. 계정 JSON의 API 키 카드에 `authKind: "apiKey"`, `keySource`(환경 변수 이름 또는 암호화 저장 힌트) 제공. 일반 계정에는 두 필드 생략
 
 Cursor 3.x가 `cursor-safe-storage:v1:`로 암호화한 토큰은 복호화하지 않고 카드에 보안 안내를 표시한다. 브라우저 쿠키 DB는 어떤 공급자에서도 읽지 않으며, API 키나 토큰은 사용량 캐시와 `history.jsonl`에 저장하지 않는다. Grok ACP가 billing 메서드를 제공하지 않으면 값을 추측하지 않고 조회 불가로 표시한다. Gemini CLI 액세스 토큰이 만료되면 CLI에서 다시 로그인하거나 갱신해야 한다.
 
@@ -366,6 +381,6 @@ Get-Content "$env:USERPROFILE\.usagi\update-signing.key" -Raw | gh secret set UP
 
 ## 추가 공급자 사용량 원본
 
-- Windsurf: 실행 중인 Windsurf `language_server`의 `GetUserStatus` 로컬 루프백 응답. 프로세스의 Windsurf 식별자와 CSRF 인자를 확인한 뒤 해당 서버에만 요청. 브라우저 쿠키·저장 토큰 읽기 없음.
+- Devin Desktop / Windsurf: 공급자 ID `windsurf` 유지. 실행 중인 Devin Desktop 또는 Windsurf `language_server`의 `GetUserStatus` 로컬 루프백 응답. 프로세스의 IDE 식별자와 CSRF 인자 확인 후 해당 서버에만 요청. 일간·주간 할당량과 기존 프롬프트·플로우 크레딧 해석. 브라우저 쿠키·저장 토큰 읽기 없음.
 - JetBrains AI: 설치된 IDE의 `options/AIAssistantQuotaManager2.xml` 중 최근 유효 파일. 읽기 전용으로 `quotaInfo`와 `nextRefill` 값 해석. 네트워크 요청·토큰 읽기 없음.
 - Kiro: 공식 `kiro-cli chat --no-interactive "/usage"` 출력. 명령 인자를 직접 전달하고 실행 시간과 출력 크기 제한. 브라우저 쿠키·토큰 파일 읽기 없음.

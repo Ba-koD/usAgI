@@ -17,6 +17,11 @@ pub fn meter_label(label: &str) -> String {
         "5시간" => "5-hour".into(),
         "주간" => "Weekly".into(),
         "월간" => "Monthly".into(),
+        "크레딧" => "Credits".into(),
+        "크레딧 한도" => "Credit limit".into(),
+        "일간" => "Daily".into(),
+        "MCP 월간" => "MCP monthly".into(),
+        "잔액" => "Balance".into(),
         "프롬프트 30일" => "Prompt 30-day".into(),
         "플로우 30일" => "Flow 30-day".into(),
         "보너스 30일" => "Bonus 30-day".into(),
@@ -64,6 +69,14 @@ pub fn widget_row_label(provider: crate::engine::ProviderId, label: &str) -> Str
 /// 아주 좁은 자리(위젯·메뉴 막대)의 짧은 라벨: 5시간 → 5h, 주간 → 7d, 3시간 → 3h, 2일 → 2d,
 /// 모델별 주간(Fable 주간) → F7d, 묶음별(Claude·GPT 5시간) → C/G 5h. 저장된 그래프 이름으로 고름
 pub fn short_meter_label(label: &str) -> String {
+    match label {
+        "크레딧" => return "Cr".into(),
+        "크레딧 한도" => return "CrL".into(),
+        "일간" => return "1d".into(),
+        "MCP 월간" => return "MCP30d".into(),
+        "잔액" => return "Bal".into(),
+        _ => {}
+    }
     let window = |w: &str| -> String {
         if w == "주간" {
             return "7d".into();
@@ -687,5 +700,19 @@ mod tests {
         assert_eq!(short_meter_label("월간"), "30d");
         assert_eq!(short_meter_label("보너스 30일"), "Bo30d");
         assert_eq!([ProviderId::Windsurf.short_name(), ProviderId::JetBrains.short_name(), ProviderId::Kiro.short_name()], ["WS", "JB", "KR"]);
+    }
+
+    #[test]
+    fn wave_two_labels_are_explicit_in_both_languages() {
+        use crate::engine::ProviderId;
+        let labels = ["크레딧", "크레딧 한도", "일간", "MCP 월간", "잔액"];
+        crate::i18n::set(crate::i18n::Lang::Ko);
+        assert_eq!(labels.map(meter_label), ["크레딧", "크레딧 한도", "일간", "MCP 월간", "잔액"]);
+        assert_eq!(labels.map(short_meter_label), ["Cr", "CrL", "1d", "MCP30d", "Bal"]);
+        assert_eq!([ProviderId::OpenRouter.short_name(), ProviderId::DeepSeek.short_name(), ProviderId::Kimi.short_name(), ProviderId::Zai.short_name()], ["OR", "DS", "KM", "ZA"]);
+        crate::i18n::set(crate::i18n::Lang::En);
+        assert_eq!(labels.map(meter_label), ["Credits", "Credit limit", "Daily", "MCP monthly", "Balance"]);
+        assert_eq!(labels.map(short_meter_label), ["Cr", "CrL", "1d", "MCP30d", "Bal"]);
+        assert_eq!([ProviderId::OpenRouter.short_name(), ProviderId::DeepSeek.short_name(), ProviderId::Kimi.short_name(), ProviderId::Zai.short_name()], ["OR", "DS", "KM", "ZA"]);
     }
 }

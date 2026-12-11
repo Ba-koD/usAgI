@@ -1,4 +1,4 @@
-//! Windsurf language server quota reader. Only the running local loopback server is contacted.
+//! Devin Desktop / Windsurf language server quota reader. Only the running local loopback server is contacted.
 use crate::provider_quota::{self, Usage};
 use serde_json::Value;
 use std::process::{Command, Stdio};
@@ -28,6 +28,7 @@ pub(crate) fn identity() -> (Option<String>, Option<String>) {
 struct Server {
     pid: u32,
     csrf: String,
+    ide_name: String,
     explicit_port: Option<u16>,
     extension_port: Option<u16>,
 }
@@ -37,8 +38,7 @@ fn powershell(script: &str) -> Command {
     use std::os::windows::process::CommandExt;
     let program = std::env::var_os("SystemRoot")
         .map(|root| {
-            std::path::PathBuf::from(root)
-                .join("System32/WindowsPowerShell/v1.0/powershell.exe")
+            std::path::PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe")
         })
         .unwrap_or_else(|| "powershell.exe".into());
     let mut command = Command::new(program);
@@ -90,6 +90,25 @@ fn argument<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
+fn known_ide(name: &str) -> bool {
+    [
+        "windsurf",
+        "windsurf-next",
+        "devin",
+        "devin-desktop",
+        "devin-cli",
+    ]
+    .iter()
+    .any(|ide| name.eq_ignore_ascii_case(ide))
+}
+
+fn command_has_ide(command: &str) -> bool {
+    let executable = command.split_once(" --").map_or(command, |(path, _)| path);
+    executable
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        .any(known_ide)
+}
+
 fn server(line: &str) -> Option<Server> {
     let line = line.trim_start();
     let split = line.find(char::is_whitespace)?;
@@ -102,10 +121,20 @@ fn server(line: &str) -> Option<Server> {
     if !lower.contains("language_server") || lower.contains("antigravity") {
         return None;
     }
-    let ide = argument(command, "--ide_name").is_some_and(|v| v.eq_ignore_ascii_case("windsurf"));
-    if !ide && !lower.contains("windsurf") {
+    let supplied_ide = argument(command, "--ide_name");
+    if supplied_ide.is_some_and(|ide| {
+        ide.is_empty()
+            || ide.len() > 32
+            || !ide
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    }) {
         return None;
     }
+    if !supplied_ide.is_some_and(known_ide) && !command_has_ide(command) {
+        return None;
+    }
+    let ide_name = supplied_ide.unwrap_or("windsurf").to_ascii_lowercase();
     let csrf = argument(command, "--csrf_token")?.to_string();
     if csrf.is_empty() || csrf.len() > 256 || csrf.chars().any(char::is_control) {
         return None;
@@ -113,18 +142,14 @@ fn server(line: &str) -> Option<Server> {
     let extension_port = argument(command, "--extension_server_port")
         .and_then(|s| s.parse::<u16>().ok())
         .filter(|port| *port > 0);
-    let explicit_port = [
-        "--port",
-        "--http_port",
-        "--server_port",
-        "--lsp_port",
-    ]
-    .iter()
-    .find_map(|flag| argument(command, flag).and_then(|s| s.parse::<u16>().ok()))
-    .filter(|port| *port > 0 && Some(*port) != extension_port);
+    let explicit_port = ["--port", "--http_port", "--server_port", "--lsp_port"]
+        .iter()
+        .find_map(|flag| argument(command, flag).and_then(|s| s.parse::<u16>().ok()))
+        .filter(|port| *port > 0 && Some(*port) != extension_port);
     Some(Server {
         pid,
         csrf,
+        ide_name,
         explicit_port,
         extension_port,
     })
@@ -183,12 +208,17 @@ fn rpc(server: &Server, port: u16, scheme: &str) -> Result<Value, &'static str> 
     let mut csrf = ureq::http::HeaderValue::from_str(&server.csrf)
         .map_err(|_| "Windsurf local server unavailable")?;
     csrf.set_sensitive(true);
+    let body = serde_json::json!({"metadata": {
+        "ideName": server.ide_name,
+        "extensionName": server.ide_name,
+        "locale": "en",
+    }});
     let mut response = LOCAL
         .post(&url)
         .header("Content-Type", "application/json")
         .header("Connect-Protocol-Version", "1")
         .header("X-Codeium-Csrf-Token", csrf)
-        .send(r#"{"metadata":{"ideName":"windsurf","extensionName":"windsurf","locale":"en"}}"#)
+        .send(body.to_string())
         .map_err(|_| "Windsurf local server unavailable")?;
     match response.status().as_u16() {
         200 => {}
@@ -209,6 +239,68 @@ fn number(v: &Value, name: &str) -> Option<f64> {
     v.get(name)
         .and_then(|n| n.as_f64().or_else(|| n.as_str()?.parse().ok()))
         .filter(|n| n.is_finite())
+}
+
+fn rolling_quota(
+    status: &Value,
+    plan_status: &Value,
+    object_key: &str,
+    used_key: &str,
+    available_key: &str,
+    percent_keys: [&str; 2],
+    reset_key: &str,
+    label: &str,
+) -> Option<crate::engine::Meter> {
+    let quota = plan_status
+        .get(object_key)
+        .or_else(|| status.get(object_key));
+    let ratio = quota
+        .and_then(|q| {
+            number(q, "used")
+                .zip(number(q, "limit"))
+                .and_then(|(used, limit)| {
+                    (used >= 0.0 && limit > 0.0).then_some((used / limit).clamp(0.0, 1.0))
+                })
+                .or_else(|| {
+                    number(q, "usedPercentage")
+                        .filter(|percent| *percent >= 0.0)
+                        .or_else(|| number(q, "percentage").filter(|percent| *percent >= 0.0))
+                        .map(|percent| (percent / 100.0).clamp(0.0, 1.0))
+                })
+        })
+        .or_else(|| {
+            let used = number(plan_status, used_key).or_else(|| number(status, used_key));
+            let available =
+                number(plan_status, available_key).or_else(|| number(status, available_key));
+            used.zip(available).and_then(|(used, available)| {
+                let total = used + available;
+                (used >= 0.0 && available >= 0.0 && total.is_finite() && total > 0.0)
+                    .then_some((used / total).clamp(0.0, 1.0))
+            })
+        })
+        .or_else(|| {
+            percent_keys
+                .iter()
+                .find_map(|key| {
+                    number(plan_status, key)
+                        .or_else(|| number(status, key))
+                        .filter(|percent| *percent >= 0.0)
+                })
+                .map(|percent| (percent / 100.0).clamp(0.0, 1.0))
+        })?;
+    let reset = quota
+        .and_then(|q| {
+            q.get("resetsAt")
+                .and_then(provider_quota::timestamp)
+                .or_else(|| q.get("resetTime").and_then(provider_quota::timestamp))
+        })
+        .or_else(|| {
+            plan_status
+                .get(reset_key)
+                .and_then(provider_quota::timestamp)
+        })
+        .or_else(|| status.get(reset_key).and_then(provider_quota::timestamp));
+    provider_quota::meter(label, ratio, reset)
 }
 
 fn parse(value: &Value) -> Option<Usage> {
@@ -235,6 +327,37 @@ fn parse(value: &Value) -> Option<Usage> {
         .or_else(|| status.get("planEnd"))
         .and_then(provider_quota::timestamp);
     let mut meters = Vec::new();
+    for (object, used, available, percents, reset, label) in [
+        (
+            "dailyQuota",
+            "usedDailyQuota",
+            "availableDailyQuota",
+            ["dailyUsagePercent", "dailyPercentage"],
+            "dailyResetTime",
+            "일간",
+        ),
+        (
+            "weeklyQuota",
+            "usedWeeklyQuota",
+            "availableWeeklyQuota",
+            ["weeklyUsagePercent", "weeklyPercentage"],
+            "weeklyResetTime",
+            "주간",
+        ),
+    ] {
+        if let Some(meter) = rolling_quota(
+            status,
+            plan_status,
+            object,
+            used,
+            available,
+            percents,
+            reset,
+            label,
+        ) {
+            meters.push(meter);
+        }
+    }
     for (used_key, available_key, fallback_used, fallback_available, label) in [
         (
             "usedPromptCredits",
@@ -320,6 +443,118 @@ pub(crate) fn available() -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn devin_and_legacy_processes_keep_the_windsurf_provider() {
+        for ide in [
+            "devin-desktop",
+            "devin-cli",
+            "windsurf",
+            "windsurf-next",
+            "devin",
+        ] {
+            let line = format!("123 /opt/language_server --ide_name {ide} --csrf_token secret");
+            assert_eq!(server(&line).unwrap().ide_name, ide);
+        }
+        assert_eq!(
+            server("123 /opt/Devin-Desktop/language_server --csrf_token secret")
+                .unwrap()
+                .ide_name,
+            "windsurf"
+        );
+        assert_eq!(
+            server("123 /opt/DEVIN-CLI/language_server --ide_name DEVIN-CLI --csrf_token secret")
+                .unwrap()
+                .ide_name,
+            "devin-cli"
+        );
+        assert!(server("123 /opt/antigravity/devin/language_server --ide_name devin-desktop --csrf_token secret").is_none());
+        assert!(server(
+            "123 /opt/language_server --ide_name devin-desktop\nunsafe --csrf_token secret"
+        )
+        .is_none());
+        assert!(
+            server("123 /opt/language_server --ide_name devin/unsafe --csrf_token secret")
+                .is_none()
+        );
+        assert!(server("123 /opt/other/language_server --csrf_token secret").is_none());
+        assert!(server("123 /opt/other/language_server --csrf_token devin").is_none());
+    }
+
+    #[test]
+    fn devin_rolling_quotas_parse_with_resets_and_bounded_ratios() {
+        let value = serde_json::json!({"userStatus":{"planStatus":{
+            "dailyQuota":{"used":150,"limit":100,"resetsAt":"2026-12-12T00:00:00Z"},
+            "weeklyQuota":{"usedPercentage":25,"resetTime":1797206400000_i64}
+        }}});
+        let usage = parse(&value).unwrap();
+        assert_eq!(
+            usage
+                .meters
+                .iter()
+                .map(|m| m.label.as_str())
+                .collect::<Vec<_>>(),
+            ["일간", "주간"]
+        );
+        assert_eq!(usage.meters[0].ratio, 1.0);
+        assert_eq!(usage.meters[1].ratio, 0.25);
+        assert_eq!(
+            usage.meters[0].resets_at,
+            crate::time::parse_iso("2026-12-12T00:00:00Z")
+        );
+        assert_eq!(usage.meters[1].resets_at, Some(1797206400.0));
+        assert!(usage
+            .meters
+            .iter()
+            .all(|m| m.ratio.is_finite() && (0.0..=1.0).contains(&m.ratio)));
+
+        let flat = serde_json::json!({"userStatus":{
+            "usedDailyQuota":2,"availableDailyQuota":8,"dailyResetTime":1797206400,
+            "weeklyPercentage":120,"weeklyResetTime":"2026-12-14T00:00:00Z"
+        }});
+        let usage = parse(&flat).unwrap();
+        assert_eq!(usage.meters[0].label, "일간");
+        assert_eq!(usage.meters[0].ratio, 0.2);
+        assert_eq!(usage.meters[0].resets_at, Some(1797206400.0));
+        assert_eq!(usage.meters[1].label, "주간");
+        assert_eq!(usage.meters[1].ratio, 1.0);
+        assert_eq!(
+            usage.meters[1].resets_at,
+            crate::time::parse_iso("2026-12-14T00:00:00Z")
+        );
+        let percentages = parse(&serde_json::json!({"userStatus":{
+            "dailyUsagePercent":40,
+            "weeklyQuota":{"percentage":60,"resetsAt":null,"resetTime":1797206400}
+        }}))
+        .unwrap();
+        assert_eq!(percentages.meters[0].ratio, 0.4);
+        assert_eq!(percentages.meters[1].ratio, 0.6);
+        assert_eq!(percentages.meters[1].resets_at, Some(1797206400.0));
+    }
+
+    #[test]
+    fn legacy_windsurf_credits_remain_available() {
+        let usage = parse(&serde_json::json!({"userStatus":{"planStatus":{
+            "usedPromptCredits":30,"availablePromptCredits":100,
+            "usedFlowActionCredits":2,"availableFlowActionCredits":10,
+            "planEnd":"2026-12-31T00:00:00Z"
+        }}}))
+        .unwrap();
+        assert_eq!(
+            usage
+                .meters
+                .iter()
+                .map(|m| m.label.as_str())
+                .collect::<Vec<_>>(),
+            ["프롬프트 30일", "플로우 30일"]
+        );
+        assert_eq!(usage.meters[0].ratio, 0.3);
+        assert_eq!(usage.meters[1].ratio, 0.2);
+        assert_eq!(
+            usage.meters[0].resets_at,
+            crate::time::parse_iso("2026-12-31T00:00:00Z")
+        );
+    }
+
+    #[test]
     fn process_must_be_windsurf_and_quota_is_bounded() {
         assert!(server(
             "321 /Antigravity/language_server --ide_name antigravity --random_port --extension_server_port 55555 --csrf_token secret"
@@ -331,9 +566,19 @@ mod tests {
         assert_eq!(parsed.extension_port, Some(55555));
         assert_eq!(server("456 /Windsurf/language_server --ide_name windsurf --random_port --extension_server_port 55555 --port 55555 --csrf_token secret").unwrap().explicit_port, None);
         assert_eq!(server("789 /Windsurf/language_server --ide_name windsurf --port 43210 --csrf_token secret").unwrap().explicit_port, Some(43210));
-        assert!(server("987 /Windsurf/language_server --ide_name windsurf --csrf_token bad\u{7}token").is_none());
-        assert!(server("987 /Windsurf/language_server --ide_name windsurf --csrf_token \"bad\ttoken\"").is_none());
-        assert!(server(&format!("987 /Windsurf/language_server --ide_name windsurf --csrf_token {}", "x".repeat(257))).is_none());
+        assert!(server(
+            "987 /Windsurf/language_server --ide_name windsurf --csrf_token bad\u{7}token"
+        )
+        .is_none());
+        assert!(server(
+            "987 /Windsurf/language_server --ide_name windsurf --csrf_token \"bad\ttoken\""
+        )
+        .is_none());
+        assert!(server(&format!(
+            "987 /Windsurf/language_server --ide_name windsurf --csrf_token {}",
+            "x".repeat(257)
+        ))
+        .is_none());
         let usage = parse(&serde_json::json!({"userStatus":{"planStatus":{"planInfo":{"planName":"Pro"},"usedPromptCredits":30,"availablePromptCredits":100,"usedFlowActionCredits":2,"availableFlowActionCredits":10,"planEnd":"2026-12-31T00:00:00Z"}}})).unwrap();
         assert_eq!(usage.meters[0].ratio, 0.3);
         assert_eq!(usage.meters[1].ratio, 0.2);
@@ -344,8 +589,12 @@ mod tests {
 
     #[test]
     fn listening_ports_are_loopback_only_and_exclude_extension_host() {
-        let powershell = "127.0.0.1:55555\n0.0.0.0:54321\n::1:54322\n:::54323\n192.168.1.2:54324\n0.0.0.0:54321";
-        assert_eq!(listening_ports(powershell, Some(55555)), [54321, 54322, 54323]);
+        let powershell =
+            "127.0.0.1:55555\n0.0.0.0:54321\n::1:54322\n:::54323\n192.168.1.2:54324\n0.0.0.0:54321";
+        assert_eq!(
+            listening_ports(powershell, Some(55555)),
+            [54321, 54322, 54323]
+        );
         let lsof = "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nlanguage_server 123 user 8u IPv4 0t0 TCP 127.0.0.1:55555 (LISTEN)\nlanguage_server 123 user 9u IPv6 0t0 TCP [::1]:60001 (LISTEN)\nlanguage_server 123 user 10u IPv4 0t0 TCP *:60002 (LISTEN)\nlanguage_server 123 user 11u IPv4 0t0 TCP 192.168.1.2:60003 (LISTEN)";
         assert_eq!(listening_ports(lsof, Some(55555)), [60001, 60002]);
     }

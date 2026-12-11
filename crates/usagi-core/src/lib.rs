@@ -60,6 +60,8 @@ pub mod routes;
 mod desktop;
 pub mod event_log;
 pub mod screen_widget;
+pub mod secret_store;
+pub(crate) mod api_keys;
 pub mod sha256;
 pub mod settings_window;
 pub mod texts;

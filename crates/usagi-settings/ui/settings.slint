@@ -24,6 +24,7 @@ export struct UpdateInfo {
 }
 export struct LoginInfo {
     id: string, provider: string, message: string, can-open: bool, accepts-code: bool, done: bool, failed: bool,
+    accepts-key: bool, key-busy: bool, env-var: string, env-detected: bool, key-storage-note: string,
 }
 // 확인 창 뒤 어두운 배경 (서서히)
 component Backdrop inherits Rectangle {
@@ -35,6 +36,10 @@ component Backdrop inherits Rectangle {
 }
 
 export component SettingsView inherits Window {
+    private property <string> key-session-id: root.login.id;
+    private property <string> key-input-value;
+    private property <bool> key-revealed;
+    changed key-session-id => { root.key-input-value = ""; root.key-revealed = false; }
     title: @tr("usAgI 설정");
     // 제목 표시줄 아이콘: 어두운 테마는 흰 토끼, 밝은 테마는 진한 토끼
     icon: root.prefs.logo == "white" || (root.prefs.logo != "ink" && Theme.dark) ? @image-url("icons/rabbit.svg") : @image-url("icons/rabbit-ink.svg");
@@ -300,11 +305,11 @@ export component SettingsView inherits Window {
                                     source: Brand.logo(root.login.provider); colorize: Brand.tint(root.login.provider); } }
                                 VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 3px;
                                     Caption { text: Brand.connect-title(root.login.provider); font-size: Theme.size-row; }
-                                    Hint { text: root.login.message == "" ? @tr("공식 로그인 진행 중") : root.login.message;
+                                    Hint { text: root.login.message == "" ? (root.login.accepts-key ? @tr("API 키 입력 대기") : @tr("공식 로그인 진행 중")) : root.login.message;
                                         color: root.login.failed ? Theme.danger : root.login.done ? Theme.good : Theme.faint; }
                                 }
-                                if root.login.can-open: CenterItem { UiButton { text: @tr("브라우저 열기"); clicked => { Actions.command("loginOpen"); } } }
-                                if root.login.failed: CenterItem { UiButton { text: @tr("다시 시도"); primary: true; clicked => { Actions.account("login", root.login.id, ""); } } }
+                                if root.login.can-open && !root.login.accepts-key: CenterItem { UiButton { text: @tr("브라우저 열기"); clicked => { Actions.command("loginOpen"); } } }
+                                if root.login.failed && !root.login.accepts-key: CenterItem { UiButton { text: @tr("다시 시도"); primary: true; clicked => { Actions.account("login", root.login.id, ""); } } }
                                 CenterItem { UiButton { text: root.login.done ? @tr("닫기") : @tr("취소"); ghost: true; clicked => { Actions.command("loginCancel"); } } }
                             }
                             if root.login.accepts-code: HorizontalLayout {
@@ -315,6 +320,47 @@ export component SettingsView inherits Window {
                                 }
                                 UiButton { text: @tr("코드 보내기"); primary: true; enabled: code.text != "";
                                     clicked => { Actions.account("loginCode", "", code.text); code.text = ""; } }
+                            }
+                            if root.login.accepts-key && root.login.env-detected: HorizontalLayout {
+                                padding-left: root.small ? 0px : 44px;
+                                Rectangle {
+                                    horizontal-stretch: 1; min-width: 0px;
+                                    background: Theme.selected; border-radius: 8px;
+                                    height: env-row.preferred-height + 16px;
+                                    env-row := HorizontalLayout {
+                                        x: 10px; y: 8px; width: parent.width - 20px;
+                                        spacing: Theme.gap-s;
+                                        VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 2px;
+                                            Caption { text: root.login.env-var; font-size: Theme.size-small; }
+                                            Hint { text: @tr("디스크에 저장하지 않고 읽기 전용으로 사용"); }
+                                        }
+                                        CenterItem { UiButton { text: @tr("환경 변수 사용"); small: true; enabled: !root.login.key-busy;
+                                            clicked => { Actions.use-env-api-key(root.login.id, root.login.provider); } } }
+                                    }
+                                }
+                            }
+                            if root.login.accepts-key: HorizontalLayout {
+                                padding-left: root.small ? 0px : 44px; spacing: Theme.gap-s;
+                                key-input := TextField {
+                                    horizontal-stretch: 1; min-width: 0px; text <=> root.key-input-value;
+                                    secret: !root.key-revealed; placeholder: @tr("API 키 입력");
+                                    accepted(value) => {
+                                        if value != "" && !root.login.key-busy {
+                                            Actions.submit-api-key(root.login.id, root.login.provider, value);
+                                            root.key-input-value = "";
+                                        }
+                                    }
+                                }
+                                UiButton { text: root.key-revealed ? @tr("숨기기") : @tr("보기"); small: true; ghost: true;
+                                    clicked => { root.key-revealed = !root.key-revealed; } }
+                                UiButton { text: @tr("검증 후 저장"); primary: true;
+                                    enabled: !root.login.key-busy && key-input.text != "";
+                                    clicked => { Actions.submit-api-key(root.login.id, root.login.provider, key-input.text); root.key-input-value = ""; } }
+                            }
+                            if root.login.accepts-key: HorizontalLayout {
+                                padding-left: root.small ? 0px : 44px;
+                                Hint { text: (root.login.key-storage-note != "" ? @tr("{} · 무료 사용량 조회 1회로 유효성 확인", root.login.key-storage-note) : @tr("무료 사용량 조회 1회로 유효성 확인"))
+                                        + (!root.login.env-detected && root.login.env-var != "" ? @tr(" · {} 환경 변수 지원", root.login.env-var) : ""); }
                             }
                         }
                         // 계정이 하나도 없을 때

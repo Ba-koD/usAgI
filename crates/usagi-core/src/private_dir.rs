@@ -12,6 +12,26 @@
 
 use std::path::Path;
 
+/// 암호문 같은 비공개 바이트를 소유자 전용 파일에 기록.
+#[cfg(windows)]
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_WRITE, WRITE_DAC};
+    options.share_mode(0).access_mode(FILE_GENERIC_WRITE | WRITE_DAC);
+    let mut file = options.open(path)?;
+    let result = (|| {
+        protect_new_file(&file)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    drop(file);
+    if result.is_err() { let _ = std::fs::remove_file(path); }
+    result
+}
+
 /// 폴더를 이 사용자 전용으로 바꿈. 실패하면 false 반환.
 pub fn make_private(dir: &Path) -> bool {
     imp::make_private(dir)
@@ -29,7 +49,7 @@ pub fn is_private(dir: &Path) -> bool {
     real(dir, true) && imp::private(dir)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 pub(crate) fn is_private_file(path: &Path) -> bool {
     real(path, false) && imp::private(path)
 }

@@ -199,7 +199,7 @@ pub(crate) fn accounts_json(state: &State, snap: Option<&Snapshot>, paces: &Pace
             // 위젯별로 표시하는 그래프: 0 없음, 1 일부, 2 전부
             let [bar, screen] = Target::BOTH
                 .map(|t| if a.show { account_shown(state, t, &a.id, view.into_iter().flat_map(|v| &v.meters).map(|m| m.label.as_str())) as u8 } else { 0 });
-            json!({
+            let mut item = json!({
                 "id": a.id, "provider": a.provider, "dir": a.dir, "label": a.label,
                 "bar": bar, "screen": screen,
                 "looks": looks(state, &a.id),
@@ -234,7 +234,7 @@ pub(crate) fn accounts_json(state: &State, snap: Option<&Snapshot>, paces: &Pace
                 }),
                 // Claude 사용 크레딧 잔액·자동 충전. 잔액이 없고 자동 충전도 꺼져 있으면 보이지 않음
                 "balance": view.and_then(|v| v.balance.as_ref())
-                    .filter(|b| b.amount > 0.0 || b.auto_reload == Some(true))
+                    .filter(|b| b.amount > 0.0 || b.auto_reload == Some(true) || crate::api_keys::is_api_key(&a.provider))
                     .map(|b| json!({ "amount": b.amount_label(), "autoReload": b.auto_reload })),
                 "managed": accounts::is_managed(a),
                 "name": view.map(|v| v.name.clone())
@@ -252,7 +252,20 @@ pub(crate) fn accounts_json(state: &State, snap: Option<&Snapshot>, paces: &Pace
                     "nextAt": probe.next_at.filter(|t| *t > now && !logged_out).map(|t| texts::fmt_clock(t, now)),
                 },
                 "meters": meters,
-            })
+            });
+            if crate::api_keys::is_api_key(&a.provider) {
+                item["authKind"] = json!("apiKey");
+                let env = crate::api_keys::env_var(&a.provider).unwrap_or_default();
+                item["keySource"] = json!(match a.key_mode.as_deref() {
+                    Some("env") => crate::tr!(format!("환경 변수 · {env}"), format!("Env var · {env}")),
+                    Some("secret") => {
+                        let hint = a.key_hint.as_deref().unwrap_or("••••");
+                        crate::tr!(format!("암호화 저장 · {hint}"), format!("Encrypted · {hint}"))
+                    }
+                    _ => String::new(),
+                });
+            }
+            item
         })
         .collect()
 }

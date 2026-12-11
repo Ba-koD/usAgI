@@ -256,9 +256,15 @@ pub(crate) fn check(acc: &Account, used: Option<(Route, f64)>, records_at: Optio
             row(Route::Cli, "Gemini CLI", "Local OAuth login", if crate::gemini_cli::has_credential() { RouteStatus::SignedIn } else { installed("gemini") }),
             row(Route::Api, "Code Assist quota", "retrieveUserQuota", used.map_or(RouteStatus::Unchecked, |(_, at)| RouteStatus::Received(at))),
         ],
-        "windsurf" => vec![row(Route::App, "Windsurf", crate::tr!("로컬 언어 서버 사용량", "Local language server usage"), used.map_or_else(|| if crate::windsurf::available() { RouteStatus::Unchecked } else { RouteStatus::AppOff }, |(_, at)| RouteStatus::Received(at)))],
+        "windsurf" => vec![row(Route::App, "Devin / Windsurf", crate::tr!("로컬 언어 서버 사용량", "Local language server usage"), used.map_or_else(|| if crate::windsurf::available() { RouteStatus::Unchecked } else { RouteStatus::AppOff }, |(_, at)| RouteStatus::Received(at)))],
         "jetbrains" => vec![row(Route::App, "JetBrains AI", crate::tr!("로컬 XML 사용량 캐시", "Local XML quota cache"), used.map_or_else(|| if crate::jetbrains::available() { RouteStatus::Unchecked } else { RouteStatus::NoLoginFile }, |(_, at)| RouteStatus::Received(at)))],
         "kiro" => vec![row(Route::Cli, "Kiro CLI", crate::tr!("공식 CLI 사용량 명령", "Official CLI usage command"), used.map_or_else(|| installed("kiro"), |(_, at)| RouteStatus::Received(at)))],
+        "openrouter" | "deepseek" | "kimi" | "zai" => vec![row(
+            Route::Api,
+            "API",
+            crate::tr!("읽기 전용 사용량 조회", "Read-only usage check"),
+            used.map_or(RouteStatus::Unchecked, |(_, at)| RouteStatus::Received(at)),
+        )],
         _ => Vec::new(),
     }
 }

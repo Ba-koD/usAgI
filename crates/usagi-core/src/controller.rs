@@ -9,6 +9,7 @@
 //! 플랫폼마다 동작이 달라지지 않아요.
 
 use crate::accounts::{self, Account, Link};
+use crate::api_keys;
 use crate::config::{self, Config, State};
 use crate::connection::{Connection, Destination};
 use crate::engine::{self, Engine, Notices, Snapshot};
@@ -20,6 +21,7 @@ use crate::widget_look::{self, Show};
 use crate::{texts, time, ui};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 /// 공식 사용량 페이지 (정해진 주소만 엶)
 pub const USAGE_URL_CLAUDE: &str = "https://claude.ai/settings/usage";
@@ -139,6 +141,25 @@ struct Staged {
     prerelease: bool,
 }
 
+struct ApiKeyLogin {
+    id: String,
+    provider: String,
+    message: String,
+    failed: bool,
+    key_busy: bool,
+    generation: u64,
+}
+
+enum ApiKeySource { Secret(crate::secret_store::Sensitive), Env }
+
+struct ApiKeyResult {
+    id: String,
+    provider: String,
+    generation: u64,
+    source: ApiKeySource,
+    usage: Result<crate::provider_quota::Usage, api_keys::Error>,
+}
+
 pub struct Controller {
     pub engine: Engine,
     pub notices: Notices,
@@ -148,6 +169,9 @@ pub struct Controller {
     install_help: Option<String>,
     /// 콘솔 없이 돌고 있는 공식 로그인 (한 번에 하나)
     login: Option<LoginSession>,
+    api_key_login: Option<ApiKeyLogin>,
+    api_key_result: Option<Receiver<ApiKeyResult>>,
+    api_key_generation: u64,
     connecting: Option<Connection>,
     /// Antigravity 로그인이 바뀌어 바로 다시 확인한 계정 (카드 id → 바뀐 이메일). 같은 변경에 한 번만
     followed_logins: std::collections::HashMap<String, String>,
@@ -192,6 +216,9 @@ impl Controller {
             last_error: None,
             install_help: None,
             login: None,
+            api_key_login: None,
+            api_key_result: None,
+            api_key_generation: 0,
             connecting: None,
             followed_logins: Default::default(),
             login_finished_at: None,
@@ -449,6 +476,7 @@ impl Controller {
             }
         }
         self.poll_connection(&mut fx);
+        if self.poll_api_key() { fx.extend([Effect::Redraw, Effect::Push]); }
         if self.poll_profile_deletions() {
             fx.push(Effect::Push);
         }
@@ -480,7 +508,7 @@ impl Controller {
 
     /// 로그인 진행을 보고 있어 tick을 자주(0.2초쯤) 불러야 하는지. 아니면 1초에 한 번이면 충분해요.
     pub fn busy(&self) -> bool {
-        self.login.is_some() || self.connecting.is_some()
+        self.login.is_some() || self.connecting.is_some() || self.api_key_login.as_ref().is_some_and(|login| login.key_busy)
     }
 
     /// Earliest deadline for hosts that can sleep until the next controller task.
@@ -636,10 +664,19 @@ impl Controller {
                 .collect::<Vec<_>>(),
             "error": self.last_error,
             "installHelp": self.install_help,
-            "loginSession": self.connecting.as_ref().map(|connection| json!({
+            "loginSession": self.api_key_login.as_ref().map(|login| {
+                let env_var = api_keys::env_var(&login.provider).unwrap_or_default();
+                json!({
+                    "id": login.id, "provider": login.provider, "message": login.message,
+                    "canOpen": false, "acceptsCode": false, "done": null, "failed": login.failed,
+                    "acceptsKey": true, "keyBusy": login.key_busy, "envVar": env_var,
+                    "envDetected": api_keys::env_detected(&login.provider),
+                    "keyStorageNote": crate::secret_store::storage_note(),
+                })
+            }).or_else(|| self.connecting.as_ref().map(|connection| json!({
                 "id": connection.account_id.as_deref().unwrap_or(connection.provider),
                 "message": connection.message(),
-            })).unwrap_or_else(|| ui::login_session_json(self.login.as_ref())),
+            }))).unwrap_or_else(|| ui::login_session_json(self.login.as_ref())),
         });
         // 사용량 기록 (기본 꺼짐)과 기록 페이지
         state["prefs"]["history"] = json!(crate::history::enabled(st));
@@ -784,6 +821,8 @@ impl Controller {
                 }
             }
             "login" => self.login_account(&id),
+            "submitApiKey" => self.submit_api_key(&id, &provider, msg.get("key").and_then(Value::as_str), false),
+            "useEnvApiKey" => self.submit_api_key(&id, &provider, None, true),
             "addNew" => {
                 let prefer_existing = msg["preferExisting"].as_bool().unwrap_or(false);
                 match provider.as_str() {
@@ -797,11 +836,14 @@ impl Controller {
                     "windsurf" => self.connect("windsurf", None, prefer_existing),
                     "jetbrains" => self.connect("jetbrains", None, prefer_existing),
                     "kiro" => self.connect("kiro", None, prefer_existing),
+                    "openrouter" | "deepseek" | "kimi" | "zai" => self.open_api_key_login(&provider, None),
                     _ => {}
                 }
             }
             "openInstall" => {
-                match self.install_help.as_deref() {
+                if let Some(url) = api_keys::settings_url(&provider) {
+                    fx.push(Effect::Open(url.into()));
+                } else { match self.install_help.as_deref() {
                     Some("claude") => fx.push(Effect::Open("https://code.claude.com/docs/en/setup#install-claude-code".into())),
                     Some("codex") => fx.push(Effect::Open("https://developers.openai.com/codex/cli".into())),
                     Some(crate::antigravity::PROVIDER) => fx.push(Effect::Open(crate::antigravity::DOWNLOAD_URL.into())),
@@ -809,11 +851,11 @@ impl Controller {
                     Some("cursor") => fx.push(Effect::Open("https://cursor.com/downloads".into())),
                     Some("grok") => fx.push(Effect::Open("https://x.ai/grok/build".into())),
                     Some("gemini") => fx.push(Effect::Open("https://github.com/google-gemini/gemini-cli".into())),
-                    Some("windsurf") => fx.push(Effect::Open("https://windsurf.com/download".into())),
+                    Some("windsurf") => fx.push(Effect::Open("https://devin.ai/download".into())),
                     Some("jetbrains") => fx.push(Effect::Open("https://www.jetbrains.com/ai/".into())),
                     Some("kiro") => fx.push(Effect::Open("https://kiro.dev/cli/".into())),
                     _ => {}
-                }
+                } }
             }
             "loginCode" => {
                 let code = msg.get("code").and_then(|c| c.as_str()).unwrap_or("").to_string();
@@ -829,6 +871,7 @@ impl Controller {
                 }
             }
             "loginCancel" => {
+                self.cancel_api_key_login();
                 self.cancel_connection();
                 self.drop_unfinished_new();
                 fx.push(Effect::Redraw);
@@ -893,6 +936,7 @@ impl Controller {
                 "claude" => fx.push(Effect::Open(USAGE_URL_CLAUDE.into())),
                 "codex" => fx.push(Effect::Open(USAGE_URL_CODEX.into())),
                 crate::antigravity::PROVIDER => fx.push(Effect::OpenAntigravity),
+                "openrouter" | "deepseek" | "kimi" | "zai" => fx.push(Effect::Open(api_keys::settings_url(&provider).expect("API key URL").into())),
                 _ => {}
             },
             "installCopy" => {
@@ -1294,6 +1338,157 @@ impl Controller {
         }
     }
 
+    fn open_api_key_login(&mut self, provider: &str, id: Option<&str>) {
+        if !api_keys::is_api_key(provider) { return; }
+        self.cancel_connection();
+        self.drop_unfinished_new();
+        self.cancel_api_key_login();
+        self.api_key_login = Some(ApiKeyLogin {
+            id: id.map(str::to_owned).unwrap_or_else(|| format!("pending-{provider}")),
+            provider: provider.into(),
+            message: crate::tr!("API 키 입력", "API key entry").into(),
+            failed: false,
+            key_busy: false,
+            generation: self.api_key_generation,
+        });
+    }
+
+    fn cancel_api_key_login(&mut self) {
+        self.api_key_generation = self.api_key_generation.wrapping_add(1);
+        self.api_key_login = None;
+        self.api_key_result = None;
+    }
+
+    fn submit_api_key(&mut self, id: &str, provider: &str, input: Option<&str>, env: bool) {
+        let Some(login) = self.api_key_login.as_mut().filter(|login| login.id == id && login.provider == provider) else { return };
+        let raw = if env {
+            let name = api_keys::env_var(provider).expect("API key env var");
+            match std::env::var(name) {
+                Ok(value) => value,
+                Err(_) => {
+                    login.failed = true;
+                    login.key_busy = false;
+                    login.message = crate::tr!("환경 변수에 API 키 없음", "No API key in environment variable").into();
+                    return;
+                }
+            }
+        } else { input.unwrap_or_default().to_owned() };
+        let raw = crate::secret_store::Sensitive(raw.into_bytes());
+        let key = match crate::secret_store::validate_key(std::str::from_utf8(&raw.0).unwrap_or_default()) {
+            Ok(key) => key,
+            Err(message) => {
+                login.failed = true;
+                login.key_busy = false;
+                login.message = message.into();
+                return;
+            }
+        };
+        self.api_key_generation = self.api_key_generation.wrapping_add(1);
+        login.generation = self.api_key_generation;
+        login.failed = false;
+        login.key_busy = true;
+        login.message = crate::tr!("키 유효성 확인 중…", "Verifying API key…").into();
+        let (tx, rx) = mpsc::channel();
+        let id = id.to_owned();
+        let provider = provider.to_owned();
+        let generation = self.api_key_generation;
+        let validation_key = crate::secret_store::Sensitive(key.into_bytes());
+        let source = if env { ApiKeySource::Env } else { ApiKeySource::Secret(crate::secret_store::Sensitive(validation_key.0.clone())) };
+        match std::thread::Builder::new().name("usagi-api-key".into()).spawn(move || {
+            let raw = std::str::from_utf8(&validation_key.0).unwrap_or_default();
+            #[cfg(feature = "mock")]
+            let usage = { let _ = raw; Ok(api_keys::mock_usage(&provider)) };
+            #[cfg(not(feature = "mock"))]
+            let usage = api_keys::fetch_usage(&provider, raw);
+            let _ = tx.send(ApiKeyResult { id, provider, generation, source, usage });
+        }) {
+            Ok(_) => self.api_key_result = Some(rx),
+            Err(_) => {
+                login.failed = true;
+                login.key_busy = false;
+                login.message = crate::tr!("서버 연결 오류", "Server connection error").into();
+            }
+        }
+    }
+
+    fn poll_api_key(&mut self) -> bool {
+        let result = match self.api_key_result.as_ref().map(Receiver::try_recv) {
+            Some(Ok(result)) => result,
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.api_key_result = None;
+                if let Some(login) = self.api_key_login.as_mut() {
+                    login.key_busy = false;
+                    login.failed = true;
+                    login.message = api_keys::Error::Connection.message().into();
+                    return true;
+                }
+                return false;
+            }
+            _ => return false,
+        };
+        self.api_key_result = None;
+        let Some(login) = self.api_key_login.as_mut().filter(|login| login.id == result.id && login.provider == result.provider && login.generation == result.generation) else { return false };
+        let usage = match result.usage {
+            Ok(usage) => usage,
+            Err(error) => {
+                login.key_busy = false;
+                login.failed = true;
+                login.message = error.message().into();
+                return true;
+            }
+        };
+        let mut list = accounts::load(&self.notices.state);
+        let existing = list.iter().position(|account| account.id == result.id && account.provider == result.provider);
+        if existing.is_none() && result.id != format!("pending-{}", result.provider) { return false; }
+        let id = existing.map(|index| list[index].id.clone()).unwrap_or_else(|| accounts::new_id(&result.provider, &list));
+        let (mode, hint) = match &result.source {
+            ApiKeySource::Secret(key) => {
+                let raw = std::str::from_utf8(&key.0).expect("validated API key");
+                if crate::secret_store::save(&id, raw).is_err() {
+                    login.key_busy = false;
+                    login.failed = true;
+                    login.message = crate::tr!("암호화 저장 실패", "Encrypted storage error").into();
+                    return true;
+                }
+                ("secret", Some(crate::secret_store::mask_hint(raw)))
+            }
+            ApiKeySource::Env => ("env", None),
+        };
+        let old_mode = existing.and_then(|index| list[index].key_mode.clone());
+        if let Some(index) = existing {
+            list[index].key_mode = Some(mode.into());
+            list[index].key_hint = hint;
+            list[index].revision = accounts::new_revision();
+        } else {
+            list.push(Account {
+                id: id.clone(), provider: result.provider, dir: "api-key".into(),
+                label: String::new(), show: true, chain: None, revision: accounts::new_revision(),
+                statusline_original: None, identity: None, key_mode: Some(mode.into()), key_hint: hint,
+            });
+        }
+        if !self.store_accounts(&list) {
+            if existing.is_none() && mode == "secret" { let _ = crate::secret_store::delete(&id); }
+            if let Some(login) = self.api_key_login.as_mut() {
+                login.key_busy = false;
+                login.failed = true;
+                login.message = crate::tr!("계정 설정 저장 실패", "Could not save account settings").into();
+            }
+            return true;
+        }
+        if mode == "env" && old_mode.as_deref() == Some("secret") && crate::secret_store::delete(&id).is_err() {
+            self.set_error(crate::tr!("이전 암호화 키 삭제 실패", "Could not delete the previous encrypted key"));
+        }
+        api_keys::clear_invalid(&id);
+        if crate::provider_quota::save(&list.iter().find(|account| account.id == id).expect("saved account").usage_key(), &usage).is_err() {
+            self.set_error(crate::tr!("사용량 저장 실패", "Could not save usage"));
+        }
+        self.api_key_login = None;
+        self.engine.refresh();
+        self.engine.check_logins();
+        self.engine.probe_now(Some(id));
+        true
+    }
+
     fn connect(&mut self, provider: &'static str, id: Option<String>, prefer_existing: bool) {
         self.cancel_connection();
         if self.pending_new.as_ref().is_some_and(|a| Some(a.id.as_str()) != id.as_deref()) {
@@ -1361,6 +1556,8 @@ impl Controller {
                     revision: accounts::new_revision(),
                     statusline_original: None,
                     identity,
+                    key_mode: None,
+                    key_hint: None,
                 };
                 let id = acc.id.clone();
                 list.push(acc);
@@ -1446,6 +1643,7 @@ impl Controller {
                 "windsurf" => self.connect("windsurf", Some(id.into()), false),
                 "jetbrains" => self.connect("jetbrains", Some(id.into()), false),
                 "kiro" => self.connect("kiro", Some(id.into()), false),
+                "openrouter" | "deepseek" | "kimi" | "zai" => self.open_api_key_login(&acc.provider, Some(id)),
                 _ => {}
             }
         }
@@ -1628,6 +1826,14 @@ impl Controller {
         let mut list = accounts::load(&self.notices.state);
         let Some(index) = list.iter().position(|a| a.id == id) else { return };
         let mut a = list.remove(index);
+        if api_keys::is_api_key(&a.provider) {
+            if let Err(error) = crate::secret_store::delete(&a.id) {
+                self.set_error(crate::tr!(format!("암호화 키 삭제 실패 ({error})"), format!("Could not delete encrypted key ({error})")));
+                return;
+            }
+            api_keys::clear_invalid(&a.id);
+            if self.api_key_login.as_ref().is_some_and(|login| login.id == a.id) { self.cancel_api_key_login(); }
+        }
         let profile = a.path();
         let delete_profile = if accounts::is_managed(&a) && !list.iter().any(|other| login::same_dir(&profile, Some(other.path()))) {
             match accounts::validate_managed_profile(&profile) {
@@ -2116,11 +2322,130 @@ mod tests {
     }
 
     #[test]
+    fn api_key_panel_rejects_bad_input_and_has_exact_contract() {
+        let mut c = ctl("test", None);
+        for (provider, env) in [
+            ("openrouter", "OPENROUTER_API_KEY"), ("deepseek", "DEEPSEEK_API_KEY"),
+            ("kimi", "MOONSHOT_API_KEY"), ("zai", "ZAI_API_KEY"),
+        ] {
+            ipc(&mut c, json!({"cmd":"addNew","provider":provider}));
+            let state = c.settings_state(&HostInfo::default());
+            let login = &state["loginSession"];
+            assert_eq!(login["id"], format!("pending-{provider}"));
+            assert_eq!(login["provider"], provider);
+            assert_eq!(login["acceptsKey"], true);
+            assert_eq!(login["canOpen"], false);
+            assert_eq!(login["acceptsCode"], false);
+            assert!(login["done"].is_null());
+            assert_eq!(login["failed"], false);
+            assert_eq!(login["keyBusy"], false);
+            assert_eq!(login["envVar"], env);
+            assert_eq!(login["envDetected"], api_keys::env_detected(provider));
+            assert_eq!(login["keyStorageNote"], crate::secret_store::storage_note());
+            ipc(&mut c, json!({"cmd":"submitApiKey","id":format!("pending-{provider}"),"provider":provider,"key":"bad key\nvalue"}));
+            let state = c.settings_state(&HostInfo::default());
+            assert!(state["loginSession"]["done"].is_null());
+            assert_eq!(state["loginSession"]["failed"], true);
+            assert_eq!(state["loginSession"]["keyBusy"], false);
+            assert!(accounts::load(c.state()).is_empty());
+        }
+    }
+
+    #[test]
+    fn api_key_account_keeps_only_hint_and_remove_deletes_secret() {
+        let mut c = ctl("test", None);
+        let raw = "fixture-secret-7e91";
+        let id = "openrouter-test-secret";
+        crate::secret_store::save(id, raw).unwrap();
+        let account = Account {
+            id: id.into(), provider: "openrouter".into(), dir: "api-key".into(),
+            label: String::new(), show: true, chain: None, revision: 0,
+            statusline_original: None, identity: None, key_mode: Some("secret".into()),
+            key_hint: Some(crate::secret_store::mask_hint(raw)),
+        };
+        c.notices.state.0.insert("accounts".into(), json!([account]));
+        let state = c.settings_state(&HostInfo::default());
+        assert_eq!(state["accounts"][0]["authKind"], "apiKey");
+        assert_eq!(state["accounts"][0]["keySource"], crate::tr!("암호화 저장 · …7e91", "Encrypted · …7e91"));
+        assert!(!state.to_string().contains(raw));
+        ipc(&mut c, json!({"cmd":"remove","id":id}));
+        assert!(accounts::load(c.state()).is_empty());
+        assert_eq!(crate::secret_store::load(id).unwrap(), None);
+    }
+
+    #[test]
+    fn api_key_success_and_cancellation_ignore_stale_validation() {
+        let mut c = ctl("test", None);
+        ipc(&mut c, json!({"cmd":"addNew","provider":"deepseek"}));
+        let generation = c.api_key_login.as_ref().unwrap().generation;
+        let (tx, rx) = mpsc::channel();
+        c.api_key_result = Some(rx);
+        ipc(&mut c, json!({"cmd":"loginCancel"}));
+        let _ = tx.send(ApiKeyResult {
+            id: "pending-deepseek".into(), provider: "deepseek".into(), generation,
+            source: ApiKeySource::Env,
+            usage: Ok(crate::provider_quota::Usage { ts: time::now(), meters: Vec::new(), plan: None, balance: None }),
+        });
+        assert!(!c.poll_api_key());
+        assert!(accounts::load(c.state()).is_empty());
+        ipc(&mut c, json!({"cmd":"addNew","provider":"deepseek"}));
+        let generation = c.api_key_login.as_ref().unwrap().generation;
+        let (tx, rx) = mpsc::channel();
+        c.api_key_result = Some(rx);
+        assert!(tx.send(ApiKeyResult {
+            id: "pending-deepseek".into(), provider: "deepseek".into(), generation,
+            source: ApiKeySource::Secret(crate::secret_store::Sensitive(b"fixture-secret-292a".to_vec())),
+            usage: Ok(crate::provider_quota::Usage { ts: time::now(), meters: Vec::new(), plan: None, balance: None }),
+        }).is_ok());
+        assert!(c.poll_api_key());
+        let accounts = accounts::load(c.state());
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].key_mode.as_deref(), Some("secret"));
+        assert_eq!(accounts[0].key_hint.as_deref(), Some("…292a"));
+        assert!(c.settings_state(&HostInfo::default())["loginSession"].is_null());
+        assert!(!Value::Object(c.state().0.clone()).to_string().contains("fixture-secret-292a"));
+        let id = &accounts[0].id;
+        assert_eq!(crate::secret_store::load(id).unwrap().as_deref(), Some("fixture-secret-292a"));
+        ipc(&mut c, json!({"cmd":"remove","id":id}));
+    }
+
+    #[test]
+    fn api_key_urls_are_fixed() {
+        let mut c = ctl("test", None);
+        for provider in api_keys::PROVIDERS {
+            let url = api_keys::settings_url(provider).unwrap();
+            assert!(ipc(&mut c, json!({"cmd":"openUsage","provider":provider})).contains(&Effect::Open(url.into())));
+            assert!(ipc(&mut c, json!({"cmd":"openInstall","provider":provider})).contains(&Effect::Open(url.into())));
+        }
+    }
+
+    #[cfg(feature = "mock")]
+    #[test]
+    fn mock_api_key_command_validates_without_network() {
+        let mut c = ctl("test", None);
+        ipc(&mut c, json!({"cmd":"addNew","provider":"zai"}));
+        ipc(&mut c, json!({"cmd":"submitApiKey","id":"pending-zai","provider":"zai","key":"fixture-mock-1234"}));
+        assert_eq!(c.settings_state(&HostInfo::default())["loginSession"]["keyBusy"], true);
+        for _ in 0..30 {
+            c.tick();
+            if c.api_key_login.is_none() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(c.api_key_login.is_none());
+        let accounts = accounts::load(c.state());
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].provider, "zai");
+        assert_eq!(accounts[0].key_hint.as_deref(), Some("…1234"));
+        assert!(!c.settings_state(&HostInfo::default()).to_string().contains("fixture-mock-1234"));
+        ipc(&mut c, json!({"cmd":"remove","id":accounts[0].id}));
+    }
+
+    #[test]
     fn local_providers_open_install_and_route_connections() {
         let dir = tempfile::tempdir().unwrap();
         let mut c = ctl("test", None);
         for (provider, url) in [
-            ("windsurf", "https://windsurf.com/download"),
+            ("windsurf", "https://devin.ai/download"),
             ("jetbrains", "https://www.jetbrains.com/ai/"),
             ("kiro", "https://kiro.dev/cli/"),
         ] {
@@ -2137,7 +2462,7 @@ mod tests {
             let account = Account {
                 id: id.clone(), provider: provider.into(), dir: dir.path().join(provider).to_string_lossy().into(),
                 label: String::new(), show: true, chain: None, revision: 0,
-                statusline_original: None, identity: None,
+                statusline_original: None, identity: None, key_mode: None, key_hint: None,
             };
             accounts::save(&mut c.notices.state, &[account]).unwrap();
             c.login_account(&id);
@@ -2176,7 +2501,7 @@ mod tests {
     fn seed(c: &mut Controller, ids: &[&str]) {
         let list: Vec<Account> = ids
             .iter()
-            .map(|id| Account { id: id.to_string(), provider: if id.starts_with("codex") { "codex" } else { "claude" }.into(), dir: format!("x/{id}"), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None })
+            .map(|id| Account { id: id.to_string(), provider: if id.starts_with("codex") { "codex" } else { "claude" }.into(), dir: format!("x/{id}"), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None })
             .collect();
         accounts::save(&mut c.notices.state, &list).unwrap();
     }

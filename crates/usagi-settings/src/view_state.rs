@@ -14,7 +14,38 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 
 /// 로그인 안내의 공급자: 계정 id ("codex-2") 또는 새 계정이면 공급자 이름 ("antigravity")
 fn login_provider(id: &str) -> &'static str {
-    ["antigravity", "codex", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"].into_iter().find(|p| id.starts_with(p)).unwrap_or("claude")
+    ["antigravity", "codex", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro", "openrouter", "deepseek", "kimi", "zai"].into_iter().find(|p| id.starts_with(p)).unwrap_or("claude")
+}
+
+fn login_info(login: &Value) -> LoginInfo {
+    let done_bool = login["done"].as_bool();
+    LoginInfo {
+        id: text(login, "id").into(),
+        provider: match text(login, "provider") {
+            "" => login_provider(text(login, "id")),
+            provider => provider,
+        }.into(),
+        message: match (done_bool, text(login, "message")) {
+            (Some(true), "") => tr!("로그인 완료 · 계정 정보 불러오는 중", "Logged in · Loading account info"),
+            (Some(false), "") => tr!("로그인 실패", "Login failed"),
+            (None, "") if flag(login, "acceptsKey") => tr!("API 키 입력 대기", "Awaiting API key"),
+            (None, "") if flag(login, "codeSent") => tr!("코드 전송 완료 · 확인 중", "Code sent · Verifying"),
+            (None, "") => tr!("브라우저에서 로그인을 승인하면 연결 완료", "Approve the login in your browser to connect the account"),
+            (_, message) => message,
+        }
+        .into(),
+        can_open: flag(login, "canOpen") && login["done"].is_null(),
+        accepts_code: flag(login, "acceptsCode")
+            && !flag(login, "codeSent")
+            && login["done"].is_null(),
+        accepts_key: flag(login, "acceptsKey"),
+        key_busy: flag(login, "keyBusy"),
+        env_var: text(login, "envVar").into(),
+        env_detected: flag(login, "envDetected"),
+        key_storage_note: text(login, "keyStorageNote").into(),
+        done: done_bool.is_some(),
+        failed: done_bool == Some(false) || flag(login, "failed"),
+    }
 }
 
 fn flag(v: &Value, key: &str) -> bool {
@@ -217,6 +248,7 @@ fn account(v: &Value, tab: String, previous: Option<Account>, bar_default: i32) 
     };
     let details = [
         login_status,
+        text(v, "keySource"),
         if label.is_empty() { "" } else { email },
         text(login, "org"),
         if flag(login, "reconnectSoon") { "" } else { text(login, "ends") },
@@ -295,6 +327,8 @@ fn account(v: &Value, tab: String, previous: Option<Account>, bar_default: i32) 
     Account {
         id: text(v, "id").into(),
         provider: text(v, "provider").into(),
+        auth_kind: text(v, "authKind").into(),
+        key_source: text(v, "keySource").into(),
         label: label.into(),
         title: title.into(),
         plan: v["plan"]
@@ -395,6 +429,10 @@ fn tab_names(accounts: &[Value]) -> Vec<String> {
         "windsurf" => "Windsurf",
         "jetbrains" => "JetBrains AI",
         "kiro" => "Kiro",
+        "openrouter" => "OpenRouter",
+        "deepseek" => "DeepSeek",
+        "kimi" => "Kimi",
+        "zai" => "Z.ai",
         _ => "Claude",
     });
     (0..accounts.len())
@@ -626,24 +664,7 @@ pub fn apply(view: &SettingsView, state: &Value) {
     let inactive_profiles = list(&state["inactiveProfiles"]).iter().filter_map(Value::as_str).map(SharedString::from).collect();
     view.set_inactive_profiles(rows(view.get_inactive_profiles(), inactive_profiles));
     let login = &state["loginSession"];
-    view.set_login(LoginInfo {
-        id: text(login, "id").into(),
-        provider: login_provider(text(login, "id")).into(),
-        message: match (login["done"].as_bool(), text(login, "message")) {
-            (Some(true), "") => tr!("로그인 완료 · 계정 정보 불러오는 중", "Logged in · Loading account info"),
-            (Some(false), "") => tr!("로그인 실패", "Login failed"),
-            (None, "") if flag(login, "codeSent") => tr!("코드 전송 완료 · 확인 중", "Code sent · Verifying"),
-            (None, "") => tr!("브라우저에서 로그인을 승인하면 연결 완료", "Approve the login in your browser to connect the account"),
-            (_, message) => message,
-        }
-        .into(),
-        can_open: flag(login, "canOpen") && login["done"].is_null(),
-        accepts_code: flag(login, "acceptsCode")
-            && !flag(login, "codeSent")
-            && login["done"].is_null(),
-        done: login["done"].is_boolean(),
-        failed: login["done"].as_bool() == Some(false),
-    });
+    view.set_login(login_info(login));
     // macOS: Slint는 창을 투명하게 만들어서 제목 표시줄 뒤로 다른 창이 비쳐 보임 → 불투명 창으로 (한 번만)
     #[cfg(target_os = "macos")]
     {
@@ -1630,6 +1651,8 @@ mod tests {
         assert_eq!(tab_names(&[a("claude", ""), a("codex", ""), a("claude", "회사"), a("claude", "")]), ["Claude 1", "Codex", "회사", "Claude 2"]);
         let all = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"].map(|p| a(p, ""));
         assert_eq!(tab_names(&all), ["Claude", "Codex", "Antigravity", "Copilot", "Cursor", "Grok", "Gemini", "Windsurf", "JetBrains AI", "Kiro"]);
+        let api_keys = ["openrouter", "deepseek", "kimi", "zai"].map(|p| a(p, ""));
+        assert_eq!(tab_names(&api_keys), ["OpenRouter", "DeepSeek", "Kimi", "Z.ai"]);
         assert_eq!(tab_names(&[a("gemini", ""), a("gemini", ""), a("grok", "")]), ["Gemini 1", "Gemini 2", "Grok"]);
     }
 
@@ -1639,7 +1662,7 @@ mod tests {
         assert_eq!(login_provider("antigravity-2"), "antigravity");
         assert_eq!(login_provider("codex"), "codex");
         assert_eq!(login_provider("claude-1"), "claude");
-        for p in ["copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"] {
+        for p in ["copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro", "openrouter", "deepseek", "kimi", "zai"] {
             assert_eq!(login_provider(p), p);
             assert_eq!(login_provider(&format!("{p}-3")), p);
         }
@@ -1648,6 +1671,66 @@ mod tests {
         }
         assert_eq!(login_provider("claude"), "claude");
         assert_eq!(login_provider(""), "claude", "모르는 id는 Claude");
+    }
+
+    #[test]
+    fn api_key_login_fields_follow_the_ipc_contract() {
+        for provider in ["openrouter", "deepseek", "kimi", "zai"] {
+            let id = format!("{provider}-2");
+            let session = json!({
+                "id": id, "message": "API key ready", "acceptsKey": true,
+                "keyBusy": true, "envVar": "TEST_API_KEY", "envDetected": true,
+                "keyStorageNote": "OS encrypted storage"
+            });
+            let info = login_info(&session);
+            assert_eq!(info.id, id);
+            assert_eq!(info.provider, provider);
+            assert_eq!(info.message, "API key ready");
+            assert!(info.accepts_key);
+            assert!(info.key_busy);
+            assert_eq!(info.env_var, "TEST_API_KEY");
+            assert!(info.env_detected);
+            assert_eq!(info.key_storage_note, "OS encrypted storage");
+        }
+    }
+
+    #[test]
+    fn pending_api_key_login_uses_explicit_provider() {
+        let state = json!({"loginSession": {
+            "id": "pending-openrouter", "provider": "openrouter",
+            "done": null, "failed": false, "acceptsKey": true,
+            "keyBusy": false, "envVar": "OPENROUTER_API_KEY",
+            "envDetected": false, "keyStorageNote": "OS encrypted storage"
+        }});
+        let login = login_info(&state["loginSession"]);
+        assert_eq!(login.id, "pending-openrouter");
+        assert_eq!(login.provider, "openrouter");
+        assert!(login.accepts_key);
+        assert!(!login.done);
+        assert!(!login.failed);
+
+        let mut state = state;
+        state["loginSession"]["failed"] = Value::Bool(true);
+        let login = login_info(&state["loginSession"]);
+        assert!(login.accepts_key);
+        assert!(!login.done);
+        assert!(login.failed);
+    }
+
+    #[test]
+    fn api_key_accounts_show_source_without_secret() {
+        for provider in ["openrouter", "deepseek", "kimi", "zai"] {
+            let row = json!({
+                "id": provider, "provider": provider, "name": provider,
+                "authKind": "apiKey", "keySource": "Environment variable TEST_API_KEY",
+                "secretKey": "sk-secret", "login": {"state": "in"}
+            });
+            let card = account(&row, provider.to_string(), None, 120);
+            assert_eq!(card.auth_kind, "apiKey");
+            assert_eq!(card.key_source, "Environment variable TEST_API_KEY");
+            assert!(card.details.contains("Environment variable TEST_API_KEY"));
+            assert!(!card.details.contains("sk-secret"));
+        }
     }
 
     #[test]

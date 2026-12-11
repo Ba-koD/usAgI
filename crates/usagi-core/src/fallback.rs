@@ -24,7 +24,7 @@ pub fn candidates(acc: &Account, all: &[Account]) -> Vec<PathBuf> {
 
 fn candidates_in(profiles_dir: &Path, acc: &Account, all: &[Account]) -> Vec<PathBuf> {
     // Antigravity 로그인은 앱 한 곳에만 있어 대신 쓸 폴더가 없음
-    if acc.is_antigravity() || matches!(acc.provider.as_str(), "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro") {
+    if acc.is_antigravity() || matches!(acc.provider.as_str(), "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro" | "openrouter" | "deepseek" | "kimi" | "zai") {
         return Vec::new();
     }
     let prefix = format!("{}-", acc.provider);
@@ -256,7 +256,7 @@ fn retry_recovery(acc: &Account, error: &UsageError) -> Option<f64> {
 pub fn auth_error(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
     // "로그인 필요"·"sign in to": Antigravity 앱·CLI가 로그인 안 됨이라고 답한 경우
-    ["authenticat", "not logged in", "log in again", "login expired", "session expired", "unauthorized", "401", "403", "인증 불일치", "로그인 필요", "sign in to"]
+    ["authenticat", "not logged in", "log in again", "login expired", "session expired", "unauthorized", "401", "403", "인증 불일치", "로그인 필요", "sign in to", "invalid or expired api key", "api 키 무효 또는 만료"]
         .iter()
         .any(|k| m.contains(k))
 }
@@ -340,7 +340,7 @@ mod tests {
         for name in ["claude-1", "claude-2", "claude-3", "codex-1"] {
             std::fs::create_dir_all(base.join(name)).unwrap();
         }
-        let acc = |id: &str, dir: PathBuf| Account { id: id.into(), provider: "claude".into(), dir: dir.to_string_lossy().into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None };
+        let acc = |id: &str, dir: PathBuf| Account { id: id.into(), provider: "claude".into(), dir: dir.to_string_lossy().into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None };
         let elsewhere = std::env::temp_dir().join(format!("usagi-fallback-primary-{}", std::process::id()));
         std::fs::create_dir_all(&elsewhere).unwrap();
         let me = acc("claude-2", elsewhere.clone());

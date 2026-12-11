@@ -74,12 +74,17 @@ pub enum ProviderId {
     Windsurf,
     JetBrains,
     Kiro,
+    OpenRouter,
+    DeepSeek,
+    Kimi,
+    Zai,
 }
 
 impl ProviderId {
     pub fn short_name(self) -> &'static str {
         match self {
             Self::Windsurf => "WS", Self::JetBrains => "JB", Self::Kiro => "KR",
+            Self::OpenRouter => "OR", Self::DeepSeek => "DS", Self::Kimi => "KM", Self::Zai => "ZA",
             Self::Claude => "CL", Self::Codex => "CX", Self::Antigravity => "AG",
             Self::Copilot => "CP", Self::Cursor => "CU", Self::Grok => "GK", Self::Gemini => "GM",
         }
@@ -97,6 +102,10 @@ impl ProviderId {
             ProviderId::Windsurf => "Windsurf",
             ProviderId::JetBrains => "JetBrains AI",
             ProviderId::Kiro => "Kiro",
+            ProviderId::OpenRouter => "OpenRouter",
+            ProviderId::DeepSeek => "DeepSeek",
+            ProviderId::Kimi => "Kimi",
+            ProviderId::Zai => "Z.ai",
         }
     }
 
@@ -113,6 +122,10 @@ impl ProviderId {
             "windsurf" => Some(ProviderId::Windsurf),
             "jetbrains" => Some(ProviderId::JetBrains),
             "kiro" => Some(ProviderId::Kiro),
+            "openrouter" => Some(ProviderId::OpenRouter),
+            "deepseek" => Some(ProviderId::DeepSeek),
+            "kimi" => Some(ProviderId::Kimi),
+            "zai" => Some(ProviderId::Zai),
             _ => None,
         }
     }
@@ -1048,7 +1061,7 @@ impl Sources {
                     usage_path: log_watch::watch_path(codex::saved_path(&acc.usage_key())),
                     usage: None,
                 }),
-                "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro" if cfg.shows(&acc.provider) => quotas.push(QuotaSource {
+                "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro" | "openrouter" | "deepseek" | "kimi" | "zai" if cfg.shows(&acc.provider) => quotas.push(QuotaSource {
                     acc: acc.clone(),
                     usage_path: log_watch::watch_path(crate::provider_quota::saved_path(&acc.usage_key())),
                     usage: None,
@@ -1566,7 +1579,7 @@ impl Engine {
                             // Antigravity는 로그인을 확인하는 길이 사용량 확인(앱·CLI)뿐이라 로그아웃이어도 주기마다 확인:
                             // 다시 로그인하면 다음 확인에서 바로 반영
                             if !force && logged_out && retry_at.is_none() && !acc.is_antigravity()
-                                && !matches!(acc.provider.as_str(), "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro")
+                                && !matches!(acc.provider.as_str(), "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro" | "openrouter" | "deepseek" | "kimi" | "zai")
                                 && !crate::login::has_file_session(&acc.provider, &acc.path())
                             {
                                 continue;
@@ -1602,7 +1615,7 @@ impl Engine {
                                 "codex" => live.lock().ok().and_then(|g| g.get(&key).copied()),
                                 // 실행 중인 앱에 물어보는 것도 토큰 0. 쓰는 중인지 따로 알 길이 없어 갱신 주기대로
                                 antigravity::PROVIDER => None,
-                                "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro" => None,
+                                "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro" | "openrouter" | "deepseek" | "kimi" | "zai" => None,
                                 _ if force || retry_at.is_some() => None,
                                 _ => continue,
                             };
@@ -1660,6 +1673,11 @@ impl Engine {
                                     antigravity::read_usage(target).and_then(|snapshot| {
                                         let through = checked_quota_through(started_at, time::now(), agy_reset_times(&snapshot));
                                         primary.commit_usage(|| antigravity::save(&worker_key, &snapshot)).map(|()| through)
+                                    })
+                                } else if crate::api_keys::is_api_key(&target.provider) {
+                                    crate::api_keys::read_usage(target).and_then(|usage| {
+                                        let through = checked_quota_through(started_at, time::now(), usage.meters.iter().filter_map(|m| m.resets_at));
+                                        primary.commit_usage(|| crate::provider_quota::save(&worker_key, &usage)).map(|()| through)
                                     })
                                 } else if matches!(target.provider.as_str(), "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro") {
                                     let usage = match target.provider.as_str() {
@@ -1916,6 +1934,14 @@ fn mock_snapshot_for(accounts: &[Account], now: f64) -> Snapshot {
             (ProviderId::JetBrains, "JetBrains AI", vec![meter("월간", wave(0.36, p), 14.0 * DAY)])
         } else if acc.provider == "kiro" {
             (ProviderId::Kiro, "Kiro", vec![meter("월간", wave(0.56, p), 11.0 * DAY), meter("보너스 30일", wave(0.18, p + 1.0), 11.0 * DAY)])
+        } else if acc.provider == "openrouter" {
+            (ProviderId::OpenRouter, "OpenRouter", vec![meter("크레딧 한도", wave(0.46, p), DAY)])
+        } else if acc.provider == "deepseek" {
+            (ProviderId::DeepSeek, "DeepSeek", vec![meter("잔액", wave(0.31, p), DAY)])
+        } else if acc.provider == "kimi" {
+            (ProviderId::Kimi, "Kimi", vec![meter("잔액", wave(0.28, p), DAY)])
+        } else if acc.provider == "zai" {
+            (ProviderId::Zai, "Z.ai", vec![meter("5시간", wave(0.58, p), 2.0 * HOUR), meter("MCP 월간", wave(0.33, p + 1.0), 12.0 * DAY)])
         } else {
             (ProviderId::Codex, "Codex", vec![meter("5시간", wave(0.47, p), 3.1 * HOUR), meter("주간", wave(0.12, p + 2.0), 5.5 * DAY)])
         };
@@ -1968,15 +1994,15 @@ mod tests {
     use crate::tracker::Mood;
 
     #[test]
-    fn mock_snapshot_has_all_ten_providers_and_matching_recent_history_reset() {
+    fn mock_snapshot_has_all_fourteen_providers_and_matching_recent_history_reset() {
         let now = 1_800_000_000.0;
-        let ids = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro"];
+        let ids = ["claude", "codex", "antigravity", "copilot", "cursor", "grok", "gemini", "windsurf", "jetbrains", "kiro", "openrouter", "deepseek", "kimi", "zai"];
         let accounts: Vec<Account> = ids.iter().map(|id| Account {
             id: format!("{id}-1"), provider: (*id).into(), dir: format!("fixture/{id}"),
-            label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None,
+            label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None,
         }).collect();
         let snap = mock_snapshot_for(&accounts, now);
-        assert_eq!(snap.providers.len(), 10);
+        assert_eq!(snap.providers.len(), 14);
         assert!(snap.providers.iter().zip(ids).all(|(view, id)| view.id == ProviderId::of(id).unwrap() && !view.meters.is_empty()));
         assert!(snap.logins.values().all(|login| login.logged_in == Some(true)));
         let dir = tempfile::tempdir().unwrap();
@@ -2469,7 +2495,7 @@ mod tests {
     #[test]
     fn failed_checks_replace_old_values_until_new_data_arrives() {
         let now = time::now();
-        let acc = |id: &str, provider: &str| Account { id: id.into(), provider: provider.into(), dir: ".".into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None };
+        let acc = |id: &str, provider: &str| Account { id: id.into(), provider: provider.into(), dir: ".".into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None };
         let accounts = [
             acc("claude-1", "claude"), acc("claude-2", "claude"), acc("codex-1", "codex"), acc("antigravity-1", "antigravity"), acc("claude-3", "claude"),
             acc("antigravity-2", "antigravity"), acc("claude-4", "claude"), acc("claude-5", "claude"),
@@ -2562,7 +2588,7 @@ mod tests {
     fn antigravity_view_shows_unknown_and_passed_windows_as_dashes() {
         use crate::antigravity::{AgyGroup, AgySnapshot, AgyWindow};
         let now = time::now();
-        let acc = Account { id: "antigravity-1".into(), provider: "antigravity".into(), dir: ".".into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None };
+        let acc = Account { id: "antigravity-1".into(), provider: "antigravity".into(), dir: ".".into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None };
         let s = AgySnapshot {
             ts: now - 30.0,
             groups: vec![
@@ -2638,7 +2664,7 @@ mod tests {
     fn claude_view_hides_values_without_exact() {
         let t = Tracker::new();
         let st = t.status(time::now());
-        let acc = Account { id: "claude-1".into(), provider: "claude".into(), dir: ".".into(), label: "회사".into(), show: true, chain: None, revision: 0, statusline_original: None, identity: None };
+        let acc = Account { id: "claude-1".into(), provider: "claude".into(), dir: ".".into(), label: "회사".into(), show: true, chain: None, revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None };
         let v = claude_view(&acc, &st, None);
         assert_eq!(v.name, "Claude (회사)");
         assert!(v.meters.iter().all(|m| !m.exact));
@@ -2656,7 +2682,7 @@ mod tests {
             ..Default::default()
         };
         apply_exact(&mut st, &file, 0.8);
-        let acc = Account { id: "claude-1".into(), provider: "claude".into(), dir: ".".into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None };
+        let acc = Account { id: "claude-1".into(), provider: "claude".into(), dir: ".".into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None };
         let view = claude_view(&acc, &st, Some(&file));
         assert!(view.meters[0].exact);
         assert!(!view.meters[1].exact);

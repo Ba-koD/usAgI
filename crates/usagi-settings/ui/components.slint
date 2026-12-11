@@ -119,6 +119,7 @@ export component RangeSlider inherits Rectangle {
 // 한 줄 입력 칸 (단추와 같은 높이·모서리)
 export component TextField inherits Rectangle {
     in property <string> placeholder;
+    in property <bool> secret;
     in-out property <string> text <=> input.text;
     callback accepted(string);
     height: 34px; border-radius: 8px; border-width: 1px;
@@ -128,6 +129,7 @@ export component TextField inherits Rectangle {
     if root.text == "": Text { x: 12px; width: parent.width - 24px; height: 100%; vertical-alignment: center;
         text: root.placeholder; color: Theme.faint; font-size: Theme.size-body; accessible-role: none; }
     input := TextInput { x: 12px; width: parent.width - 24px; height: 100%; vertical-alignment: center; single-line: true;
+        input-type: root.secret ? InputType.password : InputType.text;
         color: Theme.ink; font-size: Theme.size-body; accessible-label: root.placeholder;
         accepted => { root.accepted(self.text); } }
 }
@@ -242,6 +244,7 @@ export struct ExpiryItem { kind: string, title: string, detail: string, on: bool
 export struct RouteLine { name: string, detail: string, status: string, tone: string, used: bool }
 export struct Account {
     id: string, provider: string, title: string, label: string, details: string,
+    auth-kind: string, key-source: string,
     status: string, plan: string, credits: string, balance: string, refills: string, coupons: string, folder: string, footer: string,
     refresh-status: string, refreshing: bool, managed: bool, reconnect-soon: bool, sign-in-ends: string,
     trouble: string, trouble-detail: string,
@@ -370,6 +373,8 @@ export component ReorderSlot inherits Rectangle {
 export global Actions {
     callback command(string);
     callback account(string, string, string);
+    callback submit-api-key(string, string, string);
+    callback use-env-api-key(string, string);
     callback meter(string, string, int, int);
     // 위젯에 넣고 빼기: 위젯(bar | screen, ""은 모두), 그래프 키("계정:"은 계정 전체), 표시
     callback graph(string, string, bool);
@@ -451,10 +456,14 @@ export global Brand {
     // [그 외]를 펼치면 나오는 공급자
     out property <[ProviderInfo]> more: [
         { id: "grok", name: "Grok", tag: "grok CLI · OAuth", keys: "xai x.ai 그록" },
-        { id: "gemini", name: "Gemini CLI", tag: @tr("로컬 OAuth"), keys: "google gemini 구글 제미나이" },
-        { id: "windsurf", name: "Windsurf", tag: @tr("Windsurf 앱"), keys: "codeium 윈드서프 코디엄" },
+        { id: "gemini", name: "Gemini CLI", tag: @tr("Enterprise · 로컬 OAuth"), keys: "google gemini 구글 제미나이" },
+        { id: "windsurf", name: "Devin / Windsurf", tag: @tr("로컬 앱"), keys: "codeium 윈드서프 코디엄" },
         { id: "jetbrains", name: "JetBrains AI", tag: @tr("IDE 로컬 캐시"), keys: "intellij pycharm webstorm rider 젯브레인" },
         { id: "kiro", name: "Kiro", tag: "kiro CLI", keys: "aws amazon 키로" },
+        { id: "openrouter", name: "OpenRouter", tag: @tr("API 키 · 크레딧"), keys: "오픈라우터" },
+        { id: "deepseek", name: "DeepSeek", tag: @tr("API 키 · 잔액"), keys: "딥시크" },
+        { id: "kimi", name: "Kimi", tag: @tr("API 키 · 잔액"), keys: "moonshot 문샷 키미" },
+        { id: "zai", name: "Z.ai", tag: @tr("API 키 · 플랜"), keys: "z.ai zhipu 지푸" },
     ];
     public pure function logo(provider: string) -> image {
         return provider == "codex" ? @image-url("icons/codex.svg")
@@ -466,10 +475,15 @@ export global Brand {
             : provider == "windsurf" ? @image-url("icons/windsurf.svg")
             : provider == "jetbrains" ? @image-url("icons/jetbrains.svg")
             : provider == "kiro" ? @image-url("icons/kiro.svg")
+            : provider == "openrouter" ? @image-url("icons/openrouter.svg")
+            : provider == "deepseek" ? @image-url("icons/deepseek.svg")
+            : provider == "kimi" ? @image-url("icons/kimi.svg")
+            : provider == "zai" ? @image-url("icons/zai.svg")
             : @image-url("icons/claude.svg");
     }
     public pure function tint(provider: string) -> color {
-        return provider == "codex" || provider == "grok" || provider == "copilot" || provider == "cursor" || provider == "windsurf" || provider == "jetbrains" ? Theme.ink
+        return provider == "deepseek" ? #4d6bfe
+            : provider == "codex" || provider == "grok" || provider == "copilot" || provider == "cursor" || provider == "windsurf" || provider == "jetbrains" || provider == "openrouter" || provider == "kimi" || provider == "zai" ? Theme.ink
             // 여러 색 로고는 칠하지 않고 SVG 고유 색 그대로 (colorize: transparent = 칠하지 않음)
             : provider == "antigravity" || provider == "gemini" || provider == "kiro" ? transparent
             : #d97757;
@@ -477,15 +491,18 @@ export global Brand {
     public pure function name(provider: string) -> string {
         return provider == "codex" ? "ChatGPT · Codex" : provider == "antigravity" ? "Antigravity" : provider == "copilot" ? "GitHub Copilot"
             : provider == "cursor" ? "Cursor" : provider == "grok" ? "Grok" : provider == "gemini" ? "Gemini CLI"
-            : provider == "windsurf" ? "Windsurf" : provider == "jetbrains" ? "JetBrains AI" : provider == "kiro" ? "Kiro" : "Claude";
+            : provider == "windsurf" ? "Devin / Windsurf" : provider == "jetbrains" ? "JetBrains AI" : provider == "kiro" ? "Kiro"
+            : provider == "openrouter" ? "OpenRouter" : provider == "deepseek" ? "DeepSeek" : provider == "kimi" ? "Kimi" : provider == "zai" ? "Z.ai" : "Claude";
     }
     // 로그인 안내 제목
     public pure function connect-title(provider: string) -> string {
         return provider == "codex" ? @tr("ChatGPT · Codex 계정 연결") : provider == "antigravity" ? @tr("Antigravity 계정 연결")
             : provider == "copilot" ? @tr("GitHub Copilot 계정 연결") : provider == "cursor" ? @tr("Cursor 계정 연결")
             : provider == "grok" ? @tr("Grok 계정 연결") : provider == "gemini" ? @tr("Gemini CLI 계정 연결")
-            : provider == "windsurf" ? @tr("Windsurf 계정 연결") : provider == "jetbrains" ? @tr("JetBrains AI 계정 연결")
-            : provider == "kiro" ? @tr("Kiro 계정 연결") : @tr("Claude 계정 연결");
+            : provider == "windsurf" ? @tr("Devin / Windsurf 연결") : provider == "jetbrains" ? @tr("JetBrains AI 계정 연결")
+            : provider == "kiro" ? @tr("Kiro 계정 연결")
+            : provider == "openrouter" ? @tr("OpenRouter API 키 연결") : provider == "deepseek" ? @tr("DeepSeek API 키 연결")
+            : provider == "kimi" ? @tr("Kimi API 키 연결") : provider == "zai" ? @tr("Z.ai API 키 연결") : @tr("Claude 계정 연결");
     }
     // 리필권·쿠폰·크레딧 기록이 있는 공급자
     public pure function has-wallet(provider: string) -> bool {
@@ -2013,7 +2030,7 @@ export component AccountCard inherits Panel {
         }
     }
     // 로그아웃된 계정은 예전 값을 숨기므로 이유를 알림
-    if root.entry.meters.length == 0 && !root.folded && root.entry.status != "out": VerticalLayout { padding-top: Theme.gap-l;
+    if root.entry.meters.length == 0 && !root.folded && root.entry.status != "out" && root.entry.balance == "": VerticalLayout { padding-top: Theme.gap-l;
         Hint { text: @tr("사용량 정보 없음"); } }
     if root.entry.meters.length > 0: VerticalLayout {
         padding-top: Theme.gap-l; spacing: root.meter-gap;
@@ -2043,12 +2060,13 @@ export component AccountCard inherits Panel {
             CenterItem { UiButton { text: @tr("지금 확인"); small: true; ghost: true;
                 enabled: !root.entry.refreshing; clicked => { Actions.account("probeNow", root.entry.id, ""); } } }
             // Antigravity 로그인은 앱에서만
-            if root.entry.provider != "antigravity": CenterItem { UiButton { text: @tr("다시 연결"); small: true; ghost: true;
+            if root.entry.provider != "antigravity": CenterItem { UiButton { text: root.entry.auth-kind == "apiKey" ? @tr("키 변경") : @tr("다시 연결"); small: true; ghost: true;
                 clicked => { Actions.account("login", root.entry.id, ""); } } }
             CenterItem { UiButton { text: @tr("삭제"); label: @tr("{} 계정 삭제", root.entry.title); small: true; danger: true; ghost: true;
                 clicked => {
-                    Actions.ask("remove", root.entry.id, @tr("{} 계정을 삭제할까요?", root.entry.title),
-                        root.entry.managed ? @tr("usAgI의 사용량과 계정 설정을 삭제합니다.\n전용 프로필의 로그인 파일과 대화 기록도 지웁니다.")
+                    Actions.ask("remove", root.entry.id, root.entry.auth-kind == "apiKey" ? @tr("{} 계정 삭제 확인", root.entry.title) : @tr("{} 계정을 삭제할까요?", root.entry.title),
+                        root.entry.auth-kind == "apiKey" ? @tr("usAgI의 사용량과 암호화 저장된 API 키 삭제\n공급자 측 키는 유지")
+                            : root.entry.managed ? @tr("usAgI의 사용량과 계정 설정을 삭제합니다.\n전용 프로필의 로그인 파일과 대화 기록도 지웁니다.")
                             : @tr("usAgI의 사용량과 계정 설정을 삭제합니다.\n공급자 로그인과 대화 기록은 유지합니다."));
                 } } }
         }
@@ -2723,7 +2741,9 @@ export component ProviderSearch inherits VerticalLayout {
             || Brand.matches(Brand.primary[2], root.query) || Brand.matches(Brand.primary[3], root.query) || Brand.matches(Brand.primary[4], root.query)))
         || Brand.matches(Brand.more[0], root.query) || Brand.matches(Brand.more[1], root.query)
         || Brand.matches(Brand.more[2], root.query) || Brand.matches(Brand.more[3], root.query)
-        || Brand.matches(Brand.more[4], root.query);
+        || Brand.matches(Brand.more[4], root.query) || Brand.matches(Brand.more[5], root.query)
+        || Brand.matches(Brand.more[6], root.query) || Brand.matches(Brand.more[7], root.query)
+        || Brand.matches(Brand.more[8], root.query);
     public function focus-field() { field.focus(); }
     spacing: 0px;
     field := TextField { placeholder: @tr("공급자 검색…"); text <=> root.query; }

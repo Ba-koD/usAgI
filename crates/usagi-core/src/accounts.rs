@@ -62,6 +62,10 @@ pub struct Account {
     pub statusline_original: Option<StatuslineBackup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) identity: Option<crate::login::Identity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_hint: Option<String>,
 }
 
 impl Account {
@@ -124,8 +128,17 @@ fn entries(state: &State) -> impl Iterator<Item = &serde_json::Value> {
 
 fn parse_account(value: &serde_json::Value) -> Option<Account> {
     let mut acc: Account = serde_json::from_value(value.clone()).ok()?;
-    if acc.dir.is_empty() || !matches!(acc.provider.as_str(), "claude" | "codex" | crate::antigravity::PROVIDER | "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro") {
+    if acc.dir.is_empty() || !matches!(acc.provider.as_str(), "claude" | "codex" | crate::antigravity::PROVIDER | "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro" | "openrouter" | "deepseek" | "kimi" | "zai") {
         return None;
+    }
+    if crate::api_keys::is_api_key(&acc.provider) && (acc.dir != "api-key" || !matches!(acc.key_mode.as_deref(), Some("secret" | "env"))) {
+        return None;
+    }
+    if crate::api_keys::is_api_key(&acc.provider) {
+        acc.key_hint = match (acc.key_mode.as_deref(), acc.key_hint.take()) {
+            (Some("secret"), Some(hint)) if hint == "••••" || hint.strip_prefix('…').is_some_and(|tail| tail.len() == 4 && tail.is_ascii() && !tail.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())) => Some(hint),
+            _ => None,
+        };
     }
     let path = acc.path();
     // Older portable versions stored absolute paths. Relocate only a missing
@@ -153,6 +166,12 @@ pub fn save(state: &mut State, accounts: &[Account]) -> std::io::Result<()> {
     let mut saved = entries(state).filter(|value| parse_account(value).is_none()).cloned().collect::<Vec<_>>();
     for account in accounts {
         let mut account = account.clone();
+        if crate::api_keys::is_api_key(&account.provider) {
+            account.key_hint = match (account.key_mode.as_deref(), account.key_hint.take()) {
+                (Some("secret"), Some(hint)) if hint == "••••" || hint.strip_prefix('…').is_some_and(|tail| tail.len() == 4 && tail.is_ascii() && !tail.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())) => Some(hint),
+                _ => None,
+            };
+        }
         let path = account.path();
         if is_managed_path(&path) && path.file_name().is_some_and(|name| name == account.id.as_str()) {
             account.dir = format!("profiles/{}", account.id);
@@ -295,7 +314,7 @@ pub fn create_profile(provider: &str, existing: &[Account]) -> std::io::Result<A
         let _ = std::fs::remove_dir(&dir);
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
-    Ok(Account { id, provider: provider.into(), dir: dir.to_string_lossy().into(), label: String::new(), show: true, chain: None, revision: new_revision(), statusline_original: None, identity: None })
+    Ok(Account { id, provider: provider.into(), dir: dir.to_string_lossy().into(), label: String::new(), show: true, chain: None, revision: new_revision(), statusline_original: None, identity: None, key_mode: None, key_hint: None })
 }
 
 pub fn new_id(provider: &str, existing: &[Account]) -> String {
@@ -765,7 +784,7 @@ mod tests {
 
     #[test]
     fn managed_means_direct_child_of_profiles_dir() {
-        let acc = |dir: PathBuf| Account { id: "codex-2".into(), provider: "codex".into(), dir: dir.to_string_lossy().into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None };
+        let acc = |dir: PathBuf| Account { id: "codex-2".into(), provider: "codex".into(), dir: dir.to_string_lossy().into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None };
         let base = profiles_dir();
         assert!(is_managed(&acc(base.join("codex-2"))));
         assert!(!is_managed(&acc(base.clone())), "프로필 폴더 자체");
@@ -803,7 +822,7 @@ mod tests {
     fn executables_in_temporary_folders_are_not_linked() {
         let exe = tempfile::NamedTempFile::new().unwrap();
         assert!(!linkable(exe.path()), "임시 폴더의 exe");
-        let mut acc = Account { id: "claude-1".into(), provider: "claude".into(), dir: String::new(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None };
+        let mut acc = Account { id: "claude-1".into(), provider: "claude".into(), dir: String::new(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None };
         let error = link(&mut acc, exe.path()).unwrap_err().to_string();
         // 다른 테스트가 잠시 영어로 바꿀 수 있어 두 언어 모두 허용
         assert!(error.contains("임시 폴더") || error.contains("temporary folder"), "{error}");
@@ -822,7 +841,7 @@ mod tests {
     fn detects_a_bridge_whose_executable_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let app = tempfile::tempdir().unwrap();
-        let acc = Account { id: "claude-1".into(), provider: "claude".into(), dir: dir.path().to_string_lossy().into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None };
+        let acc = Account { id: "claude-1".into(), provider: "claude".into(), dir: dir.path().to_string_lossy().into(), label: String::new(), show: true, chain: None, revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None };
         let write = |exe: &Path| {
             let settings = serde_json::json!({ "statusLine": { "type": "command", "command": bridge_command(exe, &acc.usage_key()) } });
             std::fs::write(dir.path().join("settings.json"), settings.to_string()).unwrap();
@@ -869,7 +888,7 @@ mod tests {
             chain: None,
             revision: 0,
             statusline_original: None,
-            identity: None,
+            identity: None, key_mode: None, key_hint: None,
         };
         assert_eq!(link_state(&acc), Link::NotLinked);
         link(&mut acc, Path::new(if cfg!(windows) { r"C:\Apps\usagi.exe" } else { "/Apps/usagi" })).unwrap();
@@ -920,7 +939,7 @@ mod tests {
             chain: None,
             revision: 0,
             statusline_original: None,
-            identity: None,
+            identity: None, key_mode: None, key_hint: None,
         };
         link(&mut account, Path::new(r"C:\Apps\usagi.exe")).unwrap();
         let backup = dir.path().join("settings.json.usagi-backup");

@@ -378,7 +378,7 @@ mod tests {
         }).to_string()).unwrap();
         let acc = Account {
             id: "claude-9".into(), provider: "claude".into(), dir: dir.path().to_string_lossy().into_owned(), label: String::new(),
-            show: true, chain: None, revision: 0, statusline_original: None, identity: None,
+            show: true, chain: None, revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None,
         };
         (dir, acc)
     }

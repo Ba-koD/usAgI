@@ -511,6 +511,7 @@ pub(crate) fn file_status(provider: &str, dir: &Path) -> Option<LoginStatus> {
         "windsurf" => Some(LoginStatus { logged_in: None, checked_at: time::now(), ..Default::default() }),
         "jetbrains" => Some(LoginStatus { logged_in: None, checked_at: time::now(), ..Default::default() }),
         "kiro" => Some(LoginStatus { logged_in: None, checked_at: time::now(), ..Default::default() }),
+        "openrouter" | "deepseek" | "kimi" | "zai" => Some(LoginStatus { logged_in: None, checked_at: time::now(), ..Default::default() }),
         _ => None,
     }
 }
@@ -528,9 +529,13 @@ pub(crate) fn cli_name(provider: &str) -> &'static str {
         "cursor" => "Cursor",
         "grok" => "Grok Build CLI",
         "gemini" => "Gemini CLI",
-        "windsurf" => "Windsurf",
+        "windsurf" => "Devin / Windsurf",
         "jetbrains" => "JetBrains AI",
         "kiro" => "Kiro CLI",
+        "openrouter" => "OpenRouter",
+        "deepseek" => "DeepSeek",
+        "kimi" => "Kimi",
+        "zai" => "Z.ai",
         _ => "Codex CLI",
     }
 }
@@ -542,7 +547,7 @@ pub fn install_hint(provider: &str) -> String {
         "cursor" => return crate::tr!("Cursor 설치·로그인: https://cursor.com/downloads", "Install and sign in to Cursor: https://cursor.com/downloads").into(),
         "grok" => return crate::tr!("Grok Build CLI 설치: https://x.ai/grok/build · 설치 후 grok login", "Install Grok Build CLI: https://x.ai/grok/build · then run grok login").into(),
         "gemini" => return crate::tr!("Gemini CLI 설치: https://github.com/google-gemini/gemini-cli · 설치 후 gemini 로그인", "Install Gemini CLI: https://github.com/google-gemini/gemini-cli · then sign in with gemini").into(),
-        "windsurf" => return crate::tr!("Windsurf 앱 실행 필요", "Windsurf app required").into(),
+        "windsurf" => return crate::tr!("Devin Desktop 또는 Windsurf 앱 실행 필요", "Devin Desktop or Windsurf app required").into(),
         "jetbrains" => return crate::tr!("JetBrains AI 사용량 캐시 필요", "JetBrains AI quota cache required").into(),
         "kiro" => return crate::tr!("Kiro CLI 설치 및 로그인 필요", "Kiro CLI installation and sign-in required").into(),
         _ => {}
@@ -667,6 +672,17 @@ pub fn status(acc: &Account) -> LoginStatus {
             None => run(acc, &["login", "status"]).map(|t| parse_codex(&t)),
         },
         crate::antigravity::PROVIDER => return crate::antigravity::login_status(acc),
+        "openrouter" | "deepseek" | "kimi" | "zai" => {
+            let present = match acc.key_mode.as_deref() {
+                Some("secret") => crate::secret_store::load(&acc.id).is_ok_and(|value| value.is_some_and(|key| {
+                    let _key = crate::secret_store::Sensitive(key.into_bytes());
+                    true
+                })),
+                Some("env") => crate::api_keys::env_detected(&acc.provider),
+                _ => false,
+            };
+            return LoginStatus { logged_in: Some(present && !crate::api_keys::invalid(&acc.id)), checked_at: time::now(), ..Default::default() };
+        }
         "copilot" | "cursor" | "grok" | "gemini" | "windsurf" | "jetbrains" | "kiro" => return file_status(&acc.provider, &acc.path()).unwrap_or_default(),
         _ => return LoginStatus::default(),
     };
@@ -977,6 +993,16 @@ mod tests {
         assert!(install_hint("codex").contains("Codex CLI"));
         assert!(install_hint("claude").contains("Claude Code CLI"));
         assert!(install_hint("antigravity").contains("antigravity.google/cli/install"));
+    }
+
+    #[test]
+    fn devin_and_windsurf_install_copy_is_localized() {
+        assert_eq!(cli_name("windsurf"), "Devin / Windsurf");
+        crate::i18n::set(crate::i18n::Lang::Ko);
+        assert_eq!(install_hint("windsurf"), "Devin Desktop 또는 Windsurf 앱 실행 필요");
+        crate::i18n::set(crate::i18n::Lang::En);
+        assert_eq!(install_hint("windsurf"), "Devin Desktop or Windsurf app required");
+        crate::i18n::set(crate::i18n::Lang::Ko);
     }
 
     #[test]

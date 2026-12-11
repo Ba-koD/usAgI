@@ -199,6 +199,8 @@ fn wire_actions(view: &SettingsView) {
         ModelRc::new(VecModel::from(chip_rows(&widths, room, room, gap)))
     });
     actions.on_command(|cmd| send(json!({"cmd":cmd.as_str()})));
+    actions.on_submit_api_key(|id, provider, key| send(json!({"cmd":"submitApiKey","id":id.as_str(),"provider":provider.as_str(),"key":key.as_str()})));
+    actions.on_use_env_api_key(|id, provider| send(json!({"cmd":"useEnvApiKey","id":id.as_str(),"provider":provider.as_str()})));
     actions.on_reset_page(|scope| send(json!({"cmd":"resetPrefs","scope":scope.as_str()})));
     actions.on_draft(|key, value| {
         send(if key.is_empty() { json!({"cmd":"draft"}) } else { json!({"cmd":"draft","set":{"cmd":"pref","key":key.as_str(),"value":value}}) });

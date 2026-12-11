@@ -287,6 +287,7 @@ fn valid_meter(label: &str) -> bool {
     if label.chars().count() > MAX_METER_CHARS {
         return false;
     }
+    if matches!(label, "크레딧" | "크레딧 한도" | "일간" | "MCP 월간" | "잔액") { return true; }
     match label.rsplit_once(' ') {
         Some((name, window)) => canonical_window(window) && model_name(name),
         None => canonical_window(label),
@@ -1412,6 +1413,10 @@ fn account_names(list: &[Account]) -> Vec<String> {
             "cursor" => "Cursor",
             "grok" => "Grok",
             "gemini" => "Gemini",
+            "openrouter" => "OpenRouter",
+            "deepseek" => "DeepSeek",
+            "kimi" => "Kimi",
+            "zai" => "Z.ai",
             _ => "Claude",
         })
     };
@@ -2462,7 +2467,7 @@ mod tests {
     }
 
     fn account(id: &str, provider: &str, label: &str) -> Account {
-        Account { id: id.into(), provider: provider.into(), dir: format!("x/{id}"), label: label.into(), show: true, chain: None, revision: 0, statusline_original: None, identity: None }
+        Account { id: id.into(), provider: provider.into(), dir: format!("x/{id}"), label: label.into(), show: true, chain: None, revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None }
     }
 
     fn view_of(id: &str, provider: ProviderId, meters: Vec<Meter>, updated_at: f64) -> ProviderView {
@@ -2651,6 +2656,7 @@ mod tests {
             "GPT-4o 주간", "o4-mini 주간", "GPT_5 주간",
             "Copilot 30일", "Chat 30일", "Completions 30일", "Cursor 30일", "Auto 30일", "API 30일", "Grok 주간", "Gemini Pro 5시간", "Gemini Flash 24시간",
             "월간", "프롬프트 30일", "플로우 30일", "보너스 30일",
+            "크레딧", "크레딧 한도", "일간", "MCP 월간", "잔액",
         ] {
             assert!(valid_meter(good), "{good}");
         }
