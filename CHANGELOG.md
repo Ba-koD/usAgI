@@ -3,6 +3,21 @@
 각 버전 섹션은 GitHub 릴리스 노트와 앱의 업데이트 안내에 그대로 사용.
 새 버전: 맨 위에 `## [x.y.z] - 날짜` 섹션 추가.
 
+## [0.9.0-beta.3] - 2026-12-11
+
+### 새 기능
+
+- **로컬 CLI·IDE 공급자 3종 추가** (브라우저 쿠키 미접근): **Devin / Windsurf**(로컬 `language_server` 루프백 Connect-RPC, 일간·주간 할당량 및 기존 프롬프트·플로우 크레딧 지원), **JetBrains AI**(`AIAssistantQuotaManager2.xml` 읽기 전용 캐시), **Kiro**(`kiro-cli chat --no-interactive "/usage"` 비대화형 조회)
+- **OS 네이티브 암호화 API 키 저장소 및 API 키 공급자 4종 추가**: **OpenRouter**, **DeepSeek**, **Kimi**(`.ai`/`.cn` 자동 폴백), **Z.ai**(Coding Plan `5시간`·`MCP 월간`) 지원
+  - **OS 암호화 저장 · 환경 변수 읽기 전용 모드**: 직접 입력한 키는 Windows DPAPI(소유자 전용 DACL) 또는 macOS 키체인(`Security.framework`)에 암호화 저장하고 `state.json`·`history.jsonl`·IPC에는 마지막 4자리 마스킹만 유지. 공식 환경 변수(`OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`)가 감지되면 디스크 저장 없이 1클릭 읽기 전용 연결 가능
+  - **0비용 라이브 키 검증**: 키 저장·환경 변수 연결 시 유료 추론 호출 없이 각 공급자의 무료 사용량·잔액 조회 엔드포인트를 1회 비동기 호출해 유효성 확인. 계정 삭제 또는 환경 변수 전환 시 암호화 저장된 키 즉시 삭제
+  - **인라인 연결 UI · 키 변경**: 기존 로그인 패널에 환경 변수 1클릭·비밀번호 입력(`보기`/`검증 후 저장`) 통합, API 키 계정의 `[키 변경]` 및 잔액 전용 카드 표시 지원
+
+### 바뀐 동작
+
+- **Gemini CLI 용도 명시**: 개인용 Gemini CLI의 Antigravity 통합에 맞춰 **그 외 공급자** 목록의 Gemini CLI 태그를 `Enterprise · 로컬 OAuth`로 명확화
+- **공식 공급자 로고 확장**: Windsurf, JetBrains AI, Kiro(공식 보라색 다색 SVG), OpenRouter, DeepSeek(`#4D6BFE`), Kimi, Z.ai 공식 아이콘 및 위젯 로고 마스크 반영
+
 ## [0.9.0-beta.2] - 2026-12-11
 
 ### 새 기능
