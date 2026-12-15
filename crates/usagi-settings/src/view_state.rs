@@ -1,4 +1,4 @@
-use super::{Account, BarRange, Widgets, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Look, Meter, MonitorPick, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, Shot, UpdateInfo};
+use super::{Account, BarRange, Widgets, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Look, Meter, MonitorPick, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, Shot, Subscription, UpdateInfo};
 use super::{History, HistoryBand, HistoryCell, HistoryChoice, HistoryCycle, HistoryDot, HistoryHit, HistoryKpi, HistoryLine, HistoryMark, HistorySeries, HistoryTick};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -338,7 +338,7 @@ fn account(v: &Value, tab: String, previous: Option<Account>, bar_default: i32) 
         status: status.into(),
         // Codex 크레딧이 없으면 Claude 추가 사용량·지출 한도를 같은 자리에
         credits: if credits.is_empty() { text(v, "extra").to_string() } else { credits }.into(),
-        subscription: subscription_chip(&v["subscription"]).into(),
+        subscription: subscription(&v["subscription"]),
         expiry_on: expiry.iter().any(|e| e.on),
         expiry: rows(old_expiry, expiry),
         refills: refills.into(),
@@ -444,11 +444,16 @@ fn tab_names(accounts: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// 구독 기간 칩: 기간이 끝나는 날을 알 때만 ("구독 기간 ~ 12월 23일(수)")
-fn subscription_chip(v: &Value) -> String {
-    match text(v, "ends") {
-        "" => String::new(),
-        day => tr!(format!("구독 기간 ~ {day}"), format!("Subscription until {day}")),
+/// 기간이 끝나는 날을 알 때만 칩 표시. 예전 본체의 날짜만 있는 응답도 표시.
+fn subscription(v: &Value) -> Subscription {
+    let day = text(v, "ends");
+    if day.is_empty() {
+        return Subscription::default();
+    }
+    Subscription {
+        text: tr!(format!("구독 기간 ~ {day}"), format!("Subscription until {day}")).into(),
+        ends_at: text(v, "endsAt").into(),
+        remaining: text(v, "remaining").into(),
     }
 }
 

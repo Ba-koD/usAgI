@@ -2231,3 +2231,15 @@ msgstr "Cancel"
 msgctxt "StorageButton"
 msgid "변경"
 msgstr "Change"
+
+msgctxt "SubscriptionCard"
+msgid "만료 시각"
+msgstr "Expires at"
+
+msgctxt "SubscriptionCard"
+msgid "남은 기간"
+msgstr "Time remaining"
+
+msgctxt "SubscriptionChip"
+msgid "만료 시각 {} · 남은 기간 {}"
+msgstr "Expires at {} · Time remaining {}"

@@ -242,14 +242,15 @@ export struct Meter {
 export struct ExpiryItem { kind: string, title: string, detail: string, on: bool, days: int }
 // 상태 점 말풍선의 조회 경로 한 줄 (tone: good | off | bad)
 export struct RouteLine { name: string, detail: string, status: string, tone: string, used: bool }
+export struct Subscription { text: string, ends-at: string, remaining: string }
 export struct Account {
     id: string, provider: string, title: string, label: string, details: string,
     auth-kind: string, key-source: string,
     status: string, plan: string, credits: string, balance: string, refills: string, coupons: string, folder: string, footer: string,
     refresh-status: string, refreshing: bool, managed: bool, reconnect-soon: bool, sign-in-ends: string,
     trouble: string, trouble-detail: string,
-    // 구독 기간 칩 글자 (기간이 끝나는 날을 아는 계정만)
-    subscription: string,
+    // 구독 기간 칩과 말풍선 (기간이 끝나는 날을 아는 계정만)
+    subscription: Subscription,
     // 이 계정의 만료 알림 종류 (계정 종류에 맞는 것만), 하나라도 켜져 있는지
     expiry: [ExpiryItem], expiry-on: bool,
     collapsed: bool, meters: [Meter],
@@ -1015,6 +1016,93 @@ component Mark inherits Rectangle {
 component PopupSurface inherits Rectangle {
     background: Theme.popover; border-width: 1px; border-color: Theme.popover-line; border-radius: 14px;
     drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000055;
+}
+
+export global SubscriptionTip {
+    in-out property <string> id;
+    in-out property <Subscription> detail;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> bottom;
+    in-out property <bool> pinned;
+    in-out property <bool> anchor-active;
+
+    public function close() {
+        self.id = "";
+        self.pinned = false;
+        self.anchor-active = false;
+    }
+}
+
+// 구독 기간 말풍선. 계정 목록의 스크롤 영역 밖에서 그림.
+export component SubscriptionCard inherits Rectangle {
+    in property <Subscription> detail;
+    width: body.preferred-width;
+    height: body.preferred-height;
+    PopupSurface { border-radius: 8px; drop-shadow-blur: 12px; drop-shadow-offset-y: 4px; }
+    body := HorizontalLayout {
+        padding: 12px; spacing: 12px;
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: @tr("만료 시각"); font-size: Theme.size-small; color: Theme.sub; }
+            Text { text: @tr("남은 기간"); font-size: Theme.size-small; color: Theme.sub; }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: root.detail.ends-at; font-size: Theme.size-small; color: Theme.ink; }
+            Text { text: root.detail.remaining; font-size: Theme.size-small; color: Theme.ink; }
+        }
+    }
+}
+
+component SubscriptionChip inherits Chip {
+    in property <string> account-id;
+    in property <Subscription> detail;
+    private property <bool> open: SubscriptionTip.id == root.account-id;
+    private property <bool> active: hit.has-hover || keys.has-focus;
+    text: root.detail.text;
+    background: root.open || hit.has-hover ? Theme.raised-hot : Theme.raised;
+    border-color: keys.has-focus ? Theme.accent : Theme.line;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-expanded: root.open;
+    accessible-description: @tr("만료 시각 {} · 남은 기간 {}", root.detail.ends-at, root.detail.remaining);
+    accessible-action-default => { root.toggle(); }
+    forward-focus: keys;
+
+    function show(pin: bool) {
+        RouteTip.id = "";
+        SubscriptionTip.detail = root.detail;
+        SubscriptionTip.x = root.absolute-position.x;
+        SubscriptionTip.y = root.absolute-position.y;
+        SubscriptionTip.bottom = SubscriptionTip.y + root.height;
+        SubscriptionTip.anchor-active = root.active;
+        SubscriptionTip.pinned = pin;
+        SubscriptionTip.id = root.account-id;
+    }
+    function toggle() {
+        if root.open && SubscriptionTip.pinned { SubscriptionTip.close(); }
+        else { root.show(true); }
+    }
+    changed active => {
+        if root.active && !SubscriptionTip.pinned { root.show(false); }
+        else if root.open { SubscriptionTip.anchor-active = root.active; }
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { FocusOut.release(); root.toggle(); }
+    }
+    keys := FocusScope {
+        width: 0px;
+        changed has-focus => {
+            if !self.has-focus && root.open && SubscriptionTip.pinned { SubscriptionTip.close(); }
+        }
+        key-pressed(e) => {
+            if e.text == Key.Escape && root.open { SubscriptionTip.close(); return accept; }
+            if e.text == Key.Return || e.text == " " { root.toggle(); return accept; }
+            return reject;
+        }
+    }
 }
 
 // 팝업 몸체: 열릴 때 서서히, 살짝 내려오며 (표면 + 내용)
@@ -1793,6 +1881,7 @@ component StatusDot inherits Rectangle {
     // 열려 있는 동안 새 값이 오면 말풍선도 바뀜
     changed entry => { if root.open { RouteTip.entry = root.entry; } }
     function show(pin: bool) {
+        SubscriptionTip.close();
         RouteTip.entry = root.entry;
         RouteTip.x = root.absolute-position.x;
         RouteTip.y = root.absolute-position.y;
@@ -1871,7 +1960,15 @@ export component AccountCard inherits Panel {
     // 접기 진행 (0 접힘 ~ 1 펼침): 그래프 카드와 아래쪽 줄이 같은 값으로 함께 움직임
     private property <float> k: root.folded ? 0 : 1;
     animate k { duration: Motion.resizing ? 0ms : 280ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-    private property <bool> has-extras: root.entry.credits != "" || root.entry.balance != "" || root.entry.refills != "" || root.entry.coupons != "" || root.entry.subscription != "";
+    private property <bool> has-extras: root.entry.credits != "" || root.entry.balance != "" || root.entry.refills != "" || root.entry.coupons != "" || root.entry.subscription.text != "";
+    private property <Subscription> subscription: root.entry.subscription;
+    private property <bool> subscription-details: root.subscription.ends-at != "" && root.subscription.remaining != "";
+    changed subscription => {
+        if SubscriptionTip.id == root.entry.id {
+            if !root.subscription-details { SubscriptionTip.close(); }
+            else { SubscriptionTip.detail = root.subscription; }
+        }
+    }
     private property <bool> show-reconnect: root.entry.reconnect-soon || root.entry.status == "out";
     private property <bool> has-drag: !(root.first && root.last);
     // 머리줄: [로고] [이름 + 오른쪽 단추 / 상태·요금제 / 구독 기간·크레딧·잔액·리필권·쿠폰 칩 줄들].
@@ -1886,7 +1983,7 @@ export component AccountCard inherits Panel {
         return root.top-row-h + root.line-gap + root.line-h + lines * (root.line-gap + root.line-h);
     }
     // 칩 너비 = 글자 + 좌우 여백 18px. 없는 칩은 0
-    private property <length> chip1: root.entry.subscription == "" ? 0px : m1.preferred-width + 18px;
+    private property <length> chip1: root.subscription.text == "" ? 0px : m1.preferred-width + 18px;
     private property <length> chip2: root.entry.credits == "" ? 0px : m2.preferred-width + 18px;
     private property <length> chip3: root.entry.balance == "" ? 0px : m3.preferred-width + 18px;
     private property <length> chip4: root.entry.refills == "" ? 0px : m4.preferred-width + 18px;
@@ -1913,7 +2010,7 @@ export component AccountCard inherits Panel {
     private property <int> extra-lines: root.chip-lines(root.text-room);
     // 글자 폭 재기 (보이지 않고 자리도 차지하지 않음)
     Rectangle { width: 0px; height: 0px; clip: true; visible: false;
-        m1 := Text { text: root.entry.subscription; font-size: Theme.size-small; }
+        m1 := Text { text: root.subscription.text; font-size: Theme.size-small; }
         m2 := Text { text: root.entry.credits; font-size: Theme.size-small; }
         m3 := Text { text: root.entry.balance; font-size: Theme.size-small; }
         m4 := Text { text: root.entry.refills; font-size: Theme.size-small; }
@@ -1948,6 +2045,7 @@ export component AccountCard inherits Panel {
                 moved => {
                     if self.armed && Reorder.id == "" && abs(self.at() - self.start) > 3px {
                         RouteTip.id = "";
+                        SubscriptionTip.close();
                         Reorder.begin(root.entry.id, root.position, root.slot-y, root.height, root.list-height, self.start);
                     }
                     if self.armed && root.held && !Reorder.dropping { Reorder.pointer = self.at(); }
@@ -2002,7 +2100,12 @@ export component AccountCard inherits Panel {
             }
             // 구독 기간·크레딧·잔액·리필권·쿠폰: 글자 칸 폭에 들어가는 만큼 한 줄에, 넘치면 다음 줄로
             for line in root.extra-lines: HorizontalLayout { height: root.line-h; spacing: Theme.gap-s; alignment: start;
-                if root.chip1 > 0 && root.chip-line(1, root.text-room) == line: Chip { text: root.entry.subscription; }
+                if root.subscription-details && root.chip-line(1, root.text-room) == line: SubscriptionChip {
+                    account-id: root.entry.id; detail: root.subscription;
+                }
+                if !root.subscription-details && root.chip1 > 0 && root.chip-line(1, root.text-room) == line: Chip {
+                    text: root.subscription.text;
+                }
                 if root.chip2 > 0 && root.chip-line(2, root.text-room) == line: Chip { text: root.entry.credits; tone: 1; }
                 if root.chip3 > 0 && root.chip-line(3, root.text-room) == line: Chip { text: root.entry.balance; tone: 1; }
                 if root.chip4 > 0 && root.chip-line(4, root.text-room) == line: Chip { text: root.entry.refills; tone: 2; }

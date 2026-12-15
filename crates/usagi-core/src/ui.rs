@@ -218,7 +218,11 @@ pub(crate) fn accounts_json(state: &State, snap: Option<&Snapshot>, paces: &Pace
                 }).collect::<Vec<_>>(),
                 // 구독 기간 (끝나는 날을 알 때만)
                 "subscription": login_info.and_then(|l| l.subscription_until).filter(|&t| t > now)
-                    .map(|t| json!({ "ends": texts::fmt_date(t) })),
+                    .map(|t| json!({
+                        "ends": texts::fmt_date(t),
+                        "endsAt": texts::fmt_date_time(t),
+                        "remaining": texts::fmt_duration(t - now),
+                    })),
                 "refills": view.and_then(|v| v.refills.as_ref()).map(|r| json!({
                     "available": r.available,
                     "expires": r.expires_at.filter(|&t| t > now).map(|t| texts::fmt_clock(t, now)),
@@ -563,6 +567,55 @@ mod provider_audit_tests {
             id: format!("{}-1", id.key()), provider: id.key().into(), dir: format!("fixture/{}", id.key()),
             label: String::new(), show: true, chain: None, revision: 0,
             statusline_original: None, identity: None, key_mode: None, key_hint: None,
+        }
+    }
+
+    #[test]
+    fn subscription_details_reach_the_codex_card_in_both_languages() {
+        let expected_providers = [
+            (ProviderId::Claude, false), (ProviderId::Codex, true), (ProviderId::Antigravity, false),
+            (ProviderId::Copilot, false), (ProviderId::Cursor, false), (ProviderId::Grok, false),
+            (ProviderId::Gemini, false), (ProviderId::Windsurf, false), (ProviderId::JetBrains, false),
+            (ProviderId::Kiro, false), (ProviderId::OpenRouter, false), (ProviderId::DeepSeek, false),
+            (ProviderId::Kimi, false), (ProviderId::Zai, false),
+        ];
+        assert_eq!(expected_providers.map(|(id, _)| id), ProviderId::ALL);
+        let accounts = ProviderId::ALL.map(|id| {
+            let mut acc = account(id);
+            if crate::api_keys::is_api_key(id.key()) {
+                acc.dir = "api-key".into();
+                acc.key_mode = Some("env".into());
+            }
+            acc
+        });
+        let state = State(json!({ "accounts": accounts }).as_object().unwrap().clone());
+        let expiry = crate::time::local_to_ts(2026, 12, 23, 9, 0).unwrap();
+        let now = expiry - (7.0 * crate::time::DAY + 2.0 * crate::time::HOUR);
+        let mut snap = crate::engine::mock_snapshot_for(&accounts, now);
+        let paces = Paces::default();
+        for (lang, day, ends_at, remaining) in [
+            (crate::i18n::Lang::Ko, "12월 23일(수)", "2026년 12월 23일(수) 오전 9시", "7일 2시간"),
+            (crate::i18n::Lang::En, "Dec 23 (Wed)", "Dec 23, 2026 (Wed) 9:00 AM", "7d 2h"),
+        ] {
+            crate::i18n::set(lang);
+            snap.logins.get_mut("codex-1").unwrap().subscription_until = Some(expiry);
+            let cards = accounts_json(&state, Some(&snap), &paces, false, now);
+            assert_eq!(cards.len(), expected_providers.len());
+            for (card, (id, has_subscription)) in cards.iter().zip(expected_providers) {
+                assert_eq!(card["provider"], id.key());
+                let expected = if has_subscription {
+                    json!({ "ends": day, "endsAt": ends_at, "remaining": remaining })
+                } else {
+                    Value::Null
+                };
+                assert_eq!(card["subscription"], expected, "{} {lang:?}", id.key());
+            }
+            for unknown_or_expired in [None, Some(now - 1.0), Some(now)] {
+                snap.logins.get_mut("codex-1").unwrap().subscription_until = unknown_or_expired;
+                let cards = accounts_json(&state, Some(&snap), &paces, false, now);
+                let codex = cards.iter().find(|card| card["provider"] == "codex").unwrap();
+                assert!(codex["subscription"].is_null(), "{lang:?} {unknown_or_expired:?}");
+            }
         }
     }
 

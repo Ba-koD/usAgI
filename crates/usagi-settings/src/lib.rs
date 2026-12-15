@@ -649,15 +649,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
 mod tests {
     use super::{contains_ci, span_value, unzoom_message, zoom_back_after, zoom_span, HistoryFrame, RangeKey, ZoomBack};
     use serde_json::json;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Platform, PlatformError, WindowAdapter};
+    use slint::ComponentHandle;
+    use std::rc::Rc;
     use usagi_core::time::{self, HOUR};
 
-    #[test]
-    fn settings_view_renders_responsive_look_layout_headlessly() {
-        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-        use slint::platform::{Platform, PlatformError, WindowAdapter};
-        use slint::ComponentHandle;
-        use std::rc::Rc;
-
+    fn headless_settings() -> (super::SettingsView, Rc<MinimalSoftwareWindow>) {
         struct Headless(Rc<MinimalSoftwareWindow>);
         impl Platform for Headless {
             fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> { Ok(self.0.clone()) }
@@ -666,8 +664,14 @@ mod tests {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
         let view = super::SettingsView::new().unwrap();
-        view.set_page(2);
         view.show().unwrap();
+        (view, window)
+    }
+
+    #[test]
+    fn settings_view_renders_responsive_look_layout_headlessly() {
+        let (view, window) = headless_settings();
+        view.set_page(2);
         for width in [640_u32, 700, 760, 1000] {
             window.set_size(slint::PhysicalSize::new(width, 700));
             slint::platform::update_timers_and_animations();
@@ -676,6 +680,94 @@ mod tests {
             assert!(window.draw_if_needed(|renderer| { renderer.render(&mut pixels, width as usize); }));
             assert!(pixels.iter().any(|pixel| *pixel != pixels[0]), "blank settings view at {width}px");
         }
+    }
+
+    #[test]
+    fn subscription_tip_follows_pointer_keyboard_and_account_updates() {
+        use slint::platform::{Key, WindowEvent};
+        let (view, window) = headless_settings();
+        let tip = view.global::<super::SubscriptionTip>();
+        let end = json!({ "ends": "12월 23일(수)", "endsAt": "2026년 12월 23일(수) 오전 9시", "remaining": "7일" });
+        let older = json!({ "ends": "12월 23일(수)" });
+        let (active, inactive) = ("codex-1", "");
+        let state = |subscription: &serde_json::Value| json!({ "accounts": [{
+            "id": active, "provider": "codex", "name": "Codex", "login": { "state": "in" },
+            "subscription": subscription,
+            "meters": [{ "label": "5시간", "exact": true, "ratio": 0.42 }, { "label": "주간", "exact": true, "ratio": 0.08 }],
+        }] });
+        let apply = |subscription: &serde_json::Value| super::view_state::apply(&view, &state(subscription));
+        let send = |event| { view.window().dispatch_event(event); };
+        let move_to = |x, y| send(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+        let click = |x, y| {
+            let position = slint::LogicalPosition::new(x, y);
+            let button = slint::platform::PointerEventButton::Left;
+            send(WindowEvent::PointerPressed { position, button });
+            send(WindowEvent::PointerReleased { position, button });
+        };
+        let key = |key: Key| {
+            send(WindowEvent::KeyPressed { text: key.into() });
+            send(WindowEvent::KeyReleased { text: key.into() });
+        };
+        let render = |width: u32| {
+            let mut pixels = vec![slint::Rgb8Pixel::new(0, 0, 0); width as usize * 700];
+            slint::platform::update_timers_and_animations();
+            window.request_redraw();
+            assert!(window.draw_if_needed(|renderer| { renderer.render(&mut pixels, width as usize); }));
+        };
+        for (width, chip_x) in [(1000, 350.0), (640, 185.0)] {
+            window.set_size(slint::PhysicalSize::new(width, 700));
+            apply(&end);
+            render(width);
+            move_to(chip_x, 185.0);
+            assert_eq!(tip.get_id(), active, "{width}px");
+            let anchored_y = tip.get_bottom();
+            assert_eq!(tip.get_detail().ends_at, "2026년 12월 23일(수) 오전 9시");
+            render(width);
+
+            move_to(chip_x, anchored_y + 3.0);
+            std::thread::sleep(std::time::Duration::from_millis(140));
+            slint::platform::update_timers_and_animations();
+            assert_eq!(tip.get_id(), active, "{width}px pointer crossing the gap");
+            move_to(2.0, 2.0);
+            render(width);
+            std::thread::sleep(std::time::Duration::from_millis(140));
+            slint::platform::update_timers_and_animations();
+            assert_eq!(tip.get_id(), inactive, "{width}px pointer left");
+
+            click(chip_x, 185.0);
+            assert!(tip.get_pinned());
+            click(2.0, 2.0);
+            assert_eq!(tip.get_id(), inactive);
+            move_to(chip_x, 185.0);
+            assert_eq!(tip.get_id(), active);
+            apply(&json!({ "ends": "12월 23일(수)", "endsAt": "2026년 12월 23일(수) 오전 9시", "remaining": "6일 23시간" }));
+            render(width);
+            assert_eq!(tip.get_detail().remaining, "6일 23시간");
+            apply(&serde_json::Value::Null);
+            render(width);
+            assert_eq!(tip.get_id(), inactive, "expired subscription");
+
+            apply(&older);
+            render(width);
+            move_to(2.0, 2.0);
+            move_to(chip_x, 185.0);
+            assert_eq!(tip.get_id(), inactive, "older host sends a date without details");
+            move_to(2.0, 2.0);
+        }
+
+        apply(&end);
+        render(640);
+        for _ in 0..24 {
+            key(Key::Tab);
+            if tip.get_id() == active { break; }
+        }
+        assert_eq!(tip.get_id(), active, "keyboard focus on the subscription chip");
+        key(Key::Escape);
+        assert_eq!(tip.get_id(), inactive);
+        key(Key::Return);
+        assert!(tip.get_pinned());
+        key(Key::Escape);
+        assert_eq!(tip.get_id(), inactive);
     }
 
     fn seoul(y: i32, m: u32, d: u32, h: u32, mi: u32) -> f64 {

@@ -255,6 +255,17 @@ pub fn fmt_date(ts: f64) -> String {
     format!("{}월 {}일({})", t.month, t.day, WD[t.weekday as usize])
 }
 
+/// 연도와 시각을 포함한 현지 만료일.
+pub(crate) fn fmt_date_time(ts: f64) -> String {
+    let t = time::local(ts);
+    let time = clock(t.hour, t.minute);
+    let day = weekday(t.weekday);
+    crate::tr!(
+        format!("{}년 {}월 {}일({day}) {time}", t.year, t.month, t.day),
+        format!("{} {}, {} ({day}) {time}", MONTH_EN[(t.month as usize + 11) % 12], t.day, t.year),
+    )
+}
+
 /// 오후 4시 20분 / 내일 오전 9시 / 11월 25일(수) 오전 9시
 /// 영어: 4:20 PM / Tomorrow 9:00 AM / Nov 25 (Wed) 9:00 AM
 pub fn fmt_clock(ts: f64, now: f64) -> String {

@@ -5,7 +5,9 @@ import { RuleEditor } from "rule-editor.slint";
 import { History, HistoryPage, RecordSwitch, StorageButton } from "history.slint";
 export { History, HistoryChoice, HistoryKpi, HistoryCell, HistoryTick, HistoryBand, HistoryCycle, HistoryMark, HistoryLine, HistoryDot } from "history.slint";
 import { Account, AccountCard, Brand, ProviderSearch, AlertCard, LookPane, PlaceCard, SizeInput, Widgets, Actions, RouteCard, RouteTip, AddAccount, Banner, Debug, Fold, NoteLine, Notes, CardPreview, Look, MonitorPick, Shot, WidgetPreview, WidgetTab, Dropdown, Reorder, ReorderSlot, IntervalInput, SliderInput, Stepper, TextField, Caption, Group, Hint, Heading, Panel, PrefToggle, Rule, Section, SettingRow, SubRow, SubToggle, PeopleIcon, SideIcon, BellIcon, ThemeIcon } from "components.slint";
+import { SubscriptionCard, SubscriptionTip } from "components.slint";
 export { Account, Look, MonitorPick, Shot, BarRange, RouteLine, Meter, AlertItem, CompoundRule, RuleCondition, RuleDetail, NoteLine, Actions, Debug, Widgets } from "components.slint";
+export { Subscription, SubscriptionTip } from "components.slint";
 
 export struct Preferences {
     // 다른 창 위에 떠 있는 화면 위젯
@@ -84,10 +86,10 @@ export component SettingsView inherits Window {
     changed preview-focus => { root.preview-target(root.previewed, root.preview-focus); }
     private property <int> jump: Widgets.jump;
     changed jump => { root.page = 2; }
-    changed page => { root.nav-move(); Reorder.reset(); scroll.content-y = 0px; }
+    changed page => { root.nav-move(); Reorder.reset(); scroll.content-y = 0px; SubscriptionTip.close(); }
     // 계정 순서 바꾸기: 끄는 중에 계정이 늘거나 줄면 처음부터 (계속 누르고 있으면 바뀐 목록 기준으로 다시 끌림)
     private property <int> account-count: root.accounts.length;
-    changed account-count => { Reorder.reset(); }
+    changed account-count => { Reorder.reset(); SubscriptionTip.close(); }
     // 놓은 카드가 자리에 들어가면 실제 순서를 바꿈 (같은 순간에 옮겨 그린 위치도 되돌려 화면은 그대로)
     Timer {
         interval: Reorder.slide + 20ms; running: Reorder.dropping;
@@ -120,6 +122,8 @@ export component SettingsView inherits Window {
     changed scroll-end => { if scroll.content-y < root.scroll-end { scroll.content-y = root.scroll-end; } }
     // 끌면서 위아래 끝에 가까이 가면 스크롤 (끝에 가까울수록 빠르게)
     private property <length> scroll-top: scroll.absolute-position.y;
+    private property <length> account-scroll: scroll.content-y;
+    changed account-scroll => { SubscriptionTip.close(); }
     private property <length> drag-edge: Reorder.id == "" || Reorder.dropping ? 0px
         : Reorder.pointer < root.scroll-top + 56px ? root.scroll-top + 56px - Reorder.pointer
         : Reorder.pointer > root.scroll-top + scroll.visible-height - 56px ? root.scroll-top + scroll.visible-height - 56px - Reorder.pointer : 0px;
@@ -189,6 +193,7 @@ export component SettingsView inherits Window {
     }
     changed height => { root.window-height = root.height; root.note-resize(); }
     function note-resize() {
+        SubscriptionTip.close();
         // 크기를 바꾸는 동안: 카드 높이 애니메이션 없이 바로 맞춤 (마지막 변화 300ms 뒤 다시 켬)
         Motion.resizing = true;
         resize-done.stop();
@@ -227,7 +232,13 @@ export component SettingsView inherits Window {
     // 입력 칸 포커스를 뺄 때 옮겨 갈 빈 칸 (단추·카드·빈 곳을 누르면)
     private property <int> blur: FocusOut.tick;
     changed blur => { sink.focus(); }
-    sink := FocusScope { x: 0; y: 0; width: 0px; height: 0px; }
+    sink := FocusScope {
+        x: 0; y: 0; width: 0px; height: 0px;
+        key-pressed(e) => {
+            if e.text == Key.Escape && SubscriptionTip.id != "" { SubscriptionTip.close(); return accept; }
+            return reject;
+        }
+    }
     // 창의 빈 곳을 누르면 포커스 해제 (맨 아래 층)
     TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down { FocusOut.release(); } } }
     // 화면 테마: 시스템(기본) / 라이트 / 다크
@@ -746,6 +757,31 @@ export component SettingsView inherits Window {
         }
         // 고정된 말풍선 안을 눌러도 닫히지 않음 (안쪽 클릭은 여기서 받음)
         if RouteTip.pinned: TouchArea { x: card.x; y: card.y; width: card.width; height: card.height; }
+    }
+    if SubscriptionTip.id != "": Rectangle {
+        x: 0; y: 0; width: root.width; height: root.height;
+        if SubscriptionTip.pinned: TouchArea {
+            clicked => { SubscriptionTip.close(); }
+            scroll-event => { SubscriptionTip.close(); reject }
+        }
+        detail := SubscriptionCard {
+            detail: SubscriptionTip.detail;
+            x: clamp(SubscriptionTip.x, 8px, root.width - self.width - 8px);
+            y: SubscriptionTip.bottom + 6px + self.height <= root.height - 8px
+                ? SubscriptionTip.bottom + 6px : max(8px, SubscriptionTip.y - self.height - 6px);
+        }
+        detail-hover := TouchArea {
+            x: detail.x;
+            y: detail.y > SubscriptionTip.y ? detail.y - 6px : detail.y;
+            width: detail.width; height: detail.height + 6px;
+            scroll-event => { SubscriptionTip.close(); reject }
+        }
+        // 칩과 말풍선 사이로 포인터가 지나갈 때 잠시 유지.
+        Timer {
+            interval: 120ms;
+            running: !SubscriptionTip.pinned && !SubscriptionTip.anchor-active && !detail-hover.has-hover;
+            triggered => { SubscriptionTip.close(); }
+        }
     }
     if Actions.confirm-cmd != "": Backdrop {
         background: #0007;
