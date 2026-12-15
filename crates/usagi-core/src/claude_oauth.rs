@@ -355,6 +355,7 @@ fn valid_org(org: &str) -> bool {
 /// 사용 크레딧 조회 시점이면 조회. 건너뛰었거나 실패하면 None (저장된 값을 이어 씀).
 /// `saved_at`: 저장된 기록의 직전 조회 시각 (이번 실행에서 아직 조회하지 않았을 때 씀).
 /// 한 시간 간격이지만 바로 확인을 누르면 다시 조회 (직전 조회 5분 안이면 건너뜀)
+#[allow(clippy::too_many_arguments)]
 fn prepaid(
     client: &ureq::Agent,
     base: &str,
