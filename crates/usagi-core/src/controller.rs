@@ -781,7 +781,11 @@ impl Controller {
             }
             "close" => return vec![Effect::CloseSettings],
             "quit" => return vec![Effect::Quit],
-            "probeNow" => self.engine.probe_now(Some(id)),
+            // 계정 하나 바로 확인: 사용량과 함께 로그인 정보(구독 기간 등)도 다시 확인
+            "probeNow" => {
+                self.engine.probe_now(Some(id));
+                self.engine.check_logins();
+            }
             "refresh" => self.refresh_all(),
             "resetSettings" => return self.reset_settings(),
             // 사용량 기록 파일 삭제 (켜고 끈 설정은 그대로)

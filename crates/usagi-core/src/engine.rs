@@ -1675,6 +1675,10 @@ impl Engine {
                             } else {
                                 UsageMode::WithCli
                             };
+                            // 바로 확인: 시간 간격을 두는 부가 정보(쿠폰·잔액, 구독 기간)도 이번에 다시 받음
+                            if force {
+                                crate::manual_check::request(&key, now);
+                            }
                             if let Ok(mut g) = probes.lock() {
                                 g.entry(key.clone()).or_default().running = true;
                             }
@@ -1783,7 +1787,11 @@ impl Engine {
                     if let Ok(g) = logins.lock() {
                         for acc in &sources.accounts {
                             if let Some(login) = g.get(&acc.usage_key()) {
-                                snap.logins.insert(acc.id.clone(), login.clone());
+                                let mut login = login.clone();
+                                if acc.provider == "codex" {
+                                    crate::codex::apply_known_subscription(&mut login);
+                                }
+                                snap.logins.insert(acc.id.clone(), login);
                             }
                         }
                     }

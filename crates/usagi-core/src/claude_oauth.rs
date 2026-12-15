@@ -18,6 +18,9 @@ const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1
 const API_BASE: &str = "https://api.anthropic.com";
 /// 사용 크레딧은 자주 바뀌지 않으므로 계정마다 이 간격으로만 조회 (로그인이 바뀌면 바로)
 const COUPON_INTERVAL_SECS: f64 = 60.0 * 60.0;
+/// 바로 확인을 눌러도 쿠폰·잔액을 다시 묻지 않는 간격. 사용량과 같은 서버라 1분보다 길게
+/// (2026년 12월 측정: 1분 주기는 10분마다 요청 제한, 3분 주기는 제한 없음)
+const COUPON_MANUAL_GAP_SECS: f64 = 5.0 * 60.0;
 const BETA: &[(&str, &str)] = &[("anthropic-beta", "oauth-2025-04-20")];
 const EXPIRY_LEEWAY_SECS: f64 = 60.0;
 const AUTH_OVERRIDES: &[&str] = &[
@@ -329,7 +332,7 @@ pub(crate) fn read(acc: &Account, approved_fingerprint: Option<u64>) -> Result<O
         // 직전 조회 시각은 저장된 기록에서도 확인 (다시 시작해도 1시간 안에는 다시 묻지 않음)
         let saved_at = crate::bridge::read(&acc.usage_key()).and_then(|file| file.coupons_at);
         let now = crate::time::now();
-        if let Some(prepaid) = prepaid(&CLIENT, API_BASE, &dir, || crate::login::claude_org_uuid(&dir), session, saved_at, now) {
+        if let Some(prepaid) = prepaid(&CLIENT, API_BASE, &dir, &acc.usage_key(), || crate::login::claude_org_uuid(&dir), session, saved_at, now) {
             usage.coupons = Some(prepaid.coupons);
             usage.balance = prepaid.balance;
             usage.coupons_at = Some(now);
@@ -350,11 +353,13 @@ fn valid_org(org: &str) -> bool {
 }
 
 /// 사용 크레딧 조회 시점이면 조회. 건너뛰었거나 실패하면 None (저장된 값을 이어 씀).
-/// `saved_at`: 저장된 기록의 직전 조회 시각 (이번 실행에서 아직 조회하지 않았을 때 씀)
+/// `saved_at`: 저장된 기록의 직전 조회 시각 (이번 실행에서 아직 조회하지 않았을 때 씀).
+/// 한 시간 간격이지만 바로 확인을 누르면 다시 조회 (직전 조회 5분 안이면 건너뜀)
 fn prepaid(
     client: &ureq::Agent,
     base: &str,
     dir: &Path,
+    key: &str,
     org: impl FnOnce() -> Option<String>,
     session: &Session,
     saved_at: Option<f64>,
@@ -370,7 +375,7 @@ fn prepaid(
         }
         if checks
             .get(dir)
-            .is_some_and(|&(seen, at)| seen == fingerprint && now - at < COUPON_INTERVAL_SECS)
+            .is_some_and(|&(seen, at)| seen == fingerprint && !crate::manual_check::due(key, Some(at), COUPON_INTERVAL_SECS, COUPON_MANUAL_GAP_SECS, now))
         {
             return None;
         }
@@ -658,7 +663,7 @@ mod tests {
         let session = test_session("sk-ant-oat01-fixture");
         let dir = tempfile::tempdir().unwrap();
         let now = crate::time::parse_iso("2026-11-25T00:00:00Z").unwrap();
-        let found = prepaid(&client, &base, dir.path(), || Some(ORG.into()), &session, None, now).unwrap();
+        let found = prepaid(&client, &base, dir.path(), "claude-coupon-test", || Some(ORG.into()), &session, None, now).unwrap();
         server.join().unwrap();
         // 만료·0원·잘못된 통화·만료일 없음은 빼고, 만료가 빠른 순
         let list = found.coupons;
@@ -669,16 +674,20 @@ mod tests {
         // 같은 응답의 잔액(최소 단위)과 자동 충전
         assert_eq!(found.balance, Some(Balance { amount: 70.5, currency: "USD".into(), auto_reload: Some(true) }));
         // 한 시간 안에는 다시 조회하지 않고 .claude.json도 읽지 않음 (서버는 이미 닫힘)
-        let skipped = prepaid(&client, &base, dir.path(), || panic!("조직 ID를 읽음"), &session, None, now + 1800.0);
+        let skipped = prepaid(&client, &base, dir.path(), "claude-coupon-test", || panic!("조직 ID를 읽음"), &session, None, now + 1800.0);
+        assert!(skipped.is_none());
+        // 바로 확인을 눌러도 직전 조회 5분 안이면 다시 조회하지 않음 (요청 제한 보호, 서버는 이미 닫힘)
+        crate::manual_check::request("claude-coupon-test", now + 240.0);
+        let skipped = prepaid(&client, &base, dir.path(), "claude-coupon-test", || panic!("조직 ID를 읽음"), &session, None, now + 240.0);
         assert!(skipped.is_none());
         // 다시 시작한 뒤에도 저장된 직전 조회가 한 시간 안이면 조회하지 않음 (서버는 이미 닫힘)
         let restarted = tempfile::tempdir().unwrap();
-        let skipped = prepaid(&client, &base, restarted.path(), || panic!("조직 ID를 읽음"), &session, Some(now - 1800.0), now);
+        let skipped = prepaid(&client, &base, restarted.path(), "claude-coupon-restarted", || panic!("조직 ID를 읽음"), &session, Some(now - 1800.0), now);
         assert!(skipped.is_none());
         // 조직 ID가 UUID 모양이 아니거나 없으면 요청하지 않음
         for org in [Some("../usage"), None] {
             let other = tempfile::tempdir().unwrap();
-            assert!(prepaid(&client, &base, other.path(), || org.map(str::to_owned), &session, None, now).is_none());
+            assert!(prepaid(&client, &base, other.path(), "claude-coupon-other", || org.map(str::to_owned), &session, None, now).is_none());
         }
     }
 

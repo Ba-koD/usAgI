@@ -92,7 +92,7 @@ Cursor 3.x가 `cursor-safe-storage:v1:`로 암호화한 토큰은 복호화하�
 - 요금제 표시: Claude는 Claude Code 프로필의 `organizationRateLimitTier`(예: Max 5x), ChatGPT는 Codex의 요금제 ID(prolite/pro/promax → Pro 100/200/500)
 - 로그인: 공식 `claude auth login`과 `codex login`이 처리. 세션이 만료되면 계정 카드의 **다시 로그인**으로 다시 연결
 - Codex 파일 로그인은 `chatgpt.com`의 Codex 백엔드에서 한 번에 사용량 조회. 사용 가능한 리필권의 만료 정보가 빠져 있으면 세부 정보도 읽음
-- ChatGPT 구독 기간: Codex 로그인의 ID 토큰 클레임 `chatgpt_subscription_active_until`. 올바른 날짜이고 아직 지나지 않았을 때만 표시·알림
+- ChatGPT 구독 기간: 사용량을 받은 같은 로그인으로 `backend-api/accounts/check/v4-2023-04-27`의 이 계정 `entitlement` (해지 예정이면 `cancels_at`, 아니면 `renews_at`, 없으면 `expires_at`). 6시간마다, 실패했거나 받은 기간이 지났으면 1시간마다 확인. 받기 전에만 ID 토큰 클레임 `chatgpt_subscription_active_until`을 씀 (토큰을 새로 받아도 로그인할 때 값이 남아 구독 갱신 뒤에는 지난 날짜가 됨). 올바른 날짜이고 아직 지나지 않았을 때만 표시·알림
 - Claude Code 파일 로그인은 `user:profile` 권한이 있는 액세스 토큰으로 `api.anthropic.com`의 OAuth 사용량 응답을 한 번 읽음
 - 유효한 Claude 파일 세션이 있으면 시작과 설정창 열기 시 로그인 상태를 로컬에서 확인. 서버가 세션을 거부하면 CLI로 전환하고, 요청 제한 응답의 대기 시간 동안 사용량 갱신을 보류
 - OS 보안 저장소, 만료된 파일 로그인, 별도 백엔드 설정은 CLI 경로로 처리
@@ -116,6 +116,7 @@ Cursor 3.x가 `cursor-safe-storage:v1:`로 암호화한 토큰은 복호화하�
 - Claude CLI `/usage`는 사용량 API를 쓸 수 없을 때(로그인 파일 없음·만료·인증 거부)만 실행. CLI도 요청 제한으로 새 값을 받지 못하면 같은 방식으로 대기. 사용량 API가 다시 값을 받으면 CLI의 대기와 횟수도 지움
 - Claude 사용량 서버는 로그인마다 요청 수를 제한 (문서화되지 않음). 2026년 12월 측정: 1분 주기는 10분마다 제한, 3분 주기는 제한 없음. 429는 모두 `retry-after=0`
 - 그래서 앱을 다시 시작해도 갱신 주기 안에 받은 값이 있으면 바로 다시 묻지 않고, 사용 크레딧·쿠폰은 다시 시작과 상관없이 1시간에 한 번만 조회
+- **지금 확인·새로고침**: 사용량과 로그인 정보, 시간 간격을 두는 부가 정보(Claude 쿠폰·잔액, Codex 구독 기간)도 다시 받음 (`manual_check`). Claude 사용량은 직전 확인 1분, 쿠폰·잔액은 5분, Codex 구독 기간은 1분 안이면 다시 묻지 않음. 429 대기 중인 계정은 누르더라도 대기가 끝난 뒤 확인
 - API 대기 중 CLI로 계속 물으면 대기가 끝난 뒤 0~11번 만에 다시 제한, 5분 동안 아무것도 묻지 않으면 26~54번 연속 성공 (1분 주기, 2026년 12월 약 9.5시간 기록)
 
 ## 로그

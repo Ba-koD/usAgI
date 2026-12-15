@@ -48,6 +48,7 @@ pub mod login;
 mod log_watch;
 pub mod logos;
 pub mod logs;
+mod manual_check;
 pub mod monitors;
 pub mod motion;
 mod net;

@@ -539,6 +539,13 @@ pub(crate) fn file_login_status(dir: &Path) -> Option<crate::login::LoginStatus>
     http::login_status(dir)
 }
 
+/// 구독 기간을 accounts/check에서 받은 최신 값으로 (로그인 확인 사이에 받은 값도 화면·알림에 바로 반영)
+pub(crate) fn apply_known_subscription(login: &mut crate::login::LoginStatus) {
+    if let Some(known) = login.organization_id.as_deref().and_then(http::known_subscription) {
+        login.subscription_until = known;
+    }
+}
+
 /// Codex(app-server)가 알려 주는 요금제 ID → 표시 이름.
 /// ID 목록은 Codex app-server 스키마의 PlanType, 이름은 OpenAI 도움말의 요금제 이름 (Pro 100/200/500).
 pub fn plan_label(id: &str) -> String {

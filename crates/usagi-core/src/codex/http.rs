@@ -35,15 +35,83 @@ struct Session {
     subscription_until: Option<f64>,
 }
 
-/// 구독 기간이 끝나는 시각: 로그인 정보(id_token)의 `chatgpt_subscription_active_until`.
-/// 문서에 없는 값이라 날짜(ISO 문자열 또는 초)로 읽히는 경우만. 로그인 정보가 새로 발급될 때만 바뀜
-fn subscription_until(claims: &Value) -> Option<f64> {
-    let v = &claims["https://api.openai.com/auth"]["chatgpt_subscription_active_until"];
+/// 날짜 값: ISO 문자열 또는 초(밀리초면 초로)
+fn date_value(v: &Value) -> Option<f64> {
     v.as_f64()
         .map(|t| if t > 1e12 { t / 1000.0 } else { t })
         .or_else(|| crate::time::parse_iso(v.as_str()?))
         .and_then(crate::time::timestamp)
         .filter(|&t| t > 0.0)
+}
+
+/// 로그인 정보(id_token)의 `chatgpt_subscription_active_until`. 문서에 없는 값이고, 토큰을 새로 받아도
+/// 로그인할 때의 값이 남아 구독이 갱신된 뒤에는 지난 날짜가 됨 → [`ACCOUNTS_CHECK`]를 받기 전에만 씀
+fn subscription_until(claims: &Value) -> Option<f64> {
+    date_value(&claims["https://api.openai.com/auth"]["chatgpt_subscription_active_until"])
+}
+
+/// ChatGPT 웹이 구독 상태를 읽는 주소 (사용량 API와 같은 로그인). 문서에 없는 주소
+const ACCOUNTS_CHECK: &str = concat!("https://chatgpt.com/backend-api", "/accounts/check/v4-2023-04-27");
+/// 구독 기간 다시 확인 간격 (기간은 한 달에 한 번 바뀜). 실패했거나 받은 기간이 지났으면 [`SUBSCRIPTION_RETRY`]
+const SUBSCRIPTION_EVERY: f64 = 6.0 * 3600.0;
+const SUBSCRIPTION_RETRY: f64 = 3600.0;
+
+/// ChatGPT 계정(워크스페이스)별 마지막 구독 기간 확인
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SubscriptionCheck {
+    at: f64,
+    /// 마지막 확인에서 답을 받았는지
+    ok: bool,
+    /// 받은 기간의 끝 (구독이 없으면 None). 실패하면 앞서 받은 값 유지
+    until: Option<f64>,
+    /// 답을 한 번이라도 받았는지 (받기 전에는 로그인 정보의 값을 씀)
+    known: bool,
+}
+
+static SUBSCRIPTIONS: LazyLock<Mutex<HashMap<String, SubscriptionCheck>>> = LazyLock::new(Mutex::default);
+
+/// accounts/check 응답의 이 계정 구독 기간 끝: 해지 예정이면 그날, 아니면 다음 갱신일(없으면 만료일).
+/// 구독이 없으면 Some(None), 이 계정의 정보가 없으면 None
+fn entitlement_until(value: &Value, account_id: &str) -> Option<Option<f64>> {
+    let entitlement = value["accounts"].get(account_id)?.get("entitlement").filter(|e| e.is_object())?;
+    if entitlement["has_active_subscription"].as_bool() == Some(false) {
+        return Some(None);
+    }
+    Some(["cancels_at", "renews_at", "expires_at"].into_iter().find_map(|key| date_value(&entitlement[key])))
+}
+
+/// 구독 기간을 확인할 때면 accounts/check를 한 번 요청 (사용량을 받은 뒤, 같은 로그인으로).
+/// 간격 안이면 보내지 않고, 바로 확인을 눌렀어도 직전 확인 1분 안이면 보내지 않음 (요청 제한 보호)
+fn refresh_subscription(client: &ureq::Agent, url: &str, key: &str, session: &Session, now: f64) {
+    let last = SUBSCRIPTIONS.lock().unwrap_or_else(|e| e.into_inner()).get(&session.account_id).copied();
+    let interval = match last {
+        Some(check) if check.ok && check.until.is_none_or(|until| until > now) => SUBSCRIPTION_EVERY,
+        _ => SUBSCRIPTION_RETRY,
+    };
+    if !crate::manual_check::due(key, last.map(|check| check.at), interval, crate::manual_check::MIN_GAP_SECS, now) {
+        return;
+    }
+    let found = get_json(client, url, session).ok().and_then(|value| entitlement_until(&value, &session.account_id));
+    let check = match found {
+        Some(until) => SubscriptionCheck { at: now, ok: true, until, known: true },
+        None => SubscriptionCheck {
+            at: now,
+            ok: false,
+            until: last.and_then(|check| check.until),
+            known: last.is_some_and(|check| check.known),
+        },
+    };
+    SUBSCRIPTIONS.lock().unwrap_or_else(|e| e.into_inner()).insert(session.account_id.clone(), check);
+}
+
+/// accounts/check에서 받은 구독 기간 끝 (받은 적이 없으면 None → 로그인 정보의 값)
+pub(super) fn known_subscription(account_id: &str) -> Option<Option<f64>> {
+    SUBSCRIPTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(account_id)
+        .filter(|check| check.known)
+        .map(|check| check.until)
 }
 
 fn jwt_claims(token: &str) -> Option<Value> {
@@ -215,12 +283,13 @@ pub(super) fn login_status(dir: &Path) -> Option<crate::login::LoginStatus> {
     let checked_at = crate::time::now();
     let session = load_session(dir, checked_at)?;
     let rejected = REJECTED.lock().unwrap_or_else(|e| e.into_inner()).contains(dir, &session, checked_at);
+    let subscription_until = known_subscription(&session.account_id).unwrap_or(session.subscription_until);
     Some(crate::login::LoginStatus {
         logged_in: Some(!rejected),
         email: session.email,
         org: Some("ChatGPT".into()),
         organization_id: Some(session.account_id),
-        subscription_until: session.subscription_until,
+        subscription_until,
         checked_at,
         ..Default::default()
     })
@@ -338,6 +407,7 @@ pub(super) fn read(
         return Ok(None);
     };
     note_api(&key, ApiAnswer::Received(usage.ts));
+    refresh_subscription(&CLIENT, ACCOUNTS_CHECK, &key, &session, crate::time::now());
     // The usage response reports the count. Fetch expiry details only if credits exist.
     if usage
         .refills
@@ -506,6 +576,98 @@ mod tests {
         assert!(usable_session(dir.path(), now).is_ok());
         assert_eq!(login_status(dir.path()).unwrap().logged_in, Some(true));
         assert_eq!(recover_with_cli(dir.path(), || Ok(17)), Ok(17));
+    }
+
+    #[test]
+    fn subscription_end_comes_from_the_account_entitlement() {
+        let iso = |s| crate::time::parse_iso(s);
+        let check = |entitlement: Value| json!({"accounts": {"ws-a": {"entitlement": entitlement}, "default": {"entitlement": {"renews_at": "2030-01-01T00:00:00Z"}}}});
+        // 해지 예정 → 그날, 자동 갱신 → 다음 갱신일, 갱신일이 없으면 만료일
+        let cases = [
+            (json!({"has_active_subscription": true, "renews_at": "2027-01-15T15:45:33+00:00", "expires_at": "2027-01-15T21:45:33+00:00", "cancels_at": null}), Some(iso("2027-01-15T15:45:33+00:00"))),
+            (json!({"has_active_subscription": true, "renews_at": "2027-01-15T15:45:33+00:00", "cancels_at": "2026-12-20T00:00:00Z"}), Some(iso("2026-12-20T00:00:00Z"))),
+            (json!({"has_active_subscription": true, "expires_at": 1_800_000_000_000.0_f64}), Some(Some(1_800_000_000.0))),
+            // 구독 없음: 알고 있는 "없음" (로그인 정보의 지난 값으로 돌아가지 않음)
+            (json!({"has_active_subscription": false, "renews_at": "2027-01-15T15:45:33+00:00"}), Some(None)),
+            (json!({"has_active_subscription": true}), Some(None)),
+            // 이 계정의 정보가 아님
+            (json!("broken"), None),
+        ];
+        for (entitlement, expected) in cases {
+            assert_eq!(entitlement_until(&check(entitlement.clone()), "ws-a"), expected, "{entitlement}");
+        }
+        assert_eq!(entitlement_until(&check(json!({})), "ws-other"), None, "다른 계정의 default 값은 쓰지 않음");
+        assert_eq!(entitlement_until(&json!({}), "ws-a"), None);
+    }
+
+    #[test]
+    fn subscription_check_is_rare_and_manual_check_waits_a_minute() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let account = "workspace-subscription-test";
+        let key = "codex-subscription-test-r1";
+        let session = Session {
+            expires_at: 4000.0,
+            access_token: "test-token".into(),
+            account_id: account.into(),
+            email: None,
+            // 로그인 정보에 남은 지난 기간 (구독을 갱신해도 바뀌지 않는 값)
+            subscription_until: Some(500.0),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/accounts/check", listener.local_addr().unwrap());
+        let answers = [
+            json!({"accounts": {account: {"entitlement": {"has_active_subscription": true, "renews_at": 5_000_000.0}}}}),
+            json!({"accounts": {account: {"entitlement": {"has_active_subscription": true, "renews_at": 5_000_000.0, "cancels_at": 4_000_000.0}}}}),
+        ];
+        let server = std::thread::spawn(move || {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut request).unwrap(), 0);
+                }
+                let request = request.to_ascii_lowercase();
+                assert!(request.starts_with("get /accounts/check http/1.1"));
+                assert!(request.contains("\r\nchatgpt-account-id: workspace-subscription-test\r\n"));
+                let body = answer.to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let client = ureq::Agent::config_builder().proxy(None).timeout_global(Some(Duration::from_secs(3))).build().new_agent();
+        let at = || SUBSCRIPTIONS.lock().unwrap().get(account).map(|check| check.at);
+        // 받기 전에는 로그인 정보의 값
+        assert_eq!(known_subscription(account), None);
+        let t0 = 1_000_000.0;
+        refresh_subscription(&client, &url, key, &session, t0);
+        assert_eq!(known_subscription(account), Some(Some(5_000_000.0)));
+        // 간격 안: 다시 묻지 않음
+        refresh_subscription(&client, &url, key, &session, t0 + 600.0);
+        assert_eq!(at(), Some(t0));
+        // 바로 확인을 눌러도 직전 확인 1분 안이면 묻지 않음 (요청 제한 보호)
+        crate::manual_check::request(key, t0 + 30.0);
+        refresh_subscription(&client, &url, key, &session, t0 + 30.0);
+        assert_eq!(at(), Some(t0));
+        // 1분이 지나면 그 요청으로 한 번 다시 받음 (해지 예정일)
+        refresh_subscription(&client, &url, key, &session, t0 + 61.0);
+        assert_eq!(known_subscription(account), Some(Some(4_000_000.0)));
+        // 같은 요청으로 또 묻지 않음
+        refresh_subscription(&client, &url, key, &session, t0 + 200.0);
+        assert_eq!(at(), Some(t0 + 61.0));
+        server.join().unwrap();
+        // 화면·알림의 로그인 정보에 받은 값 반영 (로그인 정보의 지난 값 대신)
+        let mut login = crate::login::LoginStatus { organization_id: Some(account.into()), subscription_until: Some(500.0), ..Default::default() };
+        super::super::apply_known_subscription(&mut login);
+        assert_eq!(login.subscription_until, Some(4_000_000.0));
+        // 실패해도 앞서 받은 값 유지 (서버는 닫힘), 다음 시도는 한 시간 뒤
+        refresh_subscription(&client, &url, key, &session, t0 + 61.0 + SUBSCRIPTION_EVERY);
+        assert_eq!(known_subscription(account), Some(Some(4_000_000.0)));
+        let failed_at = t0 + 61.0 + SUBSCRIPTION_EVERY;
+        refresh_subscription(&client, &url, key, &session, failed_at + SUBSCRIPTION_RETRY - 1.0);
+        assert_eq!(at(), Some(failed_at));
     }
 
     #[test]
