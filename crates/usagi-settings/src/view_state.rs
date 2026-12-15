@@ -1115,6 +1115,9 @@ fn apply_history(view: &SettingsView, state: &Value) {
     g.set_gaps(rows(g.get_gaps(), gap_bands(&first)));
     g.set_samples(rows(g.get_samples(), first));
     g.set_series_key(series.iter().map(|s| s.key.as_str()).collect::<Vec<_>>().join(",").into());
+    let (cycle_label, cycle_index) = history_cycle_basis(h, &series);
+    g.set_cycle_label(cycle_label.into());
+    g.set_cycle_index(cycle_index);
     g.set_series(series_rows(g.get_series(), series));
     g.set_markers(rows(g.get_markers(), list(&h["markers"]).iter().map(|m| HistoryMark {
         at: number(m, "at").clamp(0.0, 1.0),
@@ -1135,6 +1138,17 @@ fn apply_history(view: &SettingsView, state: &Value) {
     g.set_from_hour(index(custom, "fromHour"));
     g.set_to_day(index(custom, "toDay"));
     g.set_to_hour(index(custom, "toHour").max(1));
+}
+
+/// 겹쳐 볼 때 이번 주기의 기준: 기간 칸 글자(`cycleLabel`)와 그 계열 번호 (`cycleMeter`의 계열 자리).
+/// 계열이 하나뿐이거나 기준 그래프가 계열에 없으면 ("", -1): 기간 칸은 "이번 주기", 다시 눌러도 바뀌지 않음
+fn history_cycle_basis(h: &Value, series: &[SeriesData]) -> (String, i32) {
+    let meter = text(h, "cycleMeter");
+    let label = text(h, "cycleLabel");
+    match series.iter().position(|s| s.key == meter) {
+        Some(at) if series.len() > 1 && !label.is_empty() => (label.to_owned(), at as i32),
+        _ => (String::new(), -1),
+    }
 }
 
 /// 고른 그래프 키 (`selectedMeters`, 없으면 `meter` 하나)
@@ -1821,6 +1835,22 @@ mod tests {
         // 하나만 고르면 아래 영역도 그림
         let one = json!({"selectedMeters": ["5h"], "series": [series("5h", 0, 40.0)]});
         assert!(!history_series(&one, false)[0].paths.area.is_empty());
+    }
+
+    #[test]
+    fn history_cycle_basis_points_at_the_cycle_meter_series() {
+        let series = |key: &str, color: i64| json!({"key": key, "colorIndex": color, "samples": [{"has": true, "peak": 10}]});
+        let both = json!({"series": [series("5시간", 0), series("주간", 1)], "cycleMeter": "주간", "cycleLabel": "주간 주기"});
+        assert_eq!(history_cycle_basis(&both, &history_series(&both, false)), ("주간 주기".to_owned(), 1));
+        let en = json!({"series": [series("5시간", 0), series("주간", 1)], "cycleMeter": "5시간", "cycleLabel": "5-hour cycle"});
+        assert_eq!(history_cycle_basis(&en, &history_series(&en, false)), ("5-hour cycle".to_owned(), 0));
+        // 하나만 보거나, 기준이 계열에 없거나, 예전 본체라 값이 없으면 이번 주기 그대로
+        let one = json!({"series": [series("5시간", 0)], "cycleMeter": "5시간", "cycleLabel": "5시간 주기"});
+        assert_eq!(history_cycle_basis(&one, &history_series(&one, false)), (String::new(), -1));
+        let stale = json!({"series": [series("5시간", 0), series("주간", 1)], "cycleMeter": "Fable 주간", "cycleLabel": "Fable 주간 주기"});
+        assert_eq!(history_cycle_basis(&stale, &history_series(&stale, false)), (String::new(), -1));
+        let old = json!({"series": [series("5시간", 0), series("주간", 1)]});
+        assert_eq!(history_cycle_basis(&old, &history_series(&old, false)), (String::new(), -1));
     }
 
     #[test]

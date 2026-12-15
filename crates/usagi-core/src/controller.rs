@@ -1159,6 +1159,7 @@ impl Controller {
                     if let Some(prefs) = st.0.get_mut("prefs").and_then(|p| p.as_object_mut()) {
                         prefs.remove("historyMeter");
                         prefs.remove("historyMeters");
+                        prefs.remove("historyCycleMeter");
                     }
                 }
                 return vec![Effect::Push];
@@ -1187,6 +1188,19 @@ impl Controller {
                         selected.sort_by_key(|m| available.iter().position(|v| v == m).unwrap_or(usize::MAX));
                         st.set_pref("historyMeter", json!(selected[0]));
                         st.set_pref("historyMeters", json!(selected));
+                    }
+                }
+                return vec![Effect::Push];
+            }
+            // 그래프를 겹쳐 볼 때 이번 주기의 기준 그래프 (고른 그래프만). 기준을 고르면 기간도 이번 주기로
+            "historyCycleMeter" => {
+                if let Some(key) = value.as_str().filter(|v| v.chars().count() <= 64 && !v.chars().any(char::is_control)) {
+                    let now = time::now();
+                    let opts = history_options(st, now, None);
+                    let page = self.history.view_with(&accounts::load(st), &opts, history_retention(st), now);
+                    if page["selectedMeters"].as_array().is_some_and(|s| s.iter().any(|m| m.as_str() == Some(key))) {
+                        st.set_pref("historyCycleMeter", json!(key));
+                        st.set_pref("historyRange", json!("cycle"));
                     }
                 }
                 return vec![Effect::Push];
@@ -1992,7 +2006,7 @@ impl Controller {
             // 예전 한도·로그인·리필권 알림 설정도 함께 (만료 알림 기본값이 그 값을 따르지 않게)
             "alerts" => &["notify", "usageNotify", "expiryNotify", "napNotify", "loginNotify", "refillNotify", "refillLead", "urgent"],
             "general" => &[
-                "theme", "locale", "logo", "refresh_minutes", "poll", "history", "historyRange", "historyAccount", "historyMeter", "historyMeters", "historyBasis",
+                "theme", "locale", "logo", "refresh_minutes", "poll", "history", "historyRange", "historyAccount", "historyMeter", "historyMeters", "historyCycleMeter", "historyBasis",
                 "historyFrom", "historyTo", "historyMsReset", "historyMsRefill", "historyMsCoupon", "historyMsAlerts",
             ],
             _ => return Vec::new(),
@@ -2322,6 +2336,7 @@ fn history_options(st: &State, now: f64, oldest: Option<f64>) -> crate::history:
         meter: st.pref_str("historyMeter", ""),
         selected_meters: st.0.get("prefs").and_then(|p| p.get("historyMeters")).and_then(Value::as_array)
             .into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+        cycle_meter: st.pref_str("historyCycleMeter", ""),
         left: st.pref_str("historyBasis", "used") == "left",
         marks: Marks {
             reset: st.pref_bool("historyMsReset", true),
@@ -3012,6 +3027,60 @@ mod tests {
         assert_eq!(c.state().0["prefs"]["historyMeters"], json!(["5시간"]));
         ipc(&mut c, json!({"cmd": "pref", "key": "historyAccount", "value": "claude-1"}));
         assert!(c.state().0["prefs"].get("historyMeters").is_none());
+    }
+
+    /// 이번 주기의 기준 그래프: 겹쳐 보는 그래프만 받고, 고르면 기간도 이번 주기로. 계정을 바꾸거나 초기화하면 지움
+    #[test]
+    fn history_cycle_meter_takes_a_selected_meter_and_opens_the_cycle() {
+        let mut c = ctl("windows", None);
+        seed(&mut c, &["codex-1", "claude-1"]);
+        let now = time::now();
+        let week_end = now + 3.0 * 86_400.0;
+        let points = [("5시간", now + 3600.0), ("주간", week_end)].into_iter().map(|(meter, reset)| crate::history::Point {
+            ts: now - 60.0, account_id: "codex-1".into(), meter: meter.into(), ratio: 0.4, resets_at: Some(reset),
+        }).collect();
+        assert_eq!(c.history.record_points(points, now), 2);
+        ipc(&mut c, json!({"cmd": "pref", "key": "history", "value": true}));
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyMeterToggle", "value": "주간"}));
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyRange", "value": "24h"}));
+        let cycle_meter = |c: &mut Controller, key: &str| { ipc(c, json!({"cmd": "pref", "key": "historyCycleMeter", "value": key})); };
+        let page = |c: &Controller| c.settings_state(&HostInfo::default())["history"].clone();
+        // 고르지 않은 그래프·이상한 값은 무시
+        cycle_meter(&mut c, "Fable 주간");
+        cycle_meter(&mut c, "주\n간");
+        assert!(c.state().0["prefs"].get("historyCycleMeter").is_none());
+        assert_eq!(c.state().pref_str("historyRange", ""), "24h");
+        // 고른 그래프면 저장하고 이번 주기로
+        cycle_meter(&mut c, "주간");
+        assert_eq!(c.state().pref_str("historyCycleMeter", ""), "주간");
+        assert_eq!(c.state().pref_str("historyRange", ""), "cycle");
+        ipc(&mut c, json!({"cmd": "pref", "key": "locale", "value": "ko"}));
+        let ko = page(&c);
+        assert_eq!((ko["range"].clone(), ko["cycleMeter"].clone(), ko["cycleLabel"].clone()), (json!("cycle"), json!("주간"), json!("주간 주기")));
+        assert!((ko["frameEnd"].as_f64().unwrap() - week_end).abs() < 1.0, "주간 창이 틀");
+        ipc(&mut c, json!({"cmd": "pref", "key": "locale", "value": "en"}));
+        assert_eq!(page(&c)["cycleLabel"], "Weekly cycle");
+        ipc(&mut c, json!({"cmd": "pref", "key": "locale", "value": "ko"}));
+        cycle_meter(&mut c, "5시간");
+        let five = page(&c);
+        assert_eq!((five["cycleMeter"].clone(), five["cycleLabel"].clone()), (json!("5시간"), json!("5시간 주기")));
+        assert!((five["frameEnd"].as_f64().unwrap() - (now + 3600.0)).abs() < 1.0, "5시간 창이 틀");
+        // 기준 그래프를 겹쳐 보기에서 빼면 남은 첫 그래프 (하나만 보면 기준 이름 없음)
+        cycle_meter(&mut c, "주간");
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyMeterToggle", "value": "주간"}));
+        let single = page(&c);
+        assert_eq!((single["cycleMeter"].clone(), single["cycleLabel"].clone()), (json!("5시간"), json!("")));
+        // 계정을 바꾸거나 일반 설정을 초기화하면 지움
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyMeterToggle", "value": "주간"}));
+        cycle_meter(&mut c, "주간");
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyAccount", "value": "claude-1"}));
+        assert!(c.state().0["prefs"].get("historyCycleMeter").is_none());
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyAccount", "value": "codex-1"}));
+        ipc(&mut c, json!({"cmd": "pref", "key": "historyMeterToggle", "value": "주간"}));
+        cycle_meter(&mut c, "주간");
+        assert_eq!(c.state().pref_str("historyCycleMeter", ""), "주간");
+        c.reset_scope("general");
+        assert!(c.state().0["prefs"].get("historyCycleMeter").is_none());
     }
 
     #[test]

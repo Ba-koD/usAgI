@@ -80,6 +80,9 @@ export global History {
     in property <[HistorySeries]> series;
     // 고른 그래프 키 (쉼표로 이음, 강조를 지울 때 비교용)
     in property <string> series-key;
+    // 그래프를 겹쳐 볼 때 이번 주기의 기준: 기간 칸 글자("5시간 주기")와 그 계열 번호 (하나만 보면 ""·-1)
+    in property <string> cycle-label;
+    in property <int> cycle-index: -1;
     in property <[HistoryMark]> markers;
     in property <[HistoryLine]> alert-lines;
     in property <[HistoryCycle]> cycles;
@@ -127,6 +130,10 @@ export global History {
     }
     // 그래프를 둘 이상 겹쳐 봄
     public pure function multi() -> bool { return self.series.length > 1; }
+    // 이번 주기를 다시 누르면 기준이 될 다음 그래프 키 (겹쳐 볼 때만, 아니면 "")
+    public pure function next-cycle-meter() -> string {
+        return self.multi() && self.cycle-index >= 0 ? self.series[mod(self.cycle-index + 1, self.series.length)].key : "";
+    }
     public pure function logo(provider: string) -> image { return Brand.logo(provider); }
     public pure function brand(provider: string) -> color { return Brand.tint(provider); }
     // 마일스톤·알림 기준선 강조: 다른 것을 강조 중이면 흐리게
@@ -897,11 +904,14 @@ component Badge inherits Rectangle {
     }
 }
 
-// 리셋 주기 한 줄. 누르면 그 주기만 보기 (진행 중이면 이번 주기, 지난 주기는 직접 지정)
+// 리셋 주기 한 줄. 누르면 그 주기만 보기 (진행 중이면 이번 주기, 겹쳐 볼 때는 그 그래프가 기준인 이번 주기, 지난 주기는 직접 지정)
 component CycleRow inherits ClickTarget {
     in property <HistoryCycle> cycle;
     in property <bool> small;
-    private property <bool> picked: root.cycle.selected || (root.cycle.ongoing && History.range == 0);
+    // 겹쳐 볼 때 이 줄의 그래프 키 (계열 번호로 찾음, 하나만 보면 "")
+    private property <string> series-meter: root.cycle.color-index >= 0 && root.cycle.color-index < History.series.length ? History.series[root.cycle.color-index].key : "";
+    private property <bool> picked: root.cycle.selected
+        || (root.cycle.ongoing && History.range == 0 && (root.series-meter == "" || root.cycle.color-index == History.cycle-index));
     // 마우스를 올리면 그래프에 이 주기의 구간 (지금 보는 기간 안에 있을 때만)
     private property <bool> pointed: root.hovered && root.cycle.start-at >= 0 && root.cycle.end-at > root.cycle.start-at;
     // 그래프를 겹쳐 볼 때 이 주기의 계열 (마우스를 올리면 그 계열만 진하게, 없으면 -1)
@@ -941,7 +951,9 @@ component CycleRow inherits ClickTarget {
         History.highlight-from = -1; History.highlight-to = -1; root.lit-from = -1; root.lit-to = -1;
         if root.lit-series >= 0 && History.highlight-series == root.lit-series { History.highlight-series = -1; }
         root.lit-series = -1;
-        if root.cycle.ongoing {
+        if root.cycle.ongoing && History.multi() && root.series-meter != "" {
+            Actions.pref("historyCycleMeter", root.series-meter);
+        } else if root.cycle.ongoing {
             Actions.pref("historyRange", "cycle");
         } else {
             Actions.pref("historySpan", root.cycle.span);
@@ -983,17 +995,25 @@ component CyclesCard inherits Panel {
     }
 }
 
-// 기간 고르기: 이번 주기 · 24시간 · 7일 · 30일 · (보관 기간이 길면 90일 | 1년 | 전체) · 직접 지정
+// 기간 고르기: 이번 주기 · 24시간 · 7일 · 30일 · (보관 기간이 길면 90일 | 1년 | 전체) · 직접 지정.
+// 그래프를 겹쳐 보면 첫 칸은 기준 그래프의 주기("5시간 주기"), 이번 주기를 보는 중에 다시 누르면 다음 그래프로 (⇄ 표시)
 component RangeSegments inherits Segments {
     private property <bool> long: History.retention > 0;
+    private property <string> cycle-name: History.multi() && History.cycle-label != "" ? History.cycle-label : @tr("이번 주기");
+    private property <bool> can-swap: History.range == 0 && History.next-cycle-meter() != "";
     in property <length> room;
     horizontal-stretch: 1; min-width: 0px;
     compact: root.room < 520px;
-    options: !root.long ? [@tr("이번 주기"), @tr("24시간"), @tr("7일"), @tr("30일"), @tr("직접 지정")]
-        : [@tr("이번 주기"), @tr("24시간"), @tr("7일"), @tr("30일"), History.long-name(), @tr("직접 지정")];
+    options: !root.long ? [root.cycle-name, @tr("24시간"), @tr("7일"), @tr("30일"), @tr("직접 지정")]
+        : [root.cycle-name, @tr("24시간"), @tr("7일"), @tr("30일"), History.long-name(), @tr("직접 지정")];
     index: History.range <= 3 ? History.range : History.range == 4 ? (root.long ? 5 : 4) : root.long ? 4 : -1;
+    swap-index: root.can-swap ? 0 : -1;
     selected(i) => {
-        Actions.pref("historyRange", i == 0 ? "cycle" : i == 1 ? "24h" : i == 2 ? "7d" : i == 3 ? "30d" : i == 4 && root.long ? History.long-key() : "custom");
+        if i == 0 && root.can-swap {
+            Actions.pref("historyCycleMeter", History.next-cycle-meter());
+        } else {
+            Actions.pref("historyRange", i == 0 ? "cycle" : i == 1 ? "24h" : i == 2 ? "7d" : i == 3 ? "30d" : i == 4 && root.long ? History.long-key() : "custom");
+        }
     }
 }
 

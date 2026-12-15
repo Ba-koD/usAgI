@@ -1214,6 +1214,8 @@ pub struct Options {
     pub meter: String,
     /// Selected meter keys; empty means the legacy single `meter` selection.
     pub selected_meters: Vec<String>,
+    /// 그래프를 겹쳐 볼 때 이번 주기의 기준 그래프 키 (설정 `historyCycleMeter`). 고르지 않은 그래프면 첫 선택
+    pub cycle_meter: String,
     /// 남은 양으로 보기 (설정 `historyBasis` "left")
     pub left: bool,
     pub marks: Marks,
@@ -1221,7 +1223,7 @@ pub struct Options {
 
 impl Options {
     pub fn new(range: Range) -> Self {
-        Options { range, account: String::new(), meter: String::new(), selected_meters: Vec::new(), left: false, marks: Marks::default() }
+        Options { range, account: String::new(), meter: String::new(), selected_meters: Vec::new(), cycle_meter: String::new(), left: false, marks: Marks::default() }
     }
 }
 
@@ -1959,6 +1961,8 @@ fn view_with_oldest(points: &[Point], events: &[Event], accounts: &[Account], op
     }
     let mut views = Vec::new();
     let mut shared = None;
+    // 이번 주기의 기준 그래프: 고른 그래프 중 `cycle_meter`, 없거나 고르지 않은 그래프면 첫 선택
+    let cycle_meter = selected.iter().find(|m| **m == opts.cycle_meter).or(selected.first()).cloned().unwrap_or_default();
     if selected.len() >= 2 {
         if initial["range"] == "all" {
             let account = initial["account"].as_str().unwrap_or("");
@@ -1966,9 +1970,9 @@ fn view_with_oldest(points: &[Point], events: &[Event], accounts: &[Account], op
                 .map(|p| p.ts).min_by(f64::total_cmp).unwrap_or(now - KEEP_SECS).min(now - DAY);
             shared = Some((first, now));
         } else if initial["range"] == "cycle" {
-            let first_opts = Options { meter: selected[0].clone(), ..opts.clone() };
-            let first = single_view_with_oldest(points, events, accounts, &first_opts, retention, now, ViewHints { oldest, shared: None, multi: false, account_events: true });
-            shared = Some((first["frameStart"].as_f64().unwrap_or(now), first["frameEnd"].as_f64().unwrap_or(now)));
+            let basis_opts = Options { meter: cycle_meter.clone(), ..opts.clone() };
+            let basis = single_view_with_oldest(points, events, accounts, &basis_opts, retention, now, ViewHints { oldest, shared: None, multi: false, account_events: true });
+            shared = Some((basis["frameStart"].as_f64().unwrap_or(now), basis["frameEnd"].as_f64().unwrap_or(now)));
         }
     }
     let multi = selected.len() >= 2;
@@ -2035,11 +2039,42 @@ fn view_with_oldest(points: &[Point], events: &[Event], accounts: &[Account], op
         out["markers"] = json!(markers);
         out["kpis"] = json!(kpis);
         out["cycles"] = json!(cycles);
+        // 이번 주기 기간 글자에 기준 그래프 이름: 5시간 주기 · 오늘 오전 10시 ~ 오후 3시
+        let label = cycle_label(&cycle_meter);
+        if out["range"] == "cycle" && out["span"].as_str().is_some_and(|s| !s.is_empty()) {
+            let (start, end) = (out["frameStart"].as_f64().unwrap_or(now), out["frameEnd"].as_f64().unwrap_or(now));
+            let tip = span_tip(start, end, now);
+            out["span"] = json!(if end > now {
+                format!("{label} · {tip}")
+            } else {
+                crate::tr!(format!("지난 {label} · {tip}"), format!("Last {} · {tip}", lower_word(&label)))
+            });
+        }
+        out["cycleLabel"] = json!(label);
     } else {
         for item in out["kpis"].as_array_mut().into_iter().flatten() { item["colorIndex"] = json!(-1); }
         for item in out["cycles"].as_array_mut().into_iter().flatten() { item["colorIndex"] = json!(-1); item["meter"] = json!(""); }
+        out["cycleLabel"] = json!("");
     }
+    out["cycleMeter"] = json!(cycle_meter);
     out
+}
+
+/// 겹쳐 볼 때 이번 주기의 이름: 5시간 주기 / 5-hour cycle, 주간 주기 / Weekly cycle
+fn cycle_label(meter: &str) -> String {
+    let name = texts::meter_label(meter);
+    crate::tr!(format!("{name} 주기"), format!("{name} cycle"))
+}
+
+/// 문장 가운데에 오는 한 낱말 이름은 소문자로: "Weekly cycle" → "weekly cycle" (모델 이름처럼 띄어 쓴 이름은 그대로)
+fn lower_word(label: &str) -> String {
+    match label.split_once(' ') {
+        Some((first, "cycle")) => {
+            let mut chars = first.chars();
+            chars.next().map_or_else(String::new, |c| c.to_lowercase().chain(chars).collect::<String>()) + " cycle"
+        }
+        _ => label.to_owned(),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2830,6 +2865,87 @@ mod tests {
         assert_eq!(single["selectedMeters"], json!(["5시간"]));
         assert_eq!(single["samples"], single["series"][0]["samples"]);
         assert_eq!(single["kpis"][0]["colorIndex"], -1);
+    }
+
+    /// 이번 주기 + 그래프 여러 개: 기준 그래프(`cycle_meter`)의 창이 틀. 기본·고르지 않은 그래프면 첫 선택(창이 짧은 것)
+    #[test]
+    fn current_cycle_with_several_meters_follows_the_chosen_cycle_meter() {
+        let now = noon() + HOUR;
+        let accounts = [account("claude-1", "claude", "")];
+        let points = vec![
+            pt(now - 2.5 * DAY, "claude-1", "주간", 0.2, Some(now + 4.0 * DAY)),
+            pt(now - 2.0 * HOUR, "claude-1", "5시간", 0.3, Some(now + 2.0 * HOUR)),
+            pt(now - HOUR, "claude-1", "주간", 0.38, Some(now + 4.0 * DAY)),
+            pt(now - 10.0 * MINUTE, "claude-1", "5시간", 0.62, Some(now + 2.0 * HOUR)),
+        ];
+        let both = Options { meter: "5시간".into(), selected_meters: vec!["5시간".into(), "주간".into()], ..Options::new(Range::Cycle) };
+        let frame = |page: &Value| (page["frameStart"].as_f64().unwrap(), page["frameEnd"].as_f64().unwrap());
+        let span = |page: &Value| page["span"].as_str().unwrap().to_owned();
+        let five = (now - 3.0 * HOUR, now + 2.0 * HOUR);
+        let week = (now - 3.0 * DAY, now + 4.0 * DAY);
+
+        crate::i18n::set(crate::i18n::Lang::Ko);
+        // 기본: 첫 선택 5시간
+        let page = view(&points, &[], &accounts, &both, now);
+        assert_eq!(frame(&page), five);
+        assert_eq!((page["cycleMeter"].clone(), page["cycleLabel"].clone()), (json!("5시간"), json!("5시간 주기")));
+        assert!(span(&page).starts_with("5시간 주기 · 오늘"), "{}", span(&page));
+        // 주간을 기준으로: 두 계열 모두 주간 창의 같은 칸
+        let weekly = Options { cycle_meter: "주간".into(), ..both.clone() };
+        let page = view(&points, &[], &accounts, &weekly, now);
+        assert_eq!(frame(&page), week);
+        assert_eq!((page["cycleMeter"].clone(), page["cycleLabel"].clone()), (json!("주간"), json!("주간 주기")));
+        assert!(span(&page).starts_with("주간 주기 · "), "{}", span(&page));
+        assert_eq!(page["series"][0]["samples"].as_array().unwrap().len(), page["series"][1]["samples"].as_array().unwrap().len());
+        assert!(page["series"][1]["samples"].as_array().unwrap().iter().any(|s| s["has"] == true), "주간 계열 값이 주간 창 안에");
+        // 고르지 않은 그래프가 기준이면 첫 선택
+        let stale = Options { cycle_meter: "Fable 주간".into(), ..both.clone() };
+        let page = view(&points, &[], &accounts, &stale, now);
+        assert_eq!((frame(&page), page["cycleMeter"].clone()), (five, json!("5시간")));
+        // 하나만 보면 기준 이름 없음, 기간 글자는 그대로 이번 주기
+        let single = Options { selected_meters: vec!["주간".into()], meter: "주간".into(), cycle_meter: "5시간".into(), ..Options::new(Range::Cycle) };
+        let page = view(&points, &[], &accounts, &single, now);
+        assert_eq!((frame(&page), page["cycleMeter"].clone(), page["cycleLabel"].clone()), (week, json!("주간"), json!("")));
+        assert!(span(&page).starts_with("이번 주기 · "), "{}", span(&page));
+        // 다른 기간에서도 기준 이름은 보내고 (기간 칸 글자), 기간 글자는 바꾸지 않음
+        let day = view(&points, &[], &accounts, &Options { range: Range::Day, ..weekly.clone() }, now);
+        assert_eq!(day["cycleLabel"], "주간 주기");
+        assert!(!span(&day).contains("주기"), "{}", span(&day));
+        // 창이 끝난 뒤에는 지난 주기
+        let later = now + 5.0 * DAY;
+        let ended = view(&points, &[], &accounts, &weekly, later);
+        assert_eq!(frame(&ended), week);
+        assert!(span(&ended).starts_with("지난 주간 주기 · "), "{}", span(&ended));
+    }
+
+    #[test]
+    fn current_cycle_meter_labels_in_english() {
+        let now = noon() + HOUR;
+        let accounts = [account("claude-1", "claude", "")];
+        let points = vec![
+            pt(now - HOUR, "claude-1", "주간", 0.38, Some(now + 4.0 * DAY)),
+            pt(now - HOUR, "claude-1", "Fable 주간", 0.15, Some(now + 4.0 * DAY)),
+            pt(now - 10.0 * MINUTE, "claude-1", "5시간", 0.62, Some(now + 2.0 * HOUR)),
+        ];
+        let all = Options { selected_meters: vec!["5시간".into(), "주간".into(), "Fable 주간".into()], ..Options::new(Range::Cycle) };
+        crate::i18n::set(crate::i18n::Lang::En);
+        let label = |meter: &str, at: f64| {
+            let page = view(&points, &[], &accounts, &Options { cycle_meter: meter.into(), ..all.clone() }, at);
+            (page["cycleLabel"].as_str().unwrap().to_owned(), page["span"].as_str().unwrap().to_owned())
+        };
+        let (five, span) = label("5시간", now);
+        assert_eq!(five, "5-hour cycle");
+        assert!(span.starts_with("5-hour cycle · Today"), "{span}");
+        let (weekly, span) = label("주간", now);
+        assert_eq!(weekly, "Weekly cycle");
+        assert!(span.starts_with("Weekly cycle · "), "{span}");
+        let (fable, _) = label("Fable 주간", now);
+        assert_eq!(fable, "Fable weekly cycle");
+        // 끝난 주기: 한 낱말 이름만 소문자
+        assert!(label("주간", now + 5.0 * DAY).1.starts_with("Last weekly cycle · "));
+        assert!(label("Fable 주간", now + 5.0 * DAY).1.starts_with("Last Fable weekly cycle · "));
+        crate::i18n::set(crate::i18n::Lang::Ko);
+        assert_eq!(lower_word("5-hour cycle"), "5-hour cycle");
     }
 
     #[test]

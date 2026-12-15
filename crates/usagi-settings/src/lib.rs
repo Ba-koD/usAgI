@@ -218,19 +218,10 @@ fn wire_actions(view: &SettingsView) {
     });
     actions.on_pref(|key, value| {
         let key = key.as_str();
-        let value = match key {
-            // 갱신 주기(분): 미리 정한 값이나 직접 입력한 값. 화면 위젯 크기·불투명도(%)
-            "refresh" | "screenWidgetSize" | "screenWidgetOpacity" => value.parse::<f64>().ok().filter(|m| m.is_finite()).map(|m| json!(m)),
-            "monitor" | "side" | "basis" | "theme" | "logo" | "locale" | "widgetView" | "screenWidgetView" | "screenWidgetBack" => Some(json!(value.as_str())),
-            // 기록 페이지 보기: 기간, 계정, 그래프 이름, 겹쳐 볼 그래프 켜고 끄기, 사용량·남은 양, 직접 지정 기간, 보관 기간 (마일스톤 켜고 끄기는 참·거짓)
-            "historyRange" | "historyAccount" | "historyMeter" | "historyMeterToggle" | "historyBasis" | "historySpan" | "historyRetention" => Some(json!(value.as_str())),
-            // 화면 위젯을 처음 위치로
-            "screenWidgetAt" => Some(Value::Null),
-            _ => value.parse::<bool>().ok().map(Value::Bool),
-        };
+        let value = pref_value(key, &value);
         if let Some(value) = value {
-            // 기간을 직접 바꾸면 (기간 고르기·직접 지정 고르기·주기 줄) 확대 전 기간은 잊음
-            if matches!(key, "historyRange" | "historySpan") {
+            // 기간을 직접 바꾸면 (기간 고르기·직접 지정 고르기·주기 줄·이번 주기 기준) 확대 전 기간은 잊음
+            if matches!(key, "historyRange" | "historySpan" | "historyCycleMeter") {
                 view_state::ZOOM_BACK.set(None);
             }
             send(json!({"cmd":"pref","key":key,"value":value}));
@@ -645,15 +636,42 @@ pub fn run() -> Result<(), slint::PlatformError> {
     slint::run_event_loop()
 }
 
+/// 설정 창 고르기 값을 본체 pref 값으로: 숫자·글자·참거짓 (모르는 글자 키는 참거짓으로 읽어 맞지 않으면 보내지 않음)
+fn pref_value(key: &str, value: &str) -> Option<Value> {
+    match key {
+        // 갱신 주기(분): 미리 정한 값이나 직접 입력한 값. 화면 위젯 크기·불투명도(%)
+        "refresh" | "screenWidgetSize" | "screenWidgetOpacity" => value.parse::<f64>().ok().filter(|m| m.is_finite()).map(|m| json!(m)),
+        "monitor" | "side" | "basis" | "theme" | "logo" | "locale" | "widgetView" | "screenWidgetView" | "screenWidgetBack" => Some(json!(value)),
+        // 기록 페이지 보기: 기간, 계정, 그래프 이름, 겹쳐 볼 그래프 켜고 끄기, 이번 주기의 기준 그래프, 사용량·남은 양, 직접 지정 기간,
+        // 보관 기간 (마일스톤 켜고 끄기는 참·거짓)
+        "historyRange" | "historyAccount" | "historyMeter" | "historyMeterToggle" | "historyCycleMeter" | "historyBasis" | "historySpan" | "historyRetention" => Some(json!(value)),
+        // 화면 위젯을 처음 위치로
+        "screenWidgetAt" => Some(Value::Null),
+        _ => value.parse::<bool>().ok().map(Value::Bool),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{contains_ci, span_value, unzoom_message, zoom_back_after, zoom_span, HistoryFrame, RangeKey, ZoomBack};
+    use super::{contains_ci, pref_value, span_value, unzoom_message, zoom_back_after, zoom_span, HistoryFrame, RangeKey, ZoomBack};
     use serde_json::json;
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::platform::{Platform, PlatformError, WindowAdapter};
     use slint::ComponentHandle;
     use std::rc::Rc;
     use usagi_core::time::{self, HOUR};
+
+    /// 기록 페이지의 글자 값 설정은 글자 그대로 보냄 (참거짓으로 읽으면 보내지 않고 사라짐)
+    #[test]
+    fn history_text_prefs_reach_the_host_as_text() {
+        for key in ["historyRange", "historyAccount", "historyMeter", "historyMeterToggle", "historyCycleMeter", "historyBasis", "historySpan", "historyRetention"] {
+            assert_eq!(pref_value(key, "주간"), Some(json!("주간")), "{key}");
+        }
+        assert_eq!(pref_value("historyMsReset", "false"), Some(json!(false)));
+        assert_eq!(pref_value("historyMsReset", "주간"), None, "참거짓 키에 글자는 보내지 않음");
+        assert_eq!(pref_value("refresh", "2.5"), Some(json!(2.5)));
+        assert_eq!(pref_value("refresh", "NaN"), None);
+    }
 
     fn headless_settings() -> (super::SettingsView, Rc<MinimalSoftwareWindow>) {
         struct Headless(Rc<MinimalSoftwareWindow>);
@@ -768,6 +786,35 @@ mod tests {
         assert!(tip.get_pinned());
         key(Key::Escape);
         assert_eq!(tip.get_id(), inactive);
+    }
+
+    /// 이번 주기 칸: 겹쳐 볼 때 기준 그래프의 주기 이름, 다시 누르면 다음 그래프 (끝이면 처음). 하나만 보면 이번 주기 그대로
+    #[test]
+    fn history_cycle_segment_names_the_basis_and_swaps_to_the_next_meter() {
+        let (view, window) = headless_settings();
+        view.set_page(1);
+        let state = |selected: &[&str], cycle: &str, label: &str| json!({"prefs": {"history": true}, "history": {
+            "enabled": true, "range": "cycle", "account": "claude-1", "provider": "claude", "hasData": true,
+            "accounts": [{"id": "claude-1", "name": "Claude", "provider": "claude", "has": true}],
+            "meters": [{"key": "5시간", "label": "5시간"}, {"key": "주간", "label": "주간"}, {"key": "Fable 주간", "label": "Fable 주간"}],
+            "selectedMeters": selected,
+            "series": selected.iter().enumerate().map(|(i, key)| json!({"key": key, "label": key, "colorIndex": i, "samples": [{"has": true, "peak": 10}]})).collect::<Vec<_>>(),
+            "cycleMeter": cycle, "cycleLabel": label,
+        }});
+        let g = view.global::<super::History>();
+        let check = |selected: &[&str], cycle: &str, label: &str, expected: (&str, i32, &str)| {
+            super::view_state::apply(&view, &state(selected, cycle, label));
+            assert_eq!((g.get_cycle_label().as_str(), g.get_cycle_index(), g.invoke_next_cycle_meter().as_str()), expected, "{selected:?} {cycle}");
+            window.set_size(slint::PhysicalSize::new(640, 700));
+            let mut pixels = vec![slint::Rgb8Pixel::new(0, 0, 0); 640 * 700];
+            window.request_redraw();
+            window.draw_if_needed(|renderer| { renderer.render(&mut pixels, 640); });
+        };
+        check(&["5시간", "주간"], "5시간", "5시간 주기", ("5시간 주기", 0, "주간"));
+        check(&["5시간", "주간"], "주간", "주간 주기", ("주간 주기", 1, "5시간"));
+        check(&["5시간", "주간"], "주간", "Weekly cycle", ("Weekly cycle", 1, "5시간"));
+        check(&["5시간", "주간", "Fable 주간"], "Fable 주간", "Fable 주간 주기", ("Fable 주간 주기", 2, "5시간"));
+        check(&["주간"], "주간", "", ("", -1, ""));
     }
 
     fn seoul(y: i32, m: u32, d: u32, h: u32, mi: u32) -> f64 {

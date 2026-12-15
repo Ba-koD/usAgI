@@ -374,7 +374,7 @@ Get-Content "$env:USERPROFILE\.usagi\update-signing.key" -Raw | gh secret set UP
 
 기록 화면의 선택: 활성 계정에 대해 `prefs.historyMeters` 문자열 배열에 저장. `historyMeterToggle` 명령은 하나 이상 남기면서 그래프를 선택·해제하고 표시 순서로 정렬. 기존 `prefs.historyMeter`는 첫 선택을 가리킴. 이전 `historyMeter` 명령은 단일 선택으로 변경, 계정 변경 시 선택 초기화.
 
-기록 JSON: 기존 단일 그래프 필드와 `selectedMeters`·`series` 제공. `series`의 각 항목은 `key`, `label`, `colorIndex`, `samples`, `drops`, `hits`, `peakAt`, `peakVal` 포함. 모든 선택 그래프는 같은 `frameStart`·`frameEnd`와 샘플 칸을 공유. 이번 주기는 첫 선택의 창, 전체 기간은 선택 그래프 중 가장 오래된 기록 기준. 맨 위의 단일 그래프 필드는 첫 선택의 값으로 유지. 여러 그래프 선택 시 알림선·마일스톤·KPI·최근 주기를 합치고 `meter`·`colorIndex`로 출처 표시. 계정 단위 리필·쿠폰·크레딧 마일스톤은 한 번만 표시하고 리셋만 그래프별로 표시.
+기록 JSON: 기존 단일 그래프 필드와 `selectedMeters`·`series` 제공. `series`의 각 항목은 `key`, `label`, `colorIndex`, `samples`, `drops`, `hits`, `peakAt`, `peakVal` 포함. 모든 선택 그래프는 같은 `frameStart`·`frameEnd`와 샘플 칸을 공유. 이번 주기는 기준 그래프(`historyCycleMeter`, 고른 그래프가 아니면 첫 선택)의 창, 전체 기간은 선택 그래프 중 가장 오래된 기록 기준. `cycleMeter`는 실제 기준 그래프 키, `cycleLabel`은 여러 그래프일 때 기간 칸 글자(`5시간 주기`·`Weekly cycle`, 하나면 ""). 여러 그래프의 이번 주기 `span`은 `cycleLabel`로 시작. `historyCycleMeter` pref는 고른 그래프 키만 받고 기간을 `cycle`로 바꿈, 계정 변경·일반 초기화 때 삭제. 맨 위의 단일 그래프 필드는 첫 선택의 값으로 유지. 여러 그래프 선택 시 알림선·마일스톤·KPI·최근 주기를 합치고 `meter`·`colorIndex`로 출처 표시. 계정 단위 리필·쿠폰·크레딧 마일스톤은 한 번만 표시하고 리셋만 그래프별로 표시.
 
 ## 소프트웨어 렌더러 사본
 
