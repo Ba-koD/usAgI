@@ -2243,3 +2243,27 @@ msgstr "Time remaining"
 msgctxt "SubscriptionChip"
 msgid "만료 시각 {} · 남은 기간 {}"
 msgstr "Expires at {} · Time remaining {}"
+
+msgctxt "SettingsView"
+msgid "설치할 버전"
+msgstr "Version to install"
+
+msgctxt "SettingsView"
+msgid "지금 v{}"
+msgstr "Now v{}"
+
+msgctxt "SettingsView"
+msgid "버전 고르기"
+msgstr "Choose a version"
+
+msgctxt "SettingsView"
+msgid "업데이트 확인 후 선택"
+msgstr "Check for updates first"
+
+msgctxt "SettingsView"
+msgid "설치"
+msgstr "Install"
+
+msgctxt "SettingsView"
+msgid "고른 버전 설치"
+msgstr "Install the chosen version"

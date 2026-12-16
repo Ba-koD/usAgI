@@ -69,7 +69,7 @@ static LATEST: Mutex<Option<Snapshot>> = Mutex::new(None);
 static UPDATE_EVENTS: Mutex<Vec<UpdateEvent>> = Mutex::new(Vec::new());
 
 enum UpdateEvent {
-    Checked(Result<Option<Release>, String>, bool),
+    Checked(Result<usagi_core::update::Checked, String>, bool),
     Downloaded(Release, Result<std::path::PathBuf, String>, bool),
 }
 

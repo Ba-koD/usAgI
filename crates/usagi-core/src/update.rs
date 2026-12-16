@@ -14,11 +14,20 @@ use std::io::{self, Read};
 mod download;
 pub use download::{check, check_with, download, fetch_text, REPO};
 
+/// 업데이트 확인 결과
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Checked {
+    /// 지금보다 새 버전 중 받을 수 있는 가장 새 버전
+    pub newest: Option<Release>,
+    /// 골라 설치할 수 있는 버전 (지금 버전 제외, 새 버전부터). 목록을 받지 못했으면 비어 있음
+    pub choices: Vec<Release>,
+}
+
 pub const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
 /// 릴리스 정보(`releases/latest`, 베타 포함이면 최근 릴리스 목록) 응답 크기 한도. 실제 응답은 수십 KB
 pub const MAX_RELEASE_JSON_BYTES: u64 = 1024 * 1024;
-/// 베타 포함일 때 확인하는 최근 릴리스 수
-pub const RELEASES_PER_PAGE: u32 = 10;
+/// 확인하는 최근 릴리스 수 (베타 포함 새 버전 확인, 골라 설치할 버전 목록)
+pub const RELEASES_PER_PAGE: u32 = 20;
 
 /// 설정 키: 베타(미리보기) 릴리스도 업데이트로 받음
 pub const BETA_PREF: &str = "betaUpdates";
@@ -169,7 +178,7 @@ pub fn latest_api(repo: &str) -> String {
     format!("https://api.github.com/repos/{repo}/releases/latest")
 }
 
-/// 최근 릴리스 목록 API 주소 (베타 포함 확인: 초안 제외, 만든 순서로 [`RELEASES_PER_PAGE`]개)
+/// 최근 릴리스 목록 API 주소 (베타 포함 확인·버전 목록: 초안 제외, 만든 순서로 [`RELEASES_PER_PAGE`]개)
 pub fn releases_api(repo: &str) -> String {
     format!("https://api.github.com/repos/{repo}/releases?per_page={RELEASES_PER_PAGE}")
 }
@@ -306,6 +315,58 @@ pub fn parse_releases_with(
     }
 }
 
+pub fn parse_choices(body: &[u8], current: &str, repo: &str, asset: &str, include_prerelease: bool) -> Result<Vec<Release>, String> {
+    parse_choices_with(body, current, repo, asset, signing_key().is_some(), include_prerelease)
+}
+
+/// 릴리스 목록에서 골라 설치할 수 있는 버전: 초안·원하지 않는 베타·지금 버전을 빼고, 이 플랫폼 파일과 검증 정보
+/// (공개 키가 있는 빌드는 서명도)가 있는 릴리스만. 받을 수 없는 릴리스는 오류 없이 뺌. 새 버전부터, 같은 버전은 하나만
+pub fn parse_choices_with(
+    body: &[u8],
+    current: &str,
+    repo: &str,
+    asset: &str,
+    require_signature: bool,
+    include_prerelease: bool,
+) -> Result<Vec<Release>, String> {
+    let list = release_json(body)?;
+    let list = list.as_array().ok_or_else(unreadable_release)?;
+    let current = version::clean(current);
+    let mut choices: Vec<Release> = list
+        .iter()
+        .filter_map(|item| {
+            parse_release_if(item, repo, asset, require_signature, include_prerelease, |tag| {
+                let tag = version::clean(tag);
+                tag != current && (version::is_newer(&tag, &current) || version::is_newer(&current, &tag))
+            })
+            .ok()
+            .flatten()
+        })
+        .collect();
+    choices.sort_by(|a, b| newest_first(&a.version, &b.version));
+    choices.dedup_by(|a, b| a.version == b.version);
+    Ok(choices)
+}
+
+/// 버전 정렬: 새 버전이 앞
+fn newest_first(a: &str, b: &str) -> std::cmp::Ordering {
+    if version::is_newer(a, b) {
+        std::cmp::Ordering::Less
+    } else if version::is_newer(b, a) {
+        std::cmp::Ordering::Greater
+    } else {
+        std::cmp::Ordering::Equal
+    }
+}
+
+/// 이 버전이 지금 계정의 공급자를 모두 불러오는지. 예전 버전은 모르는 공급자의 계정을 불러올 때 버리고
+/// 그대로 저장하므로, 아니면 설치할 버전 목록에서 뺌 ([`crate::engine::ProviderId::since`])
+pub fn keeps_accounts<'a>(version: &str, providers: impl IntoIterator<Item = &'a str>) -> bool {
+    providers.into_iter().all(|provider| {
+        crate::engine::ProviderId::from_key(provider).is_none_or(|id| !version::is_newer(id.since(), version))
+    })
+}
+
 fn unreadable_release() -> String {
     crate::tr!("릴리스 정보 읽기 실패", "Failed to read the release info").into()
 }
@@ -332,6 +393,18 @@ fn parse_release(
     require_signature: bool,
     include_prerelease: bool,
 ) -> Result<Option<Release>, String> {
+    parse_release_if(v, repo, asset, require_signature, include_prerelease, |tag| version::is_newer(tag, current))
+}
+
+/// [`parse_release`]와 같되 어떤 버전을 볼지(`wanted`, 태그)를 고름. 보지 않는 버전은 None
+fn parse_release_if(
+    v: &Value,
+    repo: &str,
+    asset: &str,
+    require_signature: bool,
+    include_prerelease: bool,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<Option<Release>, String> {
     if v.get("draft").and_then(Value::as_bool) == Some(true) {
         return Ok(None);
     }
@@ -346,7 +419,7 @@ fn parse_release(
     if !tag.is_empty() && !safe_version(&version) {
         return Err(crate::tr!("릴리스 버전 형식 오류", "Invalid release version format").into());
     }
-    if !version::is_newer(tag, current) {
+    if !wanted(tag) {
         return Ok(None);
     }
     let assets = v.get("assets").and_then(|a| a.as_array()).map(Vec::as_slice).unwrap_or_default();
@@ -495,9 +568,73 @@ mod tests {
         parse_releases_with(&body, current, "o/r", "usagi.exe", true, beta).map(|r| r.map(|r| r.version))
     }
 
+    fn choices(list: &[Value], current: &str, beta: bool) -> Vec<String> {
+        let body = serde_json::to_vec(list).unwrap();
+        parse_choices_with(&body, current, "o/r", "usagi.exe", true, beta).unwrap().into_iter().map(|r| r.version).collect()
+    }
+
+    #[test]
+    fn version_choices_list_installable_releases_newest_first() {
+        let list = [
+            listed("0.9.0-beta.2", true), listed("0.8.1", false), listed("0.9.0-beta.1", true),
+            listed("0.10.0-beta.1", true), listed("0.8.0", false), listed("0.8.1", false),
+        ];
+        // 지금 버전은 빼고, 새 버전(0.10.0-beta.1)과 이전 버전 모두, 새 버전부터, 같은 버전은 하나
+        assert_eq!(choices(&list, "0.9.0-beta.2", true), ["0.10.0-beta.1", "0.9.0-beta.1", "0.8.1", "0.8.0"]);
+        // 베타를 받지 않으면 정식 버전만 (지금이 베타여도)
+        assert_eq!(choices(&list, "0.9.0-beta.2", false), ["0.8.1", "0.8.0"]);
+        assert_eq!(choices(&list, "0.8.1", false), ["0.8.0"]);
+        // 초안, 서명·체크섬·파일이 없는 릴리스, 다른 저장소 주소, 읽을 수 없는 태그는 오류 없이 뺌
+        let mut draft = listed("0.7.0", false);
+        draft["draft"] = Value::Bool(true);
+        let mut unsigned = listed("0.6.9", false);
+        unsigned["assets"].as_array_mut().unwrap().retain(|a| !a["name"].as_str().unwrap().ends_with(".minisig"));
+        let mut no_file = listed("0.6.8", false);
+        no_file["assets"].as_array_mut().unwrap().retain(|a| a["name"] != "usagi.exe");
+        let mut elsewhere = listed("0.6.7", false);
+        elsewhere["assets"][0]["browser_download_url"] = Value::from("https://evil.example/v0.6.7/usagi.exe");
+        let mut bad_tag = listed("0.6.6", false);
+        bad_tag["tag_name"] = Value::from("v0.6.6/../x");
+        let mut no_tag = listed("0.6.5", false);
+        no_tag["tag_name"] = Value::from("");
+        let broken = [draft, unsigned, no_file, elsewhere, bad_tag, no_tag, listed("0.6.4", false)];
+        assert_eq!(choices(&broken, "0.9.0", false), ["0.6.4"]);
+        // 골라 받는 릴리스의 주소·검증 정보도 그 릴리스의 것
+        let body = serde_json::to_vec(&list).unwrap();
+        let picked = parse_choices_with(&body, "0.9.0-beta.2", "o/r", "usagi.exe", true, true).unwrap();
+        let old = picked.iter().find(|r| r.version == "0.8.0").unwrap();
+        assert!(old.asset_url.ends_with("/v0.8.0/usagi.exe") && !old.prerelease);
+        assert!(matches!(&old.verification, Verification::Attachments { sig_url: Some(url), .. } if url.ends_with("/v0.8.0/usagi.exe.minisig")));
+        assert!(parse_choices_with(b"{}", "0.9.0", "o/r", "usagi.exe", true, true).is_err(), "목록이 아닌 응답");
+    }
+
+    /// 공급자마다 그 계정을 불러오는 첫 버전 (새 공급자는 여기에 값을 정해야 함)
+    #[test]
+    fn version_choices_keep_every_providers_accounts() {
+        use crate::engine::ProviderId;
+        for id in ProviderId::ALL {
+            let (first, before) = match id {
+                ProviderId::Claude | ProviderId::Codex => ("0.3.1", "0.3.0"),
+                ProviderId::Antigravity => ("0.6.0", "0.5.1"),
+                ProviderId::Copilot | ProviderId::Cursor | ProviderId::Grok | ProviderId::Gemini => ("0.9.0-beta.1", "0.8.1"),
+                ProviderId::Windsurf | ProviderId::JetBrains | ProviderId::Kiro | ProviderId::OpenRouter
+                | ProviderId::DeepSeek | ProviderId::Kimi | ProviderId::Zai => ("0.9.0-beta.3", "0.9.0-beta.2"),
+            };
+            assert_eq!(id.since(), first, "{id:?}");
+            assert!(keeps_accounts(first, [id.key()]), "{id:?} {first}");
+            assert!(keeps_accounts("1.0.0", [id.key()]), "{id:?}");
+            assert!(!keeps_accounts(before, [id.key()]), "{id:?} {before}");
+        }
+        // 계정 여럿: 가장 늦게 생긴 공급자를 따름. 모르는 공급자 글자는 막지 않음 (불러오지도 않음)
+        assert!(keeps_accounts("0.8.1", ["claude", "codex", "antigravity"]));
+        assert!(!keeps_accounts("0.8.1", ["claude", "kiro"]));
+        assert!(keeps_accounts("0.8.1", ["claude", "future-provider"]));
+        assert!(keeps_accounts("0.1.0", []));
+    }
+
     #[test]
     fn release_list_skips_betas_unless_beta_updates_are_on() {
-        assert_eq!(releases_api("o/r"), "https://api.github.com/repos/o/r/releases?per_page=10");
+        assert_eq!(releases_api("o/r"), "https://api.github.com/repos/o/r/releases?per_page=20");
         let list = [listed("0.9.0-beta.1", true), listed("0.8.1", false)];
         assert_eq!(pick(&list, "0.8.1", false), Ok(None), "더 새 베타가 있어도 끄면 받지 않음");
         assert_eq!(pick(&[listed("0.9.0-beta.1", true), listed("0.8.2", false)], "0.8.1", false), Ok(Some("0.8.2".into())));

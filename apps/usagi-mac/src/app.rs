@@ -49,7 +49,7 @@ pub enum UserEvent {
 const FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 
 pub enum UpdateEvent {
-    Checked(Result<Option<Release>, String>, bool),
+    Checked(Result<usagi_core::update::Checked, String>, bool),
     Downloaded(Release, Result<std::path::PathBuf, String>, bool),
 }
 

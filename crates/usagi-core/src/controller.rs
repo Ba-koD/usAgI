@@ -132,6 +132,8 @@ struct UpdateState {
     checking_beta: Option<bool>,
     /// 받기·설치 중에 베타 포함을 켬: 끝나면 바로 확인만 다시
     recheck_after_busy: bool,
+    /// 골라 설치할 수 있는 버전 (지난 확인의 릴리스 목록, 새 버전부터, 지금 버전 제외)
+    choices: Vec<Release>,
 }
 
 /// 받아 두고 검증한 새 버전 파일과 그 버전 (화면의 버전·변경 내용과 맞는지 확인용)
@@ -710,10 +712,12 @@ impl Controller {
             (None, Some(_), ..) => "ready",
             // 받기·적용이 실패하면 새 버전을 알고 있어도 오류를 보여 줌 (다시 시도 단추는 화면이 띄움)
             (None, None, _, Some(_)) => "error",
-            (None, None, Some(_), None) => "available",
+            // 골라 설치하려던 이전 버전은 새 버전이 아님
+            (None, None, Some(r), None) if crate::version::is_newer(&r.version, crate::VERSION) => "available",
             _ if u.checked_at.is_some() => "latest",
             _ => "idle",
         };
+        let (choices, hidden) = self.version_choices();
         json!({
             "status": status,
             "current": crate::VERSION,
@@ -727,6 +731,56 @@ impl Controller {
             "repo": self.platform.repo,
             "brew": self.platform.managed_update.is_some(),
             "managedHint": self.managed_hint(),
+            "choices": choices.iter().map(|r| self.choice_json(r)).collect::<Vec<_>>(),
+            "choicesNote": (hidden > 0).then(|| crate::tr!(
+                format!("지금 계정을 불러오지 못하는 이전 버전 {hidden}개 제외"),
+                format!("{hidden} older versions that can't load your current accounts are hidden")
+            )),
+        })
+    }
+
+    /// 골라 설치할 수 있는 버전과 뺀 개수: 지금 계정의 공급자를 모두 불러오는 버전만 ([`update::keeps_accounts`])
+    fn version_choices(&self) -> (Vec<&Release>, usize) {
+        let accounts = accounts::load(&self.notices.state);
+        let providers: Vec<&str> = accounts.iter().map(|a| a.provider.as_str()).collect();
+        let shown: Vec<&Release> = self.update.choices.iter()
+            .filter(|r| update::keeps_accounts(&r.version, providers.iter().copied()))
+            .collect();
+        let hidden = self.update.choices.len() - shown.len();
+        (shown, hidden)
+    }
+
+    /// 골라 설치하면 자동 업데이트를 끄는지: 알고 있는 가장 새 버전이 아니고 자동 업데이트가 켜져 있으면
+    /// (켜 두면 다음 확인에서 가장 새 버전으로 다시 바뀜)
+    fn choice_stops_auto_update(&self, version: &str) -> bool {
+        let newest = self.update.choices.first().is_some_and(|r| r.version == version)
+            && crate::version::is_newer(version, crate::VERSION);
+        !newest && self.auto_update()
+    }
+
+    /// 버전 선택 상자의 한 줄과 설치 확인 창 글자
+    fn choice_json(&self, r: &Release) -> Value {
+        let v = &r.version;
+        let label = if r.prerelease { crate::tr!(format!("v{v} · 베타"), format!("v{v} · beta")) } else { format!("v{v}") };
+        let mut detail = Vec::new();
+        if crate::version::is_newer(crate::VERSION, v) {
+            detail.push(crate::tr!(
+                format!("지금 버전(v{})보다 이전 버전. 그 버전에 없는 기능과 설정은 쓸 수 없음.", crate::VERSION),
+                format!("This is older than the current version (v{}). Features and settings it lacks won't be available.", crate::VERSION)
+            ));
+        }
+        if self.choice_stops_auto_update(v) {
+            detail.push(crate::tr!(
+                "설치하면 자동 업데이트 끔. 다시 켜면 최신 버전으로 업데이트.",
+                "Installing turns off automatic updates. Turn them back on to return to the latest version."
+            ).to_string());
+        }
+        detail.push(crate::tr!("설치 후 usAgI 다시 시작.", "usAgI restarts after installing.").to_string());
+        json!({
+            "version": v,
+            "label": label,
+            "title": crate::tr!(format!("v{v} 설치 확인"), format!("Install v{v}?")),
+            "detail": detail.join(" "),
         })
     }
 
@@ -974,6 +1028,8 @@ impl Controller {
             }
             "checkUpdate" => fx.extend(self.check_update(true)),
             "installUpdate" => fx.extend(self.install_update()),
+            // 고른 버전 설치 (설치 확인 창에서): 지난 확인의 버전 목록에 있는 버전만
+            "installVersion" => return self.install_version(&id),
             "openRelease" => {
                 let url = self
                     .update
@@ -2078,6 +2134,7 @@ impl Controller {
         if !on {
             // 베타(태그나 GitHub 표시)인 새 버전과 받아 둔 파일만 잊음. 정식 새 버전은 그대로
             u.recheck_after_busy = false;
+            u.choices.retain(|r| !r.prerelease);
             if u.staged.as_ref().is_some_and(|s| s.prerelease) {
                 u.staged = None;
                 u.manual_install = false;
@@ -2149,6 +2206,30 @@ impl Controller {
         self.download_update(true)
     }
 
+    /// 고른 버전 받아 바로 설치. 지난 확인의 목록에 있고 지금 계정을 모두 불러오는 버전만 (화면이 보낸 글자를 그대로 받지 않음).
+    /// 가장 새 버전이 아니면 먼저 자동 업데이트를 끄고 저장 (확인 창이 알림). 저장하지 못하면 설치하지 않음
+    fn install_version(&mut self, version: &str) -> Vec<Effect> {
+        if self.mock_updates || self.update.busy.is_some() || self.platform.managed_update.is_some() {
+            return vec![Effect::Push];
+        }
+        let Some(release) = self.version_choices().0.into_iter().find(|r| r.version == version).cloned() else {
+            return vec![Effect::Push];
+        };
+        let mut fx = Vec::new();
+        if self.choice_stops_auto_update(version) {
+            fx.extend(self.set_pref("autoUpdate", json!(false)));
+            if self.auto_update() {
+                fx.push(Effect::Push);
+                return fx;
+            }
+        }
+        // 지금 업데이트와 같은 길: 받아 둔 파일이 고른 버전이면 바로 설치, 다른 버전이면 버리고 고른 버전을 받아 설치
+        self.update.latest = Some(release);
+        fx.extend(self.install_update());
+        fx.push(Effect::Push);
+        fx
+    }
+
     fn apply_staged_when_ready(&mut self, from_button: bool) -> Option<Effect> {
         if self.mock_updates {
             return None;
@@ -2200,7 +2281,7 @@ impl Controller {
 
     /// 업데이트 확인 결과 (manual = 사용자가 눌러서 확인).
     /// 직접 확인은 받지 않고 알리지도 않음: 설정 창이 새 버전과 지금 업데이트 단추를 보여 줌
-    pub fn update_checked(&mut self, result: Result<Option<Release>, String>, manual: bool) -> Vec<Effect> {
+    pub fn update_checked(&mut self, result: Result<update::Checked, String>, manual: bool) -> Vec<Effect> {
         let now = time::now();
         self.update.busy = None;
         // 확인하는 동안 베타 포함이 바뀜: 결과를 버리고 바뀐 설정으로 다시 확인 (받지 않고 확인만)
@@ -2209,9 +2290,15 @@ impl Controller {
         }
         self.update.checked_at = Some(now);
         self.update.install_failed = false;
-        // 끈 베타(태그나 GitHub 표시)는 새 버전으로 보지 않음
+        // 끈 베타(태그나 GitHub 표시)는 새 버전으로도, 골라 설치할 버전으로도 보지 않음. 목록을 받지 못했으면 지난 목록 유지
         let beta = self.beta_updates();
-        let result = result.map(|found| found.filter(|rel| beta || !rel.prerelease));
+        let choices = &mut self.update.choices;
+        let result = result.map(|checked| {
+            if !checked.choices.is_empty() {
+                *choices = checked.choices.into_iter().filter(|rel| beta || !rel.prerelease).collect();
+            }
+            checked.newest.filter(|rel| beta || !rel.prerelease)
+        });
         let mut fx = Vec::new();
         match result {
             Ok(Some(rel)) => {
@@ -2836,6 +2923,25 @@ mod tests {
     /// 태그는 정식 모양이지만 GitHub에 미리보기로 표시된 릴리스
     fn flagged(v: &str) -> Release {
         Release { prerelease: true, ..rel(v) }
+    }
+
+    /// 확인 결과: 새 버전만 (버전 목록은 받지 못함)
+    fn found(r: Release) -> update::Checked {
+        update::Checked { newest: Some(r), choices: Vec::new() }
+    }
+
+    /// 직접 확인 결과: 새 버전 없이 골라 설치할 버전 목록만 (새 버전부터)
+    fn listed(c: &mut Controller, versions: &[&str]) -> Vec<Effect> {
+        let choices = versions.iter().map(|v| rel(v)).collect();
+        c.update_checked(Ok(update::Checked { newest: None, choices }), true)
+    }
+
+    fn choice_rows(c: &Controller) -> Vec<(String, String, String, String)> {
+        let state = c.settings_state(&HostInfo::default());
+        state["update"]["choices"].as_array().unwrap().iter().map(|row| {
+            let text = |k: &str| row[k].as_str().unwrap().to_string();
+            (text("version"), text("label"), text("title"), text("detail"))
+        }).collect()
     }
 
     fn staged(path: &str, release: &Release) -> Option<Staged> {
@@ -3825,7 +3931,7 @@ mod tests {
     #[test]
     fn auto_update_downloads_then_waits_for_settings_to_close() {
         let mut c = ctl("windows", None);
-        let fx = c.update_checked(Ok(Some(rel("9.0.0"))), false);
+        let fx = c.update_checked(Ok(found(rel("9.0.0"))), false);
         assert!(fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { install: true, .. })));
         c.settings_opened();
         let fx = c.update_downloaded(rel("9.0.0"), Ok(PathBuf::from("new")), true);
@@ -3843,7 +3949,7 @@ mod tests {
         c.settings_opened();
         let beta = c.beta_updates();
         assert!(ipc(&mut c, json!({"cmd": "checkUpdate"})).contains(&Effect::CheckUpdate { manual: true, beta }));
-        let fx = c.update_checked(Ok(Some(rel("9.0.0"))), true);
+        let fx = c.update_checked(Ok(found(rel("9.0.0"))), true);
         assert!(!fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { .. } | Effect::Notify(..))));
         let st = c.settings_state(&HostInfo::default());
         assert_eq!(st["update"]["status"], "available");
@@ -3854,6 +3960,146 @@ mod tests {
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "downloading");
         let fx = c.update_downloaded(rel("9.0.0"), Ok(PathBuf::from("new")), true);
         assert!(fx.contains(&Effect::ApplyUpdate(PathBuf::from("new"))), "단추로 받았으면 설정 창이 열려 있어도 바로 설치");
+    }
+
+    /// 버전 선택 상자: 새 버전부터, 베타 표시, 설치 확인 창 글자 (이전 버전·자동 업데이트 끔·다시 시작). 한국어
+    #[test]
+    fn version_choices_reach_settings_with_confirm_text_in_korean() {
+        let mut c = ctl("windows", None);
+        pref(&mut c, "locale", json!("ko"));
+        pref(&mut c, "betaUpdates", json!(true));
+        listed(&mut c, &["9.0.0", "0.9.0-beta.1", "0.8.1"]);
+        let cur = crate::VERSION;
+        let older = format!("지금 버전(v{cur})보다 이전 버전. 그 버전에 없는 기능과 설정은 쓸 수 없음. 설치하면 자동 업데이트 끔. 다시 켜면 최신 버전으로 업데이트. 설치 후 usAgI 다시 시작.");
+        let row = |v: &str, label: &str, detail: &str| (v.to_string(), label.to_string(), format!("v{v} 설치 확인"), detail.to_string());
+        assert_eq!(choice_rows(&c), vec![
+            row("9.0.0", "v9.0.0", "설치 후 usAgI 다시 시작."),
+            row("0.9.0-beta.1", "v0.9.0-beta.1 · 베타", &older),
+            row("0.8.1", "v0.8.1", &older),
+        ]);
+        assert!(c.settings_state(&HostInfo::default())["update"]["choicesNote"].is_null());
+        // 자동 업데이트가 꺼져 있으면 끈다는 안내 없음
+        pref(&mut c, "autoUpdate", json!(false));
+        assert_eq!(choice_rows(&c)[2].3, format!("지금 버전(v{cur})보다 이전 버전. 그 버전에 없는 기능과 설정은 쓸 수 없음. 설치 후 usAgI 다시 시작."));
+        // 지금 계정을 불러오지 못하는 이전 버전은 빼고 개수 안내 (Kiro는 0.9.0-beta.3부터)
+        let kiro = Account {
+            id: "kiro-1".into(), provider: "kiro".into(), dir: "fake-kiro".into(), label: String::new(), show: true, chain: None,
+            revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None,
+        };
+        accounts::save(&mut c.notices.state, &[kiro]).unwrap();
+        assert_eq!(choice_rows(&c).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["9.0.0"]);
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["choicesNote"], "지금 계정을 불러오지 못하는 이전 버전 2개 제외");
+        // 베타를 끄면 베타는 목록에서도 빠짐
+        accounts::save(&mut c.notices.state, &[]).unwrap();
+        pref(&mut c, "betaUpdates", json!(false));
+        assert_eq!(choice_rows(&c).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["9.0.0", "0.8.1"]);
+    }
+
+    /// 같은 상자와 확인 창의 영어
+    #[test]
+    fn version_choices_reach_settings_with_confirm_text_in_english() {
+        let mut c = ctl("windows", None);
+        pref(&mut c, "locale", json!("en"));
+        pref(&mut c, "betaUpdates", json!(true));
+        listed(&mut c, &["9.0.0", "0.9.0-beta.1"]);
+        let cur = crate::VERSION;
+        assert_eq!(choice_rows(&c), vec![
+            ("9.0.0".into(), "v9.0.0".into(), "Install v9.0.0?".into(), "usAgI restarts after installing.".into()),
+            ("0.9.0-beta.1".into(), "v0.9.0-beta.1 · beta".into(), "Install v0.9.0-beta.1?".into(), format!(
+                "This is older than the current version (v{cur}). Features and settings it lacks won't be available. \
+                 Installing turns off automatic updates. Turn them back on to return to the latest version. usAgI restarts after installing."
+            )),
+        ]);
+        let kiro = Account {
+            id: "kiro-1".into(), provider: "kiro".into(), dir: "fake-kiro".into(), label: String::new(), show: true, chain: None,
+            revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None,
+        };
+        accounts::save(&mut c.notices.state, &[kiro]).unwrap();
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["choicesNote"], "1 older versions that can't load your current accounts are hidden");
+    }
+
+    /// 고른 버전 설치: 목록에 있는 버전만, 가장 새 버전이 아니면 자동 업데이트를 끄고 저장한 뒤 받아 바로 설치
+    #[test]
+    fn install_version_downloads_the_picked_release_and_stops_auto_update_for_older_ones() {
+        let mut c = ctl("windows", None);
+        c.settings_opened();
+        pref(&mut c, "betaUpdates", json!(true));
+        listed(&mut c, &["9.0.0", "0.9.0-beta.1", "0.8.1"]);
+        let downloads = |fx: &[Effect]| fx.iter().filter_map(|e| match e {
+            Effect::DownloadUpdate { release, install: true } => Some(release.version.clone()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        // 목록에 없는 버전, 화면이 보낸 아무 글자는 받지 않음
+        for bad in ["1.2.3", "", "../x", "v0.8.1"] {
+            let fx = ipc(&mut c, json!({"cmd": "installVersion", "id": bad}));
+            assert!(downloads(&fx).is_empty(), "{bad}");
+        }
+        assert!(c.auto_update());
+        // 이전 버전: 자동 업데이트를 끄고 저장, 받은 뒤 같은 버전이면 설정 창이 열려 있어도 바로 설치
+        let fx = ipc(&mut c, json!({"cmd": "installVersion", "id": "0.8.1"}));
+        assert_eq!(downloads(&fx), ["0.8.1"]);
+        assert!(!c.auto_update(), "이전 버전 설치 전에 자동 업데이트 끔");
+        assert_eq!(c.notices.state.0["prefs"]["autoUpdate"], json!(false));
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "downloading");
+        // 받는 중에는 다른 버전을 고르지 않음
+        assert!(downloads(&ipc(&mut c, json!({"cmd": "installVersion", "id": "9.0.0"}))).is_empty());
+        let fx = c.update_downloaded(rel("0.8.1"), Ok(PathBuf::from("old")), true);
+        assert!(fx.contains(&Effect::ApplyUpdate(PathBuf::from("old"))));
+
+        // 받기 실패: 오류와 다시 시도. 이전 버전은 "새 버전"으로 표시하지 않음
+        let mut c = ctl("windows", None);
+        listed(&mut c, &["9.0.0", "0.8.1"]);
+        ipc(&mut c, json!({"cmd": "installVersion", "id": "0.8.1"}));
+        c.update_downloaded(rel("0.8.1"), Err("x".into()), true);
+        let st = c.settings_state(&HostInfo::default());
+        assert_eq!((st["update"]["status"].clone(), st["update"]["retry"].clone()), (json!("error"), json!(true)));
+        c.update.error = None;
+        assert_ne!(c.settings_state(&HostInfo::default())["update"]["status"], "available");
+
+        // 가장 새 버전: 자동 업데이트는 그대로, 받아 둔 다른 버전은 버림
+        let mut c = ctl("windows", None);
+        c.settings_opened();
+        listed(&mut c, &["9.0.0", "0.8.1"]);
+        c.update.staged = staged("other", &rel("8.9.0"));
+        let fx = ipc(&mut c, json!({"cmd": "installVersion", "id": "9.0.0"}));
+        assert_eq!(downloads(&fx), ["9.0.0"]);
+        assert!(c.auto_update());
+        assert!(c.update.staged.is_none());
+        let fx = c.update_downloaded(rel("9.0.0"), Ok(PathBuf::from("new")), true);
+        assert!(fx.contains(&Effect::ApplyUpdate(PathBuf::from("new"))));
+        // 고른 버전을 이미 받아 두었으면 다시 받지 않고 바로 설치
+        let mut c = ctl("windows", None);
+        c.settings_opened();
+        listed(&mut c, &["9.0.0", "0.8.1"]);
+        c.update.staged = staged("ready", &rel("9.0.0"));
+        let fx = ipc(&mut c, json!({"cmd": "installVersion", "id": "9.0.0"}));
+        assert!(downloads(&fx).is_empty());
+        assert!(fx.contains(&Effect::ApplyUpdate(PathBuf::from("ready"))));
+
+        // 계정을 불러오지 못하는 버전, 패키지 관리자 설치는 받지 않음
+        let mut c = ctl("windows", None);
+        listed(&mut c, &["9.0.0", "0.8.1"]);
+        let kiro = Account {
+            id: "kiro-1".into(), provider: "kiro".into(), dir: "fake-kiro".into(), label: String::new(), show: true, chain: None,
+            revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None,
+        };
+        accounts::save(&mut c.notices.state, &[kiro]).unwrap();
+        assert!(downloads(&ipc(&mut c, json!({"cmd": "installVersion", "id": "0.8.1"}))).is_empty());
+        assert!(c.auto_update(), "설치하지 않으면 자동 업데이트도 그대로");
+        let mut c = ctl("mac", Some("brew upgrade --cask usagi"));
+        listed(&mut c, &["9.0.0", "0.8.1"]);
+        assert!(downloads(&ipc(&mut c, json!({"cmd": "installVersion", "id": "9.0.0"}))).is_empty());
+    }
+
+    /// 목록을 받지 못한 확인은 지난 목록을 그대로 둠
+    #[test]
+    fn version_choices_survive_a_check_without_a_list() {
+        let mut c = ctl("windows", None);
+        listed(&mut c, &["9.0.0", "0.8.1"]);
+        c.update_checked(Ok(found(rel("9.0.0"))), false);
+        assert_eq!(choice_rows(&c).len(), 2);
+        c.update_checked(Err("offline".into()), true);
+        assert_eq!(choice_rows(&c).len(), 2);
     }
 
     #[cfg(feature = "mock")]
@@ -3881,7 +4127,7 @@ mod tests {
         safe(ipc(&mut c, json!({"cmd": "checkUpdate"})));
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "latest");
         safe(c.check_update(false));
-        safe(c.update_checked(Ok(Some(rel("9.0.0"))), false));
+        safe(c.update_checked(Ok(found(rel("9.0.0"))), false));
         safe(ipc(&mut c, json!({"cmd": "installUpdate"})));
         c.update.staged = staged("new", &rel("9.0.0"));
         safe(c.settings_closed());
@@ -3912,7 +4158,7 @@ mod tests {
         assert_eq!(checks(&pref(&mut c, "betaUpdates", json!(true))), [(true, true)]);
         let st = c.settings_state(&HostInfo::default());
         assert_eq!((st["prefs"]["betaUpdates"].clone(), st["update"]["error"].clone()), (json!(true), Value::Null));
-        let fx = c.update_checked(Ok(Some(rel("9.0.0-beta.1"))), true);
+        let fx = c.update_checked(Ok(found(rel("9.0.0-beta.1"))), true);
         assert!(!fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { .. } | Effect::Notify(..))), "켜면서 한 확인은 받지 않음");
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["latest"], "9.0.0-beta.1");
         // 같은 값을 다시 보내면 다시 확인하지 않음, 다른 설정도 확인을 부르지 않음
@@ -3925,7 +4171,7 @@ mod tests {
     fn turning_beta_updates_off_forgets_a_staged_beta_but_keeps_a_stable_update() {
         let mut c = ctl("windows", None);
         c.notices.state.set_pref(update::BETA_PREF, json!(true));
-        let fx = c.update_checked(Ok(Some(rel("9.0.0-beta.1"))), false);
+        let fx = c.update_checked(Ok(found(rel("9.0.0-beta.1"))), false);
         assert!(fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { install: true, .. })));
         c.settings_opened();
         c.update_downloaded(rel("9.0.0-beta.1"), Ok(PathBuf::from("beta")), true);
@@ -3938,7 +4184,7 @@ mod tests {
         assert!(ipc(&mut c, json!({"cmd": "installUpdate"})).iter().all(|e| !matches!(e, Effect::ApplyUpdate(_) | Effect::DownloadUpdate { .. })));
         // 정식 새 버전은 베타를 꺼도 그대로
         c.notices.state.set_pref(update::BETA_PREF, json!(true));
-        c.update_checked(Ok(Some(rel("9.0.0"))), true);
+        c.update_checked(Ok(found(rel("9.0.0"))), true);
         pref(&mut c, "betaUpdates", json!(false));
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "available");
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["latest"], "9.0.0");
@@ -3951,15 +4197,15 @@ mod tests {
         assert_eq!(checks(&ipc(&mut c, json!({"cmd": "checkUpdate"}))), [(true, false)]);
         // 확인 중에 켬: 그 확인이 끝나면 베타 포함으로 다시 확인
         assert!(checks(&pref(&mut c, "betaUpdates", json!(true))).is_empty());
-        assert_eq!(checks(&c.update_checked(Ok(None), true)), [(true, true)]);
+        assert_eq!(checks(&c.update_checked(Ok(update::Checked::default()), true)), [(true, true)]);
         // 확인 중에 끔: 베타 결과를 버리고 다시 확인
         pref(&mut c, "betaUpdates", json!(false));
-        assert_eq!(checks(&c.update_checked(Ok(Some(rel("9.0.0-beta.1"))), false)), [(true, false)]);
+        assert_eq!(checks(&c.update_checked(Ok(found(rel("9.0.0-beta.1"))), false)), [(true, false)]);
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["latest"], Value::Null);
-        assert!(checks(&c.update_checked(Ok(None), true)).is_empty(), "설정과 같은 확인의 결과는 그대로");
+        assert!(checks(&c.update_checked(Ok(update::Checked::default()), true)).is_empty(), "설정과 같은 확인의 결과는 그대로");
         // 받는 중에 끔: 받은 베타는 두지도 설치하지도 않음
         c.notices.state.set_pref(update::BETA_PREF, json!(true));
-        assert!(c.update_checked(Ok(Some(rel("9.0.0-beta.1"))), false).iter().any(|e| matches!(e, Effect::DownloadUpdate { .. })));
+        assert!(c.update_checked(Ok(found(rel("9.0.0-beta.1"))), false).iter().any(|e| matches!(e, Effect::DownloadUpdate { .. })));
         pref(&mut c, "betaUpdates", json!(false));
         let fx = c.update_downloaded(rel("9.0.0-beta.1"), Ok(PathBuf::from("beta")), true);
         assert!(!fx.iter().any(|e| matches!(e, Effect::ApplyUpdate(_))));
@@ -3971,7 +4217,7 @@ mod tests {
         let default = crate::version::is_prerelease(crate::VERSION);
         let mut c = ctl("windows", None);
         c.notices.state.set_pref(update::BETA_PREF, json!(!default));
-        c.update_checked(Ok(Some(rel("9.0.0-beta.1"))), true);
+        c.update_checked(Ok(found(rel("9.0.0-beta.1"))), true);
         c.update.staged = staged("beta", &rel("9.0.0-beta.1"));
         let fx = ipc(&mut c, json!({"cmd": "resetSettings"}));
         assert_eq!(c.beta_updates(), default);
@@ -3988,7 +4234,7 @@ mod tests {
     fn github_flagged_prereleases_count_as_beta() {
         let mut c = ctl("windows", None);
         c.notices.state.set_pref(update::BETA_PREF, json!(true));
-        c.update_checked(Ok(Some(flagged("9.0.0"))), false);
+        c.update_checked(Ok(found(flagged("9.0.0"))), false);
         c.settings_opened();
         c.update_downloaded(flagged("9.0.0"), Ok(PathBuf::from("flagged")), true);
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "ready");
@@ -3997,7 +4243,7 @@ mod tests {
         assert!(c.update.staged.is_none() && c.update.latest.is_none());
         assert!(!c.settings_closed().iter().any(|e| matches!(e, Effect::ApplyUpdate(_))));
         // 끈 뒤에 온 확인 결과·받은 파일도 베타면 쓰지 않음
-        c.update_checked(Ok(Some(flagged("9.0.0"))), false);
+        c.update_checked(Ok(found(flagged("9.0.0"))), false);
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "latest");
         let fx = c.update_downloaded(flagged("9.0.0"), Ok(PathBuf::from("flagged")), true);
         assert!(!fx.iter().any(|e| matches!(e, Effect::ApplyUpdate(_))) && c.update.staged.is_none());
@@ -4008,13 +4254,13 @@ mod tests {
         let mut c = ctl("windows", None);
         c.notices.state.set_pref(update::BETA_PREF, json!(false));
         c.settings_opened();
-        c.update_checked(Ok(Some(rel("9.0.0"))), false);
+        c.update_checked(Ok(found(rel("9.0.0"))), false);
         c.update_downloaded(rel("9.0.0"), Ok(PathBuf::from("stable")), true);
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "ready");
         // 베타를 켜면 받아 둔 정식 버전을 버리고 확인만
         assert_eq!(checks(&pref(&mut c, "betaUpdates", json!(true))), [(true, true)]);
         assert!(c.update.staged.is_none());
-        c.update_checked(Ok(Some(rel("9.1.0-beta.1"))), true);
+        c.update_checked(Ok(found(rel("9.1.0-beta.1"))), true);
         let st = c.settings_state(&HostInfo::default());
         assert_eq!((st["update"]["status"].clone(), st["update"]["latest"].clone()), (json!("available"), json!("9.1.0-beta.1")));
         // 지금 업데이트: 예전 파일이 아니라 보이는 베타를 받음
@@ -4026,16 +4272,16 @@ mod tests {
         let mut c = ctl("windows", None);
         c.notices.state.set_pref(update::BETA_PREF, json!(false));
         c.settings_opened();
-        c.update_checked(Ok(Some(rel("9.0.0"))), false);
+        c.update_checked(Ok(found(rel("9.0.0"))), false);
         c.update_downloaded(rel("9.0.0"), Ok(PathBuf::from("old")), true);
-        let fx = c.update_checked(Ok(Some(rel("9.0.1"))), false);
+        let fx = c.update_checked(Ok(found(rel("9.0.1"))), false);
         assert!(fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { release, .. } if release.version == "9.0.1")));
         assert!(c.update.staged.is_none());
         c.update_downloaded(rel("9.0.1"), Ok(PathBuf::from("new")), true);
         // 같은 버전이면 그대로, 새 버전이 없어지면 버림
-        c.update_checked(Ok(Some(rel("9.0.1"))), false);
+        c.update_checked(Ok(found(rel("9.0.1"))), false);
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "ready");
-        c.update_checked(Ok(None), false);
+        c.update_checked(Ok(update::Checked::default()), false);
         assert!(c.update.staged.is_none());
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "latest");
         assert!(!c.settings_closed().iter().any(|e| matches!(e, Effect::ApplyUpdate(_))));
@@ -4057,27 +4303,27 @@ mod tests {
         let mut c = ctl("windows", None);
         c.notices.state.set_pref(update::BETA_PREF, json!(false));
         c.settings_opened();
-        assert!(c.update_checked(Ok(Some(rel("9.0.0"))), false).iter().any(|e| matches!(e, Effect::DownloadUpdate { .. })));
+        assert!(c.update_checked(Ok(found(rel("9.0.0"))), false).iter().any(|e| matches!(e, Effect::DownloadUpdate { .. })));
         assert!(checks(&pref(&mut c, "betaUpdates", json!(true))).is_empty(), "받는 중에는 기다림");
         let fx = c.update_downloaded(rel("9.0.0"), Ok(PathBuf::from("stable")), true);
         assert_eq!(checks(&fx), [(true, true)], "받기가 끝나면 바로 확인만");
         assert!(!fx.iter().any(|e| matches!(e, Effect::ApplyUpdate(_))));
-        c.update_checked(Ok(Some(rel("9.1.0-beta.1"))), true);
+        c.update_checked(Ok(found(rel("9.1.0-beta.1"))), true);
         assert!(c.update.staged.is_none(), "받아 둔 정식 버전은 보이는 베타와 다름");
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "available");
         // 받기 실패·설치 실패 뒤에도 한 번
         c.notices.state.set_pref(update::BETA_PREF, json!(false));
         c.update.latest = None;
-        c.update_checked(Ok(Some(rel("9.0.0"))), false);
+        c.update_checked(Ok(found(rel("9.0.0"))), false);
         pref(&mut c, "betaUpdates", json!(true));
         assert_eq!(checks(&c.update_downloaded(rel("9.0.0"), Err("x".into()), true)), [(true, true)]);
-        c.update_checked(Ok(None), true);
+        c.update_checked(Ok(update::Checked::default()), true);
         c.update.busy = Some("installing");
         pref(&mut c, "betaUpdates", json!(false));
         pref(&mut c, "betaUpdates", json!(true));
         assert_eq!(checks(&c.update_apply_failed("x".into())), [(true, true)]);
         // 끄면 기다리던 확인도 취소
-        c.update_checked(Ok(None), true);
+        c.update_checked(Ok(update::Checked::default()), true);
         c.update.busy = Some("downloading");
         pref(&mut c, "betaUpdates", json!(false));
         pref(&mut c, "betaUpdates", json!(true));
@@ -4096,7 +4342,7 @@ mod tests {
     #[test]
     fn auto_update_respects_changes_after_download_started() {
         let mut c = ctl("windows", None);
-        c.update_checked(Ok(Some(rel("9.0.0"))), false);
+        c.update_checked(Ok(found(rel("9.0.0"))), false);
         c.set_pref("autoUpdate", json!(false));
         let effects = c.update_downloaded(rel("9.0.0"), Ok(PathBuf::from("new")), true);
         assert!(!effects.iter().any(|e| matches!(e, Effect::ApplyUpdate(_))));
@@ -4112,13 +4358,13 @@ mod tests {
         let near = |a: f64, b: f64| (a - b).abs() < 60.0;
 
         // 첫 실패: 평소 확인 주기만큼 기다림
-        assert!(downloads(&c.update_checked(Ok(Some(rel("9.0.0"))), false)));
+        assert!(downloads(&c.update_checked(Ok(found(rel("9.0.0"))), false)));
         c.update_downloaded(rel("9.0.0"), Err("업데이트 서명 확인 실패".into()), true);
         assert_eq!(c.state().0[UPDATE_FAILURE_KEY]["failures"], 1);
         assert!(near(wait(&c), UPDATE_EVERY_SECS));
 
         // 다음 자동 확인: 같은 버전은 다시 받지 않고 지난 오류와 다음 시도 시각을 보여 줌
-        assert!(!downloads(&c.update_checked(Ok(Some(rel("9.0.0"))), false)));
+        assert!(!downloads(&c.update_checked(Ok(found(rel("9.0.0"))), false)));
         let st = c.settings_state(&HostInfo::default());
         assert_eq!(st["update"]["status"], "error");
         assert!(st["update"]["error"].as_str().unwrap().contains("업데이트 서명 확인 실패"));
@@ -4134,7 +4380,7 @@ mod tests {
         assert!(near(wait(&c), 24.0 * 3600.0));
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["retry"], true, "받기 실패는 다시 시도 단추");
         assert!(!downloads(&ipc(&mut c, json!({"cmd": "checkUpdate"}))));
-        assert!(!downloads(&c.update_checked(Ok(Some(rel("9.0.0"))), true)));
+        assert!(!downloads(&c.update_checked(Ok(found(rel("9.0.0"))), true)));
         assert_eq!(c.settings_state(&HostInfo::default())["update"]["status"], "available");
         assert!(downloads(&ipc(&mut c, json!({"cmd": "installUpdate"}))));
         c.update_downloaded(rel("9.0.0"), Err("x".into()), true);
@@ -4142,12 +4388,12 @@ mod tests {
         c.notices.state.0[UPDATE_FAILURE_KEY]["failures"] = json!(10);
         c.notices.state.0[UPDATE_FAILURE_KEY]["retryAt"] = json!(time::now() - 1.0);
         // 기다릴 시각이 지나면 자동으로 다시 받음
-        assert!(downloads(&c.update_checked(Ok(Some(rel("9.0.0"))), false)));
+        assert!(downloads(&c.update_checked(Ok(found(rel("9.0.0"))), false)));
         c.update_downloaded(rel("9.0.0"), Err("x".into()), true);
         assert!(near(wait(&c), 7.0 * 24.0 * 3600.0), "최대 7일");
 
         // 새 버전은 바로 받고, 성공하면 기록을 지움
-        assert!(downloads(&c.update_checked(Ok(Some(rel("9.0.1"))), false)));
+        assert!(downloads(&c.update_checked(Ok(found(rel("9.0.1"))), false)));
         c.update_downloaded(rel("9.0.1"), Ok(PathBuf::from("new")), false);
         assert!(!c.state().0.contains_key(UPDATE_FAILURE_KEY));
     }
@@ -4155,10 +4401,10 @@ mod tests {
     #[test]
     fn managed_install_only_notifies() {
         let mut c = ctl("mac", Some("brew upgrade --cask usagi"));
-        let fx = c.update_checked(Ok(Some(rel("9.0.0"))), false);
+        let fx = c.update_checked(Ok(found(rel("9.0.0"))), false);
         assert!(!fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { .. })));
         assert!(fx.iter().any(|e| matches!(e, Effect::Notify(_, m) if m.contains("brew upgrade"))));
-        let fx = c.update_checked(Ok(Some(rel("9.0.0"))), true);
+        let fx = c.update_checked(Ok(found(rel("9.0.0"))), true);
         assert!(!fx.iter().any(|e| matches!(e, Effect::Notify(..) | Effect::DownloadUpdate { .. })), "직접 확인은 설정 창에만");
         assert!(ipc(&mut c, json!({"cmd": "installUpdate"})).iter().all(|e| !matches!(e, Effect::DownloadUpdate { .. })));
         let st = c.settings_state(&HostInfo::default());

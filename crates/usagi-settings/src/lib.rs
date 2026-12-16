@@ -788,6 +788,113 @@ mod tests {
         assert_eq!(tip.get_id(), inactive);
     }
 
+    /// 개발용: USAGI_SETTINGS_SHOT_DIR이 있으면 그린 화면을 PPM으로 저장 (테스트 결과와 상관없음)
+    fn dump(pixels: &[slint::Rgb8Pixel], width: u32, height: u32, name: &str) {
+        let Some(dir) = std::env::var_os("USAGI_SETTINGS_SHOT_DIR") else { return };
+        let mut out = format!("P6\n{width} {height}\n255\n").into_bytes();
+        out.extend(pixels.iter().flat_map(|p| [p.r, p.g, p.b]));
+        std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), out).unwrap();
+    }
+
+    /// 버전 선택 상자: 열기, 마지막 줄까지 굴려 고르기, 설치 → 확인 창 글자, 확인 → 본체로 보낼 명령 (1000·640px)
+    #[test]
+    fn version_picker_scrolls_to_the_last_row_and_confirms_the_install() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use std::cell::RefCell;
+        let (view, window) = headless_settings();
+        let sent: Rc<RefCell<Vec<(String, String, String)>>> = Rc::default();
+        let log = sent.clone();
+        view.global::<super::Actions>().on_account(move |cmd, id, value| log.borrow_mut().push((cmd.into(), id.into(), value.into())));
+        // 본체가 만드는 이전 버전 확인 글자 (가장 긴 경우)
+        const OLDER: &str = "지금 버전(v0.9.0-beta.6)보다 이전 버전. 그 버전에 없는 기능과 설정은 쓸 수 없음. 설치하면 자동 업데이트 끔. 다시 켜면 최신 버전으로 업데이트. 설치 후 usAgI 다시 시작.";
+        let versions: Vec<String> = (0..12).map(|i| format!("0.{}.0", 20 - i)).collect();
+        let choices: Vec<_> = versions.iter().map(|v| json!({
+            "version": v, "label": format!("v{v}"), "title": format!("v{v} 설치 확인"), "detail": format!("{v}: {OLDER}"),
+        })).collect();
+        let state = json!({ "version": "0.9.0-beta.6", "update": {
+            "status": "latest", "checkedAt": "15:12", "choices": choices, "choicesNote": "지금 계정을 불러오지 못하는 이전 버전 2개 제외",
+        }});
+        let send = |event| { view.window().dispatch_event(event); };
+        let click = |x: f32, y: f32| {
+            let position = slint::LogicalPosition::new(x, y);
+            send(WindowEvent::PointerMoved { position });
+            send(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+            send(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        };
+        let render = |width: u32, name: &str| {
+            let mut pixels = vec![slint::Rgb8Pixel::new(0, 0, 0); width as usize * 700];
+            slint::platform::update_timers_and_animations();
+            window.request_redraw();
+            window.draw_if_needed(|renderer| { renderer.render(&mut pixels, width as usize); });
+            dump(&pixels, width, 700, name);
+        };
+        let wheel = |x: f32, y: f32, dy: f32| {
+            send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(x, y), delta_x: 0.0, delta_y: dy });
+        };
+        let settle = |width: u32, name: &str| {
+            for _ in 0..4 { std::thread::sleep(std::time::Duration::from_millis(70)); render(width, name); }
+        };
+        let actions = view.global::<super::Actions>();
+        let empty = json!({ "version": "0.9.0-beta.6", "update": { "status": "latest", "checkedAt": "15:12", "choices": [] }});
+        view.set_page(5);
+        // (상자 가운데 x, 설치 단추 x, 확인 창 [설치]·[취소] x): 상자와 단추는 줄의 오른쪽 끝, 확인 창은 가운데 420px (긴 글자 세 줄이면 단추 y 395)
+        for (width, field_x, install_x, confirm_x, cancel_x) in [(1000_u32, 787.0, 921.0, 659.0, 598.0), (640, 443.0, 577.0, 479.0, 418.0)] {
+            window.set_size(slint::PhysicalSize::new(width, 700));
+            // 목록이 바뀌면 고른 줄을 풀고, 고르기 전에는 설치 단추가 확인 창을 열지 않음
+            super::view_state::apply(&view, &empty);
+            settle(width, &format!("versions-{width}-empty"));
+            super::view_state::apply(&view, &state);
+            settle(width, &format!("versions-{width}-closed"));
+            click(install_x, 180.0);
+            assert_eq!(actions.get_confirm_cmd(), "", "{width}px 고르기 전");
+            click(field_x, 180.0);
+            settle(width, &format!("versions-{width}-open"));
+            for _ in 0..12 { wheel(field_x, 330.0, -60.0); }
+            settle(width, &format!("versions-{width}-bottom"));
+            // 마지막 줄 (목록 아래 안내 바로 위)
+            click(field_x, 398.0);
+            settle(width, &format!("versions-{width}-picked"));
+            click(install_x, 180.0);
+            settle(width, &format!("versions-{width}-confirm"));
+            assert_eq!(
+                (actions.get_confirm_cmd().as_str(), actions.get_confirm_id().as_str(), actions.get_confirm_text().as_str(), actions.get_confirm_detail().as_str()),
+                ("installVersion", "0.9.0", "v0.9.0 설치 확인", format!("0.9.0: {OLDER}").as_str()),
+                "{width}px"
+            );
+            // [취소]는 아무것도 보내지 않고 닫음, [설치]는 고른 버전을 본체로
+            click(cancel_x, 395.0);
+            assert_eq!((actions.get_confirm_cmd().as_str(), sent.borrow().len()), ("", 0), "{width}px 취소");
+            click(install_x, 180.0);
+            settle(width, &format!("versions-{width}-confirm-again"));
+            click(confirm_x, 395.0);
+            assert_eq!(actions.get_confirm_cmd(), "", "{width}px 확인 후 닫힘");
+            assert_eq!(sent.borrow_mut().drain(..).collect::<Vec<_>>(), [("installVersion".to_string(), "0.9.0".to_string(), String::new())], "{width}px");
+        }
+    }
+
+    /// 버전 선택 줄의 영어: 번역 묶음으로 그린 화면 (글자는 화면 캡처로 확인)
+    #[test]
+    fn version_picker_renders_in_english() {
+        let (view, window) = headless_settings();
+        slint::select_bundled_translation("en").unwrap();
+        view.set_page(5);
+        for (name, choices) in [("empty", json!([])), ("listed", json!([{"version": "0.8.1", "label": "v0.8.1", "title": "Install v0.8.1?", "detail": "x"}]))] {
+            super::view_state::apply(&view, &json!({ "version": "0.9.0-beta.6", "update": { "status": "latest", "checkedAt": "3:12 PM", "choices": choices }}));
+            for width in [1000_u32, 640] {
+                window.set_size(slint::PhysicalSize::new(width, 700));
+                let mut pixels = vec![slint::Rgb8Pixel::new(0, 0, 0); width as usize * 700];
+                for _ in 0..3 {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    slint::platform::update_timers_and_animations();
+                    window.request_redraw();
+                    window.draw_if_needed(|renderer| { renderer.render(&mut pixels, width as usize); });
+                }
+                assert!(pixels.iter().any(|p| *p != pixels[0]));
+                dump(&pixels, width, 700, &format!("versions-en-{name}-{width}"));
+            }
+        }
+    }
+
     /// 이번 주기 칸: 겹쳐 볼 때 기준 그래프의 주기 이름, 다시 누르면 다음 그래프 (끝이면 처음). 하나만 보면 이번 주기 그대로
     #[test]
     fn history_cycle_segment_names_the_basis_and_swaps_to_the_next_meter() {

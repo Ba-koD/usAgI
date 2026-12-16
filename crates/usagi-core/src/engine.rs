@@ -98,6 +98,18 @@ impl ProviderId {
     }
 
     pub fn from_key(key: &str) -> Option<Self> { Self::of(key) }
+
+    /// 이 공급자의 계정을 불러오는 첫 릴리스. 그 전 버전은 이 계정을 버리고 저장하므로 설치할 버전 목록에서 뺌
+    /// (태그마다 `accounts::parse_account`가 받는 공급자로 확인, 서명 있는 업데이트는 0.3.1부터)
+    pub const fn since(self) -> &'static str {
+        match self {
+            Self::Claude | Self::Codex => "0.3.1",
+            Self::Antigravity => "0.6.0",
+            Self::Copilot | Self::Cursor | Self::Grok | Self::Gemini => "0.9.0-beta.1",
+            Self::Windsurf | Self::JetBrains | Self::Kiro | Self::OpenRouter | Self::DeepSeek | Self::Kimi | Self::Zai => "0.9.0-beta.3",
+        }
+    }
+
     pub fn short_name(self) -> &'static str {
         match self {
             Self::Windsurf => "WS", Self::JetBrains => "JB", Self::Kiro => "KR",

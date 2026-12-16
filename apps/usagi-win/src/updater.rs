@@ -16,8 +16,8 @@ pub use usagi_core::update::{Release, REPO};
 
 const ASSET: &str = "usagi.exe";
 
-/// 최신 릴리스 확인. 지금보다 새 버전이면 Some. beta: 베타(미리보기) 릴리스도 받음
-pub fn check(beta: bool) -> Result<Option<Release>, String> {
+/// 최신 릴리스와 골라 설치할 버전 목록 확인. beta: 베타(미리보기) 릴리스도 받음
+pub fn check(beta: bool) -> Result<usagi_core::update::Checked, String> {
     usagi_core::update::check_with(ASSET, beta)
 }
 

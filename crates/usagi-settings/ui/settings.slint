@@ -21,8 +21,12 @@ export struct Preferences {
     // 베타(미리보기) 릴리스도 업데이트로 받음
     autostart: bool, auto-update: bool, beta-updates: bool,
 }
+// 골라 설치할 수 있는 버전 한 줄과 설치 확인 창 글자 (본체가 지금 언어로 만듦)
+export struct VersionChoice { version: string, label: string, title: string, detail: string }
 export struct UpdateInfo {
     status: string, install: string, busy: bool, managed: bool, failed: bool,
+    // 버전 선택 상자: 줄 글자(choice-labels)와 같은 순서의 버전·확인 창 글자, 목록에서 뺀 버전 안내
+    choices: [VersionChoice], choice-labels: [string], choices-note: string,
 }
 export struct LoginInfo {
     id: string, provider: string, message: string, can-open: bool, accepts-code: bool, done: bool, failed: bool,
@@ -136,6 +140,10 @@ export component SettingsView inherits Window {
     changed debug-scroll => { scroll.content-y = -root.debug-scroll; }
     private property <bool> show-font-license;
     private property <bool> show-notes;
+    // 버전 선택 상자에서 고른 줄 (-1: 고르지 않음). 목록이 바뀌면 다시 고름
+    private property <int> version-pick: -1;
+    private property <string> choice-key: root.update.choice-labels.length > 0 ? root.update.choices[0].version + "/" + root.update.choice-labels.length : "";
+    changed choice-key => { root.version-pick = -1; }
     private property <float> notes-k: root.show-notes ? 1 : 0;
     animate notes-k { duration: 280ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     private property <string> dbg: Debug.open;
@@ -619,6 +627,18 @@ export component SettingsView inherits Window {
                                 if root.update.install != "": UiButton { text: root.update.install; primary: true; clicked => { Actions.command("installUpdate"); } }
                                 UiButton { text: @tr("업데이트 확인"); enabled: !root.update.busy; clicked => { Actions.command("checkUpdate"); } } }
                             if !root.update.managed: Rule {}
+                            if !root.update.managed: SettingRow { icon: @image-url("icons/history.svg"); title: @tr("설치할 버전"); subtitle: @tr("지금 v{}", root.version);
+                                Dropdown { width: 200px; label: @tr("설치할 버전"); model: root.update.choice-labels; current: root.version-pick; debug-name: "versions";
+                                    summary: root.update.choice-labels.length > 0 ? @tr("버전 고르기") : @tr("업데이트 확인 후 선택");
+                                    note: root.update.choices-note;
+                                    selected(i) => { root.version-pick = i; } }
+                                UiButton { text: @tr("설치"); label: @tr("고른 버전 설치");
+                                    enabled: !root.update.busy && root.version-pick >= 0 && root.version-pick < root.update.choices.length;
+                                    clicked => {
+                                        Actions.ask("installVersion", root.update.choices[root.version-pick].version,
+                                            root.update.choices[root.version-pick].title, root.update.choices[root.version-pick].detail);
+                                    } } }
+                            if !root.update.managed: Rule {}
                             if !root.update.managed: PrefToggle { icon: @image-url("icons/refresh.svg"); title: @tr("자동 업데이트"); subtitle: @tr("새 버전을 미리 받아 두고 설정 창을 닫으면 설치"); key: "autoUpdate"; checked: root.prefs.auto-update; }
                             if !root.update.managed: Rule {}
                             if !root.update.managed: PrefToggle { icon: @image-url("icons/tune.svg"); title: @tr("베타 버전 포함");
@@ -803,8 +823,10 @@ export component SettingsView inherits Window {
                 UiButton { text: Actions.confirm-cmd == "quit" ? @tr("종료")
                     : Actions.confirm-cmd == "resetSettings" || Actions.confirm-cmd == "resetPage" ? @tr("초기화")
                     : Actions.confirm-cmd == "compactHistory" ? @tr("정리")
+                    : Actions.confirm-cmd == "installVersion" ? @tr("설치")
                     : @tr("삭제");
-                    danger: Actions.confirm-cmd != "compactHistory"; primary: Actions.confirm-cmd == "compactHistory"; clicked => {
+                    danger: Actions.confirm-cmd != "compactHistory" && Actions.confirm-cmd != "installVersion";
+                    primary: Actions.confirm-cmd == "compactHistory" || Actions.confirm-cmd == "installVersion"; clicked => {
                     if Actions.confirm-cmd == "quit" || Actions.confirm-cmd == "resetSettings" { Actions.command(Actions.confirm-cmd); }
                     else if Actions.confirm-cmd == "resetPage" { Actions.reset-page(Actions.confirm-id); }
                     else if Actions.confirm-cmd == "confirmAlertDelete" { Actions.confirm-alert-delete(); }

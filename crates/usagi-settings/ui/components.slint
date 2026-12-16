@@ -2230,7 +2230,9 @@ export component Dropdown inherits ClickTarget {
     callback picked(int);
     private property <string> shown: root.current < 0 ? root.summary : root.model[root.current];
     private property <string> dbg: Debug.open;
-    changed dbg => { if root.dbg == "picks" && root.picks.length > 0 { menu.show(); } }
+    // 개발용 화면 캡처 "open:<debug-name>"으로 목록 열기 (모니터 고르기는 "picks")
+    in property <string> debug-name;
+    changed dbg => { if (root.dbg == "picks" && root.picks.length > 0) || (root.debug-name != "" && root.dbg == root.debug-name) { menu.show(); } }
     in property <length> popup-width: root.width;
     // 목록을 칸의 왼쪽에 맞춤 (아니면 오른쪽)
     in property <bool> popup-start;

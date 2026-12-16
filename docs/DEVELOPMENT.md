@@ -150,7 +150,7 @@ Cursor 3.x가 `cursor-safe-storage:v1:`로 암호화한 토큰은 복호화하�
 
 단추와 자동 업데이트의 동작은 [사용 안내](GUIDE.md#업데이트) 참고. 받고 설치하는 순서:
 
-1. GitHub 최신 릴리스 확인 (`releases/latest`). 베타 포함(`betaUpdates`)이면 최근 릴리스 10개(`releases?per_page=10`)에서 받을 수 있는 가장 새 버전
+1. GitHub 최신 릴리스 확인 (`releases/latest`). 베타 포함(`betaUpdates`)이면 최근 릴리스 20개(`releases?per_page=20`)에서 받을 수 있는 가장 새 버전. 골라 설치할 버전 목록도 같은 릴리스 목록에서 (베타 포함이 꺼져 있으면 목록을 한 번 더 받음, 목록을 받지 못해도 새 버전 확인은 그대로)
 2. 새 버전이면 이 저장소의 릴리스 파일 내려받기 (Windows `usagi.exe`, macOS `usAgI-mac.zip`)
 3. 릴리스 본문의 **파일 검증 정보**에서 SHA-256과 Minisign 서명 읽기. 이전 릴리스의 검증 정보는 첨부에서 읽음
 4. 체크섬과 서명을 검증. 서명은 앱에 들어 있는 공개 키(`packaging/usagi-update.pub`)로 확인하며 서명 안의 버전과 파일 이름도 일치해야 함
@@ -169,6 +169,11 @@ Cursor 3.x가 `cursor-safe-storage:v1:`로 암호화한 토큰은 복호화하�
 - 받아 둔 파일은 버전과 베타 여부를 함께 기억하고, 화면에 보이는 새 버전과 같을 때만 설치. 확인 결과가 다른 버전이거나 새 버전이 없어지면 그 파일을 버림 (자동 업데이트면 새 버전을 다시 받음)
 - 같은 버전의 받기·검증이 실패하면 그 버전을 기억해(`state.json`의 `updateFailure`) 다음 자동 시도까지 6시간 → 1일 → 3일 → 7일 기다림. 새 버전이 나오면 바로 받고, **지금 업데이트**·**다시 시도**를 누르면 바로 다시 시도
 - 릴리스 정보(`releases/latest`, 릴리스 목록 응답)는 1 MiB까지만 받음 (새 버전 파일은 64 MiB)
+- **설치할 버전** (`update::parse_choices`): 릴리스 목록에서 지금 버전을 뺀 새 버전·이전 버전 중, 초안이 아니고 베타 포함 설정에 맞고 파일·체크섬·서명이 있는 릴리스만, 새 버전부터. 받을 수 없는 릴리스는 오류 없이 뺌. 목록을 받지 못한 확인은 지난 목록 유지, 베타 포함을 끄면 베타를 뺌
+  - 지금 계정의 공급자를 불러오지 못하는 버전은 뺌 (`update::keeps_accounts`, 공급자마다 첫 지원 버전은 `ProviderId::since`: Claude·Codex 0.3.1, Antigravity 0.6.0, Copilot·Cursor·Grok·Gemini 0.9.0-beta.1, 나머지 0.9.0-beta.3). 예전 버전의 `accounts::load`는 모르는 공급자의 계정을 버리고 그대로 저장하기 때문. 뺀 개수는 `choicesNote`
+  - 설정 JSON `update.choices`: `version`, `label`(베타 표시), `title`(`v… 설치 확인`), `detail`(이전 버전 안내, 자동 업데이트를 끄는지, 다시 시작). 확인 창의 [설치]는 `{"cmd":"installVersion","id":"<버전>"}`
+  - `installVersion`은 목록에 있고 계정을 모두 불러오는 버전만 받음 (화면이 보낸 글자를 그대로 쓰지 않음). 가장 새 버전이 아니고 자동 업데이트가 켜져 있으면 먼저 `autoUpdate`를 끄고 저장, 저장하지 못하면 설치하지 않음. 받아 둔 다른 버전은 버리고 고른 버전을 받아 검증한 뒤 바로 설치 (설정 창이 열려 있어도). 받는 중·패키지 관리자 설치·mock 빌드는 무시
+  - 고른 이전 버전을 받다 실패하면 오류와 **다시 시도**. 이전 버전은 "새 버전"으로 표시하지 않음
 
 내려받은 파일을 직접 확인하려면 본문의 서명을 `usagi.exe.minisig`에 저장하고 [minisign](https://jedisct1.github.io/minisign/) 사용:
 

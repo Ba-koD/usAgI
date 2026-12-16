@@ -101,8 +101,14 @@ fn main() {
         Some(autostart::ARG) => app::run(app::Start::Autostart),
         // 설정의 베타 포함을 따름 (정하지 않았으면 베타 빌드만 베타 포함)
         Some("--check-update") => match updater::check(usagi_core::update::beta_updates(&usagi_core::config::State::load())) {
-            Ok(Some(r)) => println!("새 버전 v{} (지금 v{}) · {}", r.version, usagi_core::VERSION, r.page),
-            Ok(None) => println!("최신 버전 (v{}) · {}", usagi_core::VERSION, updater::REPO),
+            Ok(checked) => {
+                match checked.newest {
+                    Some(r) => println!("새 버전 v{} (지금 v{}) · {}", r.version, usagi_core::VERSION, r.page),
+                    None => println!("최신 버전 (v{}) · {}", usagi_core::VERSION, updater::REPO),
+                }
+                let versions: Vec<&str> = checked.choices.iter().map(|r| r.version.as_str()).collect();
+                println!("설치할 수 있는 버전: {}", versions.join(", "));
+            }
             Err(e) => println!("확인 실패: {e} · {}", updater::REPO),
         },
         #[cfg(debug_assertions)]

@@ -1,4 +1,4 @@
-use super::{Account, BarRange, Widgets, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Look, Meter, MonitorPick, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, Shot, Subscription, UpdateInfo};
+use super::{Account, BarRange, Widgets, AlertItem, ExpiryItem, RouteLine, CompoundRule, LoginInfo, Look, Meter, MonitorPick, NoteLine, Preferences, RuleCondition, RuleDetail, SettingsView, Shot, Subscription, UpdateInfo, VersionChoice};
 use super::{History, HistoryBand, HistoryCell, HistoryChoice, HistoryCycle, HistoryDot, HistoryHit, HistoryKpi, HistoryLine, HistoryMark, HistorySeries, HistoryTick};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -533,12 +533,25 @@ fn update(v: &Value) -> UpdateInfo {
         "available" | "error" if !latest.is_empty() => tr!("지금 업데이트", "Update now"),
         _ => "",
     };
+    // 버전 글자가 있는 줄만 (패키지 관리자 설치는 고르지 않음)
+    let choices: Vec<VersionChoice> = if managed { Vec::new() } else {
+        v["choices"].as_array().into_iter().flatten().filter(|c| !text(c, "version").is_empty()).map(|c| VersionChoice {
+            version: text(c, "version").into(),
+            label: text(c, "label").into(),
+            title: text(c, "title").into(),
+            detail: text(c, "detail").into(),
+        }).collect()
+    };
+    let labels: Vec<SharedString> = choices.iter().map(|c| c.label.clone()).collect();
     UpdateInfo {
         status: description.into(),
         install: install.into(),
         managed,
         busy: matches!(status, "checking" | "downloading" | "installing"),
         failed: status == "error",
+        choices: ModelRc::new(VecModel::from(choices)),
+        choice_labels: ModelRc::new(VecModel::from(labels)),
+        choices_note: text(v, "choicesNote").into(),
     }
 }
 
