@@ -84,6 +84,8 @@ const MIN_GAP_SECS: f64 = 55.0;
 pub const MIN_STEP: f64 = 0.005;
 /// 리셋 시각이 이 안에서 흔들리면 같은 창
 pub const SAME_WINDOW_SECS: f64 = 120.0;
+/// 새 창을 본 직후 옛 창의 값이 섞여 오면 이만큼 동안은 적지 않음 (잘못 본 새 창에 계속 막히지 않게 잠깐만)
+const STALE_WINDOW_SECS: f64 = 10.0 * MINUTE;
 /// 한 값이 다음 값 없이 이어진다고 보는 시간 (앱이 꺼졌거나 값을 못 받은 동안은 빈칸)
 const COVER_SECS: f64 = 75.0 * MINUTE;
 /// 컴퓨터 시계가 조금 앞서도 받아들임
@@ -449,7 +451,7 @@ fn worth_keeping(last: &Tail, p: &Point) -> bool {
         return false;
     }
     let new_window = match (p.resets_at, last.resets_at) {
-        (Some(new), Some(old)) => (new - old).abs() > SAME_WINDOW_SECS,
+        (Some(new), Some(old)) => !continues(&p.meter, (last.ts, last.ratio, old), p.ts, new),
         (new, old) => new.is_some() != old.is_some(),
     };
     if new_window {
@@ -457,6 +459,39 @@ fn worth_keeping(last: &Tail, p: &Point) -> bool {
     }
     let gap = p.ts - last.ts;
     gap >= MIN_GAP_SECS && ((p.ratio - last.ratio).abs() >= MIN_STEP - 1e-9 || gap >= HEARTBEAT_SECS)
+}
+
+/// 아직 시작하지 않은 창의 값: 사용률 0이고 리셋 시각이 "그 시각 + 창 길이".
+/// 첫 사용 때 창이 시작되므로, 그 전에는 공급자가 확인할 때마다 리셋 시각을 지금 기준으로 밀어서 알려 줌 (Codex·Antigravity 주간)
+fn unstarted(meter: &str, ts: f64, ratio: f64, resets_at: f64) -> bool {
+    ratio <= 0.0 && window_secs(meter).is_some_and(|len| (resets_at - ts - len).abs() <= SAME_WINDOW_SECS)
+}
+
+/// 같은 창이 이어지는지. `last`는 앞 값 (시각, 사용률, 리셋 시각)
+/// - 리셋 시각이 거의 같음
+/// - 앞 값이 시작 전 창: 그 뒤 리셋 시각이 밀려 왔거나 그사이 창이 시작됨 (리셋 시각이 앞 값의 리셋 시각과 이번 시각 + 창 길이 사이)
+fn continues(meter: &str, last: (f64, f64, f64), ts: f64, resets_at: f64) -> bool {
+    let (last_ts, last_ratio, last_reset) = last;
+    (resets_at - last_reset).abs() <= SAME_WINDOW_SECS
+        || (unstarted(meter, last_ts, last_ratio, last_reset)
+            && window_secs(meter).is_some_and(|len| resets_at >= last_reset - SAME_WINDOW_SECS && resets_at <= ts + len + SAME_WINDOW_SECS))
+}
+
+/// 새 창을 본 직후 옛 창의 값이 섞여 온 것: 마지막으로 적은 값보다 리셋 시각이 이르고, 그 값을 적은 지 [`STALE_WINDOW_SECS`] 안
+/// (창은 뒤로 가지 않음. 시간이 지나도 계속 이르면 그때는 적음: 잘못 본 새 창 하나에 기록이 막히지 않게)
+fn stale_window(last: &Tail, p: &Point) -> bool {
+    matches!((last.resets_at, p.resets_at), (Some(newer), Some(older)) if older < newer - SAME_WINDOW_SECS)
+        && p.ts >= last.ts
+        && p.ts - last.ts <= STALE_WINDOW_SECS
+}
+
+/// 화면용: 앞뒤 값보다 리셋 시각이 이른 값 하나 (리셋 직후 섞여 온 옛 창의 값, 이미 저장된 것 포함)를 뺌
+fn without_stale_windows(points: Vec<&Point>) -> Vec<&Point> {
+    let older = |a: Option<f64>, b: Option<f64>| a.zip(b).is_some_and(|(a, b)| a < b - SAME_WINDOW_SECS);
+    (0..points.len())
+        .filter(|&i| !(i > 0 && i + 1 < points.len() && older(points[i].resets_at, points[i - 1].resets_at) && older(points[i].resets_at, points[i + 1].resets_at)))
+        .map(|i| points[i])
+        .collect()
 }
 
 /// 그래프 (계정, 이름)
@@ -792,6 +827,9 @@ pub struct Recorder {
     tails: Option<HashMap<SeriesKey, Tail>>,
     /// 계정마다 직전 스냅숏의 리필권·쿠폰·잔액·크레딧 (줄어든 것을 마일스톤으로 기록)
     wallets: HashMap<String, Wallet>,
+    /// 계정마다 마지막으로 본 리필권 (장 수, 가장 먼저 만료되는 시각). 기록 옆 파일([`Recorder::refills_path`])에 둬서
+    /// 앱을 다시 켰거나 확인이 막혔던 뒤에도 줄어든 것을 찾음. 처음 쓸 때 파일에서 읽음
+    refills_seen: Option<HashMap<String, (u32, Option<f64>)>>,
     appended: u64,
     next_compact: f64,
     /// 파일을 바꿀 때마다 늘어남 (화면 계산 캐시 확인용)
@@ -810,6 +848,7 @@ impl Recorder {
             path,
             tails: None,
             wallets: HashMap::new(),
+            refills_seen: None,
             appended: 0,
             next_compact: 0.0,
             revision: 0,
@@ -826,6 +865,8 @@ impl Recorder {
     }
 
     pub fn record_with(&mut self, snap: &Snapshot, retention: Retention) -> usize {
+        // 꺼져 있던 동안 쓴 리필권의 시각을 찾을 때 그래프마다 마지막 값이 필요함
+        self.ensure_loaded(snap.now, retention);
         let events = self.note_wallets(snap);
         self.record_all_with(observations(snap), events, snap.now, retention)
     }
@@ -843,6 +884,9 @@ impl Recorder {
         let mut accepted = Vec::new();
         for p in seen {
             let key = (p.account_id.clone(), p.meter.clone());
+            if tails.get(&key).is_some_and(|last| stale_window(last, &p)) {
+                continue;
+            }
             if tails.get(&key).is_none_or(|last| worth_keeping(last, &p)) {
                 tails.insert(key, Tail::of(&p));
                 accepted.push(p);
@@ -873,16 +917,93 @@ impl Recorder {
     fn note_wallets(&mut self, snap: &Snapshot) -> Vec<Event> {
         let mut out = Vec::new();
         let mut next = HashMap::new();
+        let mut seen = self.refills_seen().clone();
+        let mut seen_changed = false;
         for view in snap.providers.iter().filter(|p| p.trouble.is_none() && !snap.logged_out(&p.account_id)) {
             let at = view.updated_at.filter(|t| t.is_finite() && *t <= snap.now + CLOCK_SLACK).unwrap_or(snap.now);
             let wallet = Wallet::of(view);
             if let Some(prev) = self.wallets.get(&view.account_id) {
                 out.extend(wallet_events(&view.account_id, prev, &wallet, at, snap.now).into_iter().filter_map(|e| e.checked(snap.now)));
+            } else if let (Some(&(before, expires)), Some((after, _))) = (seen.get(&view.account_id), wallet.refills) {
+                // 켜기 전(또는 확인이 막힌 동안) 줄어든 리필권: 그사이 일찍 리셋된 창이 있을 때만 그 시각에 (때를 모르면 적지 않음)
+                if after < before && expires.is_none_or(|e| e > snap.now) {
+                    if let Some(t) = self.early_reset(view, at, snap.now) {
+                        out.extend(Event::refill(t, &view.account_id, before - after).checked(snap.now));
+                    }
+                }
+            }
+            if let Some(refills) = wallet.refills.filter(|(n, _)| *n <= MAX_REFILLS && valid_account(&view.account_id)) {
+                if seen.get(&view.account_id) != Some(&refills) {
+                    seen.insert(view.account_id.clone(), refills);
+                    seen_changed = true;
+                }
             }
             next.insert(view.account_id.clone(), wallet);
         }
         self.wallets = next;
+        if seen_changed {
+            self.save_refills_seen(seen);
+        }
         out
+    }
+
+    /// 이 계정의 창 중 마지막으로 적은 값 뒤에, 원래 리셋 시각보다 일찍 새로 시작한 창의 시작 시각 (가장 늦은 것).
+    /// 시작 시각은 리셋 시각 - 창 길이 (시작 전 창이면 지금)
+    fn early_reset(&self, view: &ProviderView, at: f64, now: f64) -> Option<f64> {
+        let tails = self.tails.as_ref()?;
+        view.meters
+            .iter()
+            .filter(|m| m.exact && !m.missing)
+            .filter_map(|m| {
+                let start = m.resets_at? - window_secs(&m.label)?;
+                let last = tails.get(&(view.account_id.clone(), m.label.clone()))?;
+                (start > last.ts && start < last.resets_at? - SAME_WINDOW_SECS && start <= now + SAME_WINDOW_SECS).then_some(start.min(at))
+            })
+            .reduce(f64::max)
+    }
+
+    /// 마지막으로 본 리필권 파일: 기록 파일 옆 `history-refills.json` (장 수와 만료 시각만)
+    fn refills_path(&self) -> PathBuf {
+        let stem = self.path.file_stem().and_then(|s| s.to_str()).unwrap_or("history");
+        self.path.with_file_name(format!("{stem}-refills.json"))
+    }
+
+    fn refills_seen(&mut self) -> &HashMap<String, (u32, Option<f64>)> {
+        if self.refills_seen.is_none() {
+            let read = std::fs::read(self.refills_path()).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            let seen = read
+                .as_ref()
+                .and_then(|v| v["refills"].as_object())
+                .into_iter()
+                .flatten()
+                .filter(|(id, _)| valid_account(id))
+                .filter_map(|(id, v)| {
+                    let available = u32::try_from(v[0].as_u64()?).ok().filter(|n| *n <= MAX_REFILLS)?;
+                    let expires = match &v[1] {
+                        Value::Null => None,
+                        at => Some(at.as_f64().filter(|t| t.is_finite())?),
+                    };
+                    Some((id.clone(), (available, expires)))
+                })
+                .collect();
+            self.refills_seen = Some(seen);
+        }
+        self.refills_seen.get_or_insert_with(HashMap::new)
+    }
+
+    /// 저장하지 못하면 메모리 값만 바꿈 (다음 변화 때 다시 씀)
+    fn save_refills_seen(&mut self, seen: HashMap<String, (u32, Option<f64>)>) {
+        let path = self.refills_path();
+        let _ = if seen.is_empty() {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
+        } else {
+            let accounts: serde_json::Map<String, Value> = seen.iter().map(|(id, (n, at))| (id.clone(), json!([n, at]))).collect();
+            crate::config::write_bytes(&path, &serde_json::to_vec(&json!({ "refills": accounts })).unwrap_or_default())
+        };
+        self.refills_seen = Some(seen);
     }
 
     /// 처음 저장할 때: 파일에서 그래프마다 마지막 값을 읽고 한 번 정리
@@ -1028,6 +1149,7 @@ impl Recorder {
         }
         self.tails = Some(HashMap::new());
         self.wallets.clear();
+        self.save_refills_seen(HashMap::new());
         self.appended = 0;
         self.revision += 1;
         self.cache.take();
@@ -1046,6 +1168,11 @@ impl Recorder {
             tails.retain(|(account, _), _| account != id);
         }
         self.wallets.remove(id);
+        if self.refills_seen().contains_key(id) {
+            let mut seen = self.refills_seen().clone();
+            seen.remove(id);
+            self.save_refills_seen(seen);
+        }
         self.cache.take();
         let keep = |account: &str| account != id;
         let (kept, dropped) = filter_file_with(&self.path, now, retention, keep, &mut std::io::sink())?;
@@ -1441,6 +1568,7 @@ fn series_of<'a>(points: &'a [Point], accounts: &[Account]) -> Vec<Series<'a>> {
     }
     for series in &mut out {
         series.points.sort_by(|a, b| a.ts.total_cmp(&b.ts));
+        series.points = without_stale_windows(std::mem::take(&mut series.points));
     }
     out
 }
@@ -1787,7 +1915,13 @@ fn cycles(points: &[&Point], now: f64) -> Vec<Cycle> {
         let Some(reset) = p.resets_at.filter(|r| *r > p.ts) else { continue };
         let ts = p.ts.min(now);
         match out.last_mut() {
-            Some(c) if (reset - c.resets_at).abs() <= SAME_WINDOW_SECS => {
+            Some(c) if continues(&p.meter, (c.last, c.last_ratio, c.resets_at), ts, reset) => {
+                // 시작 전 창이 이어지다 창이 시작됨: 주기는 창이 시작된 시각부터 (그 전 0% 값은 주기 밖)
+                if c.peak <= 0.0 && !unstarted(&p.meter, ts, p.ratio, reset) {
+                    if let Some(len) = window_secs(&p.meter) {
+                        c.first = (reset - len).clamp(c.first, ts);
+                    }
+                }
                 c.last = ts;
                 c.last_ratio = p.ratio;
                 c.peak = c.peak.max(p.ratio);
@@ -1837,7 +1971,13 @@ fn boundaries(windows: &[Cycle], refills: &[f64], start: f64, end: f64) -> Vec<B
         .windows(2)
         .filter_map(|pair| {
             let at = pair[0].resets_at.min(pair[1].first).max(pair[0].last);
-            let refill = refills.iter().any(|r| (r - at).abs() <= REFILL_NEAR_SECS);
+            // 리필권: 경계 근처, 아니면 앞 주기의 마지막 값과 다음 주기의 첫 값 사이 (앱이 꺼진 동안 쓴 리필권은 그 시각에 경계)
+            let near = refills.iter().any(|r| (r - at).abs() <= REFILL_NEAR_SECS);
+            let between = refills.iter().copied().filter(|r| *r > pair[0].last && *r < pair[1].first).reduce(f64::max);
+            let (at, refill) = match between {
+                Some(r) if !near => (r, true),
+                _ => (at, near),
+            };
             (at > start && at < end).then_some(Boundary { at, refill })
         })
         .collect()
@@ -3436,6 +3576,127 @@ mod tests {
         // 같은 값이면 더 적지 않음, 늘어난 것(충전·새 쿠폰)은 마일스톤이 아님
         assert_eq!(r.record(&wallets(now + 1200.0, 2, 45.8, 9.5, 88.0)), 0);
         assert_eq!(r.record(&wallets(now + 1800.0, 5, 95.8, 20.0, 200.0)), 0);
+    }
+
+    /// 시작 전 창(사용률 0, 리셋 시각이 확인할 때마다 지금 + 7일로 밀림)은 한 주기이고 매번 새 창으로 적지 않음.
+    /// 진짜로 끝나고 새로 시작한 창은 그대로 나눔 (Codex·Antigravity 주간이 확인마다 새 주기로 쪼개지던 문제)
+    #[test]
+    fn unstarted_windows_stay_one_cycle_and_are_not_stored_every_check() {
+        let (_dir, mut r) = temp();
+        let t = 1_800_000_000.0;
+        let week = 7.0 * DAY;
+        // 2시간 동안 1분마다 0%, 리셋 시각은 확인 시각 + 7일 (Antigravity는 몇 초 더)
+        let mut seen: Vec<Point> = (0..120).map(|i| {
+            let ts = t + f64::from(i) * MINUTE;
+            pt(ts, "codex-1", "주간", 0.0, Some(ts + week + 4.0))
+        }).collect();
+        // 2시간 3분에 첫 사용: 그때 창이 시작되고 리셋 시각이 고정됨
+        let started = t + 123.0 * MINUTE;
+        seen.extend((0..30).map(|i| pt(started + 60.0 + f64::from(i) * MINUTE, "codex-1", "주간", 0.01 + f64::from(i) * 0.01, Some(started + week))));
+        for p in &seen {
+            r.record_points(vec![p.clone()], p.ts);
+        }
+        let stored = r.points(started + DAY);
+        let unstarted = stored.iter().filter(|p| p.ratio == 0.0).count();
+        assert!(unstarted <= 10, "시작 전 창은 15분마다만 ({unstarted}개)");
+        let refs: Vec<&Point> = stored.iter().collect();
+        let windows = cycles(&refs, started + DAY);
+        assert_eq!(windows.len(), 1, "{:?}", windows.iter().map(|c| c.first).collect::<Vec<_>>());
+        assert_eq!(windows[0].resets_at, started + week);
+        assert_eq!((windows[0].first, windows[0].start("주간")), (started, started), "주기는 창이 시작된 첫 사용부터");
+        // 창이 끝난 뒤 새로 시작한 창은 다음 주기 (리셋 시각 지난 뒤 첫 값)
+        let next = started + week + HOUR;
+        let more = [pt(next, "codex-1", "주간", 0.0, Some(next + week)), pt(next + HOUR, "codex-1", "주간", 0.2, Some(next + 10.0 * MINUTE + week))];
+        let mut all = refs.clone();
+        all.extend(more.iter());
+        assert_eq!(cycles(&all, next + DAY).len(), 2);
+        // 사용 중인 창이 일찍 리셋되면(리필권) 새 주기
+        let early = [pt(started + DAY, "codex-1", "주간", 0.0, Some(started + DAY + week))];
+        let mut with_reset = refs.clone();
+        with_reset.extend(early.iter());
+        assert_eq!(cycles(&with_reset, started + 2.0 * DAY).len(), 2);
+    }
+
+    /// 리셋 직후 옛 창의 값이 한 번 섞여 오면 적지 않고, 이미 적힌 것은 화면에서 뺌 (주기가 가짜로 쪼개지지 않게).
+    /// 잘못 본 새 창 하나 때문에 기록이 계속 막히지는 않음
+    #[test]
+    fn a_stale_window_right_after_a_reset_is_dropped() {
+        let (_dir, mut r) = temp();
+        let t = 1_800_000_000.0;
+        let week = 7.0 * DAY;
+        let old = t + 2.0 * DAY;
+        let before = pt(t - HOUR, "codex-1", "주간", 0.69, Some(old));
+        let reset = pt(t, "codex-1", "주간", 0.0, Some(t + week));
+        let stale = pt(t + MINUTE, "codex-1", "주간", 0.69, Some(old));
+        let after = pt(t + 2.0 * MINUTE, "codex-1", "주간", 0.0, Some(t + 2.0 * MINUTE + week));
+        for p in [&before, &reset, &stale, &after] {
+            r.record_points(vec![p.clone()], p.ts);
+        }
+        assert_eq!(r.points(t + HOUR), [before.clone(), reset.clone()], "옛 창의 값과 밀려 온 시작 전 창은 적지 않음");
+        // 이미 적힌 옛 창의 값 (전에 저장된 기록): 화면의 그래프·주기에서 뺌
+        let accounts = [account("codex-1", "codex", "")];
+        let stored = [before.clone(), reset.clone(), stale.clone(), after.clone()];
+        let series = series_of(&stored, &accounts);
+        assert_eq!(series[0].points, [&before, &reset, &after]);
+        assert_eq!(cycles(&series[0].points, t + HOUR).len(), 2, "리셋 앞뒤 두 주기만");
+        // 맨 끝 값은 다음 값을 보기 전까지 그대로 (진짜로 바뀐 것인지 모름)
+        assert_eq!(series_of(&stored[..3], &accounts)[0].points.len(), 3);
+        // 새 창을 본 지 10분이 지나도 계속 옛 창이면 적음 (잘못 본 새 창에 막히지 않게)
+        let (_dir2, mut r2) = temp();
+        let later = pt(t + 11.0 * MINUTE, "codex-1", "주간", 0.7, Some(old));
+        for p in [&before, &reset, &later] {
+            r2.record_points(vec![p.clone()], p.ts);
+        }
+        assert_eq!(r2.points(t + HOUR).len(), 3);
+    }
+
+    /// 앱이 꺼진 동안 쓴 리필권: 마지막으로 본 장 수를 파일에 두고, 다시 켰을 때 줄었고 그사이 일찍 리셋된 창이 있으면 그 창이 시작된 시각에 기록.
+    /// 때를 모르면(일찍 리셋된 창이 없음) 적지 않고, 만료로 줄어든 것도 적지 않음. 화면에서는 리셋 대신 리필권으로 표시
+    #[test]
+    fn refills_used_while_the_app_was_off_are_recorded_at_the_early_reset() {
+        let t0 = 1_800_000_000.0;
+        let week = 7.0 * DAY;
+        let codex = |at: f64, ratio: f64, resets_at: f64, left: u32, expires: Option<f64>| {
+            let mut v = view_of("codex-1", ProviderId::Codex, vec![meter("주간", ratio, Some(resets_at))], at);
+            v.refills = refills(left, expires);
+            snapshot(at, vec![v])
+        };
+        let refill_at = t0 + 3.0 * HOUR;
+        let back = t0 + 10.0 * HOUR;
+        let run = |left_after: u32, expires: Option<f64>, new_reset: f64| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(FILE);
+            let mut first = Recorder::new(path.clone());
+            first.record(&codex(t0, 0.8, t0 + 2.0 * DAY, 1, expires));
+            let saved = std::fs::read_to_string(dir.path().join("history-refills.json")).unwrap();
+            assert!(saved.contains("codex-1") && !saved.contains("someone") && !saved.contains("example.com"), "{saved}");
+            drop(first);
+            let mut again = Recorder::new(path);
+            again.record(&codex(back, 0.05, new_reset, left_after, None));
+            (dir, again)
+        };
+        // 줄었고 그사이 일찍 리셋된 창: 그 창이 시작된 시각에 1장
+        let (_dir, r) = run(0, Some(t0 + 20.0 * DAY), refill_at + week);
+        let events = r.events(back);
+        assert_eq!(events, [Event::refill(refill_at, "codex-1", 1)]);
+        let points = r.points(back);
+        let refs: Vec<&Point> = points.iter().collect();
+        let windows = cycles(&refs, back);
+        assert_eq!(boundaries(&windows, &[refill_at], t0 - DAY, back + DAY), [Boundary { at: refill_at, refill: true }]);
+        // 창이 그대로면 언제 썼는지 몰라 적지 않음
+        let (_dir, r) = run(0, Some(t0 + 20.0 * DAY), t0 + 2.0 * DAY);
+        assert!(r.events(back).is_empty());
+        // 가장 먼저 만료되는 리필권이 그사이 만료: 만료로 줄어든 것
+        let (_dir, r) = run(0, Some(t0 + 5.0 * HOUR), refill_at + week);
+        assert!(r.events(back).is_empty());
+        // 계정을 지우면 그 계정의 장 수도 잊고, 기록 전체 삭제는 파일도 지움
+        let (dir, mut r) = run(0, Some(t0 + 20.0 * DAY), refill_at + week);
+        r.forget_account("codex-1", back).unwrap();
+        assert!(!dir.path().join("history-refills.json").exists());
+        r.record(&codex(back + HOUR, 0.1, refill_at + week, 2, None));
+        assert!(dir.path().join("history-refills.json").exists());
+        r.clear().unwrap();
+        assert!(!dir.path().join("history-refills.json").exists());
     }
 
     #[test]
