@@ -86,6 +86,9 @@ pub const MIN_STEP: f64 = 0.005;
 pub const SAME_WINDOW_SECS: f64 = 120.0;
 /// 새 창을 본 직후 옛 창의 값이 섞여 오면 이만큼 동안은 적지 않음 (잘못 본 새 창에 계속 막히지 않게 잠깐만)
 const STALE_WINDOW_SECS: f64 = 10.0 * MINUTE;
+/// 계정의 마지막 값보다 이만큼 넘게 앞에서 끊긴 그래프는 공급자가 더 주지 않는 그래프 (기본 그래프로 고르지 않음).
+/// 같은 확인에서 오는 그래프는 15분마다 저장되고, 2일이 지난 기록은 시간마다 마지막 값만 남으므로 1시간
+const CURRENT_METER_SECS: f64 = HOUR;
 /// 한 값이 다음 값 없이 이어진다고 보는 시간 (앱이 꺼졌거나 값을 못 받은 동안은 빈칸)
 const COVER_SECS: f64 = 75.0 * MINUTE;
 /// 컴퓨터 시계가 조금 앞서도 받아들임
@@ -1337,7 +1340,7 @@ pub struct Options {
     pub range: Range,
     /// 계정 번호 (없거나 지운 계정이면 기록이 있는 첫 계정)
     pub account: String,
-    /// 그래프 이름 (없으면 가장 짧은 창)
+    /// 그래프 이름 (없으면 지금도 오는 그래프 중 가장 짧은 창)
     pub meter: String,
     /// Selected meter keys; empty means the legacy single `meter` selection.
     pub selected_meters: Vec<String>,
@@ -1895,6 +1898,8 @@ fn spread_split(points: &[&Point], slots: &[Slot], cuts: &[f64], now: f64) -> Ve
 struct Cycle {
     resets_at: f64,
     first: f64,
+    /// 이 주기의 값을 처음 본 시각 (시작 전 창으로 보였으면 `first`보다 이름): 앞 주기는 늦어도 이때 끝남
+    seen: f64,
     last: f64,
     last_ratio: f64,
     peak: f64,
@@ -1928,7 +1933,7 @@ fn cycles(points: &[&Point], now: f64) -> Vec<Cycle> {
                 if c.first_hit.is_none() && texts::spent(p.ratio) { c.first_hit = Some(ts); }
                 c.resets_at = reset;
             }
-            _ => out.push(Cycle { resets_at: reset, first: ts, last: ts, last_ratio: p.ratio, peak: p.ratio, first_hit: texts::spent(p.ratio).then_some(ts) }),
+            _ => out.push(Cycle { resets_at: reset, first: ts, seen: ts, last: ts, last_ratio: p.ratio, peak: p.ratio, first_hit: texts::spent(p.ratio).then_some(ts) }),
         }
     }
     out
@@ -1957,7 +1962,7 @@ fn kpi(label: &str, value: String, unit: &str, sub: String, tone: &str) -> Value
     json!({ "label": label, "value": value, "unit": unit, "sub": sub, "tone": tone })
 }
 
-/// 리셋 경계: 앞 주기가 끝나고 다음 주기가 시작한 시각 (리셋 시각, 리필권으로 일찍 끝났으면 새 주기의 첫 값)
+/// 리셋 경계: 앞 주기가 끝나고 다음 주기가 시작한 시각 (리셋 시각, 일찍 끝났으면 새 주기를 처음 본 시각)
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Boundary {
     at: f64,
@@ -1967,20 +1972,26 @@ struct Boundary {
 
 /// `start`~`end` 안의 리셋 경계 (오래된 것부터)
 fn boundaries(windows: &[Cycle], refills: &[f64], start: f64, end: f64) -> Vec<Boundary> {
-    windows
-        .windows(2)
-        .filter_map(|pair| {
-            let at = pair[0].resets_at.min(pair[1].first).max(pair[0].last);
-            // 리필권: 경계 근처, 아니면 앞 주기의 마지막 값과 다음 주기의 첫 값 사이 (앱이 꺼진 동안 쓴 리필권은 그 시각에 경계)
-            let near = refills.iter().any(|r| (r - at).abs() <= REFILL_NEAR_SECS);
-            let between = refills.iter().copied().filter(|r| *r > pair[0].last && *r < pair[1].first).reduce(f64::max);
-            let (at, refill) = match between {
-                Some(r) if !near => (r, true),
-                _ => (at, near),
-            };
-            (at > start && at < end).then_some(Boundary { at, refill })
-        })
-        .collect()
+    windows.windows(2).map(|pair| boundary(&pair[0], &pair[1], refills)).filter(|b| b.at > start && b.at < end).collect()
+}
+
+/// `before` 주기가 끝나고 `after` 주기가 시작한 경계
+fn boundary(before: &Cycle, after: &Cycle, refills: &[f64]) -> Boundary {
+    // 늦어도 다음 주기를 처음 본 때 (시작 전 창으로 먼저 보였으면 첫 사용 전)
+    let at = before.resets_at.min(after.seen).max(before.last);
+    // 리필권: 경계 근처, 아니면 앞 주기의 마지막 값과 다음 주기를 처음 본 때 사이 (앱이 꺼진 동안 쓴 리필권은 그 시각에 경계)
+    let near = refills.iter().any(|r| (r - at).abs() <= REFILL_NEAR_SECS);
+    let between = refills.iter().copied().filter(|r| *r > before.last && *r < after.seen).reduce(f64::max);
+    match between {
+        Some(r) if !near => Boundary { at: r, refill: true },
+        _ => Boundary { at, refill: near },
+    }
+}
+
+/// 주기가 끝난 시각: 다음 주기가 있으면 그 경계 (리필권·요금제 변경으로 일찍 끝난 주기), 없으면 리셋 시각
+fn cycle_end(windows: &[Cycle], cycle: &Cycle, refills: &[f64]) -> f64 {
+    let next = windows.iter().position(|c| std::ptr::eq(c, cycle)).and_then(|i| windows.get(i + 1));
+    next.map_or(cycle.resets_at, |n| boundary(cycle, n, refills).at.min(cycle.resets_at))
 }
 
 /// 시각의 가로 위치 (0~1): 칸 번호 기준 (칸 길이가 조금씩 다른 서머타임 날도 막대·점과 맞게)
@@ -2080,7 +2091,8 @@ fn cells(slots: &[Slot], buckets: &[Bucket], flags: &[Flag], reach: usize, left:
 
 /// 기록 페이지 JSON. 계정 하나 → 그 계정의 그래프 하나를 고르고, 기간별로
 /// 요약 4개, 막대 칸(최고·평균), 선 그래프 점, 아래 눈금, 리셋 경계, 마일스톤, 최근 리셋 주기.
-/// 계정이 없거나 지운 계정이면 기록이 있는 첫 계정, 그래프가 없으면 가장 짧은 창.
+/// 계정이 없거나 지운 계정이면 기록이 있는 첫 계정, 그래프가 없으면 지금도 오는 그래프 중 가장 짧은 창
+/// (요금제가 바뀌어 공급자가 더 주지 않는 그래프는 목록에 남지만 직접 고를 때만).
 /// 선 그래프는 리셋마다 끊어 그림 (리셋 경계 `drops`): 보이는 리셋이 [`MAX_DROPS`]개 이하이고 점 하나가 창보다 짧을 때만
 /// (7일·30일 × 5시간은 리셋이 너무 많아 추이만). 한도 리셋 표시도 그때만
 pub fn view(points: &[Point], events: &[Event], accounts: &[Account], opts: &Options, now: f64) -> Value {
@@ -2239,7 +2251,13 @@ fn single_view_with_oldest(points: &[Point], events: &[Event], accounts: &[Accou
         .or((!accounts.is_empty()).then_some(0));
     let mut options: Vec<&str> = all.iter().filter(|s| Some(s.account) == picked).map(|s| s.meter).collect();
     options.sort_by(|a, b| rank(a).cmp(&rank(b)));
-    let meter = options.iter().copied().find(|m| *m == opts.meter).or_else(|| options.first().copied()).unwrap_or("");
+    let last_of = |meter: &str| all.iter().find(|s| Some(s.account) == picked && s.meter == meter).and_then(|s| s.points.last()).map(|p| p.ts);
+    let latest = options.iter().filter_map(|m| last_of(m)).reduce(f64::max);
+    let current = |meter: &str| matches!((last_of(meter), latest), (Some(last), Some(latest)) if last >= latest - CURRENT_METER_SECS);
+    let meter = options.iter().copied().find(|m| *m == opts.meter)
+        .or_else(|| options.iter().copied().find(|m| current(m)))
+        .or_else(|| options.first().copied())
+        .unwrap_or("");
     let series: &[&Point] = all.iter().find(|s| Some(s.account) == picked && s.meter == meter).map_or(&[], |s| &s.points);
     let windows = cycles(series, now);
     let window = windows.last().map(|c| (c.start(meter), c.resets_at));
@@ -2420,16 +2438,18 @@ fn single_view_with_oldest(points: &[Point], events: &[Event], accounts: &[Accou
         }).collect::<Vec<_>>(),
         "cycles": shown.iter().rev().take(MAX_CYCLES).map(|c| {
             let from = c.start(meter);
+            // 일찍 끝난 주기(리필권·요금제 변경)는 다음 주기가 시작한 때까지
+            let to = cycle_end(&windows, c, &refills);
             json!({
-                "period": span_tip(from, c.resets_at, now),
-                "startAt": if from <= end && c.resets_at >= start { normalized(from) } else { -1.0 },
-                "endAt": if from <= end && c.resets_at >= start { normalized(c.resets_at) } else { -1.0 },
+                "period": span_tip(from, to, now),
+                "startAt": if from <= end && to >= start { normalized(from) } else { -1.0 },
+                "endAt": if from <= end && to >= start { normalized(to) } else { -1.0 },
                 "peak": (show(c.peak) * 100.0).round(),
                 "hit": texts::spent(c.peak),
-                "ongoing": c.resets_at > now,
+                "ongoing": to > now,
                 // 누르면 이 주기만 보기 (직접 지정)
-                "span": format!("{}:{}", from.round() as i64, c.resets_at.round() as i64),
-                "selected": matches!(range, Range::Custom(a, b) if (a - from).abs() < MINUTE && (b - c.resets_at).abs() < MINUTE),
+                "span": format!("{}:{}", from.round() as i64, to.round() as i64),
+                "selected": matches!(range, Range::Custom(a, b) if (a - from).abs() < MINUTE && (b - to).abs() < MINUTE),
             })
         }).collect::<Vec<_>>(),
     });
@@ -3697,6 +3717,87 @@ mod tests {
         assert!(dir.path().join("history-refills.json").exists());
         r.clear().unwrap();
         assert!(!dir.path().join("history-refills.json").exists());
+    }
+
+    #[test]
+    fn default_meter_skips_a_meter_the_provider_stopped_sending() {
+        // 요금제가 바뀌어 5시간 창이 13일 전에 끊기고 주간만 계속 옴 (Codex 2026-12-15)
+        let now = noon();
+        let keys = |v: &Value| v["meters"].as_array().unwrap().iter().map(|m| m["key"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let labels = |v: &Value| v["meters"].as_array().unwrap().iter().map(|m| m["label"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        for id in ProviderId::ALL {
+            let acc = format!("{}-1", id.key());
+            let accounts = [account(&acc, id.key(), "")];
+            let mut points = Vec::new();
+            for i in 0..8 {
+                points.push(pt(now - 13.0 * DAY + f64::from(i) * 900.0, &acc, "5시간", 0.1 * f64::from(i + 1), Some(now - 13.0 * DAY + 5.0 * HOUR)));
+            }
+            for i in 0..96 {
+                points.push(pt(now - DAY + f64::from(i) * 900.0, &acc, "주간", 0.2, Some(now + 3.0 * DAY)));
+            }
+            for range in [Range::Day, Range::Cycle, Range::Week] {
+                let v = page(&points, &accounts, range, &acc, "", now);
+                assert_eq!((v["meter"].clone(), v["hasData"].clone()), (json!("주간"), json!(true)), "{id:?} {range:?}: 지금도 오는 그래프");
+                assert_eq!(keys(&v), ["5시간", "주간"], "{id:?} {range:?}: 끊긴 그래프도 목록에 남음");
+            }
+            // 직접 고른 그래프는 그대로
+            assert_eq!(page(&points, &accounts, Range::Day, &acc, "5시간", now)["meter"], "5시간", "{id:?}");
+            // 두 그래프가 다 오면 가장 짧은 창
+            let mut both = points.clone();
+            both.push(pt(now - 50.0 * MINUTE, &acc, "5시간", 0.3, Some(now + HOUR)));
+            assert_eq!(page(&both, &accounts, Range::Day, &acc, "", now)["meter"], "5시간", "{id:?}");
+        }
+        let accounts = [account("codex-1", "codex", "")];
+        let points: Vec<Point> = (0..8).map(|i| pt(now - 13.0 * DAY + f64::from(i) * 900.0, "codex-1", "5시간", 0.1, Some(now - 12.0 * DAY)))
+            .chain((0..8).map(|i| pt(now - HOUR + f64::from(i) * 450.0, "codex-1", "주간", 0.2, Some(now + DAY))))
+            .collect();
+        crate::i18n::set(crate::i18n::Lang::Ko);
+        let ko = page(&points, &accounts, Range::Day, "codex-1", "", now);
+        assert_eq!((ko["meter"].clone(), labels(&ko)), (json!("주간"), vec!["5시간".to_owned(), "주간".to_owned()]), "ko");
+        crate::i18n::set(crate::i18n::Lang::En);
+        let en = page(&points, &accounts, Range::Day, "codex-1", "", now);
+        crate::i18n::set(crate::i18n::Lang::Ko);
+        assert_eq!((en["meter"].clone(), labels(&en)), (json!("주간"), vec!["5-hour".to_owned(), "Weekly".to_owned()]), "en");
+    }
+
+    #[test]
+    fn a_cycle_cut_short_by_a_new_window_is_not_ongoing() {
+        // 주간 창이 6시간 만에 새로 시작함 (요금제 변경, Codex 2026-12-28 18:08)
+        let now = noon();
+        let week = 7.0 * DAY;
+        let first = now - 6.0 * HOUR;
+        let switch = now - 20.0 * MINUTE;
+        let mut points: Vec<Point> = (0..22).map(|i| pt(first + f64::from(i) * 900.0, "codex-1", "주간", 0.01 * f64::from(i + 1), Some(first + week))).collect();
+        points.push(pt(switch + 17.0, "codex-1", "주간", 0.0, Some(switch + week)));
+        points.extend((1..4).map(|i| pt(switch + f64::from(i) * 300.0, "codex-1", "주간", 0.01 * f64::from(i), Some(switch + week))));
+        let accounts = [account("codex-1", "codex", "")];
+        let span = |a: f64, b: f64| format!("{}:{}", a.round() as i64, b.round() as i64);
+        for range in [Range::Day, Range::Week, Range::Cycle] {
+            let v = page(&points, &accounts, range, "codex-1", "주간", now);
+            let cycles = v["cycles"].as_array().unwrap();
+            assert_eq!(cycles.len(), 2, "{range:?}");
+            assert_eq!((cycles[0]["ongoing"].clone(), cycles[0]["span"].clone()), (json!(true), json!(span(switch, switch + week))), "{range:?}: 새 주기");
+            assert_eq!((cycles[1]["ongoing"].clone(), cycles[1]["span"].clone()), (json!(false), json!(span(first, switch + 17.0))), "{range:?}: 일찍 끝난 주기는 다음 주기가 시작한 때까지");
+            if range != Range::Cycle {
+                assert!(cycles[1]["endAt"].as_f64().unwrap() < 1.0, "{range:?}");
+            }
+        }
+        // 앱이 꺼진 동안 리셋되고 새 창이 시작 전(0%)으로 먼저 보임: 앞 주기는 새 창을 처음 본 때까지, 새 주기는 첫 사용부터
+        let seen = switch - 40.0 * MINUTE;
+        let used = switch - 20.0 * MINUTE;
+        let mut late: Vec<Point> = points.iter().filter(|p| p.ts < first + 2.0 * HOUR).cloned().collect();
+        late.push(pt(seen, "codex-1", "주간", 0.0, Some(seen + week)));
+        late.push(pt(seen + 15.0 * MINUTE, "codex-1", "주간", 0.0, Some(seen + 15.0 * MINUTE + week)));
+        late.extend((1..5).map(|i| pt(used + f64::from(i) * 300.0, "codex-1", "주간", 0.01 * f64::from(i), Some(used + week))));
+        let v = page(&late, &accounts, Range::Day, "codex-1", "주간", now);
+        assert_eq!((v["cycles"][0]["ongoing"].clone(), v["cycles"][0]["span"].clone()), (json!(true), json!(span(used, used + week))), "첫 사용부터");
+        assert_eq!((v["cycles"][1]["ongoing"].clone(), v["cycles"][1]["span"].clone()), (json!(false), json!(span(first, seen))), "새 창을 처음 본 때까지");
+        // 앱이 꺼진 동안 리필권으로 끝난 주기는 리필권 시각까지
+        let gap: Vec<Point> = points.iter().filter(|p| p.ts < first + 2.0 * HOUR || p.ts > switch).cloned().collect();
+        let refill_at = switch - HOUR;
+        let opts = Options { account: "codex-1".into(), meter: "주간".into(), ..Options::new(Range::Day) };
+        let v = view(&gap, &[Event::refill(refill_at, "codex-1", 1)], &accounts, &opts, now);
+        assert_eq!((v["cycles"][1]["ongoing"].clone(), v["cycles"][1]["span"].clone()), (json!(false), json!(span(first, refill_at))));
     }
 
     #[test]
