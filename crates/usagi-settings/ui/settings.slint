@@ -27,6 +27,8 @@ export struct UpdateInfo {
     status: string, install: string, busy: bool, managed: bool, failed: bool,
     // 버전 선택 상자: 줄 글자(choice-labels)와 같은 순서의 버전·확인 창 글자, 목록에서 뺀 버전 안내
     choices: [VersionChoice], choice-labels: [string], choices-note: string,
+    // 지금 버전 줄 번호 (목록에 없으면 -1)
+    current-choice: int,
 }
 export struct LoginInfo {
     id: string, provider: string, message: string, can-open: bool, accepts-code: bool, done: bool, failed: bool,
@@ -140,8 +142,9 @@ export component SettingsView inherits Window {
     changed debug-scroll => { scroll.content-y = -root.debug-scroll; }
     private property <bool> show-font-license;
     private property <bool> show-notes;
-    // 버전 선택 상자에서 고른 줄 (-1: 고르지 않음). 목록이 바뀌면 다시 고름
+    // 버전 선택 상자에서 고른 줄 (-1: 고르지 않음, 상자에는 지금 버전). 목록이 바뀌면 다시 고름
     private property <int> version-pick: -1;
+    private property <int> version-shown: root.version-pick >= 0 ? root.version-pick : root.update.choices.length > 0 ? root.update.current-choice : -1;
     private property <string> choice-key: root.update.choice-labels.length > 0 ? root.update.choices[0].version + "/" + root.update.choice-labels.length : "";
     changed choice-key => { root.version-pick = -1; }
     private property <float> notes-k: root.show-notes ? 1 : 0;
@@ -628,12 +631,13 @@ export component SettingsView inherits Window {
                                 UiButton { text: @tr("업데이트 확인"); enabled: !root.update.busy; clicked => { Actions.command("checkUpdate"); } } }
                             if !root.update.managed: Rule {}
                             if !root.update.managed: SettingRow { icon: @image-url("icons/history.svg"); title: @tr("설치할 버전"); subtitle: @tr("지금 v{}", root.version);
-                                Dropdown { width: 200px; label: @tr("설치할 버전"); model: root.update.choice-labels; current: root.version-pick; debug-name: "versions";
+                                // 가장 긴 줄(베타이면서 현재, 영어)이 상자와 목록에서 한 줄에 들어가는 너비
+                                Dropdown { width: 256px; label: @tr("설치할 버전"); model: root.update.choice-labels; current: root.version-shown; debug-name: "versions";
                                     summary: root.update.choice-labels.length > 0 ? @tr("버전 고르기") : @tr("업데이트 확인 후 선택");
                                     note: root.update.choices-note;
                                     selected(i) => { root.version-pick = i; } }
                                 UiButton { text: @tr("설치"); label: @tr("고른 버전 설치");
-                                    enabled: !root.update.busy && root.version-pick >= 0 && root.version-pick < root.update.choices.length;
+                                    enabled: !root.update.busy && root.version-pick >= 0 && root.version-pick < root.update.choices.length && root.version-pick != root.update.current-choice;
                                     clicked => {
                                         Actions.ask("installVersion", root.update.choices[root.version-pick].version,
                                             root.update.choices[root.version-pick].title, root.update.choices[root.version-pick].detail);

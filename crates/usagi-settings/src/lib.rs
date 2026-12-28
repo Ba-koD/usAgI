@@ -808,11 +808,14 @@ mod tests {
         // 본체가 만드는 이전 버전 확인 글자 (가장 긴 경우)
         const OLDER: &str = "지금 버전(v0.9.0-beta.6)보다 이전 버전. 그 버전에 없는 기능과 설정은 쓸 수 없음. 설치하면 자동 업데이트 끔. 다시 켜면 최신 버전으로 업데이트. 설치 후 usAgI 다시 시작.";
         let versions: Vec<String> = (0..12).map(|i| format!("0.{}.0", 20 - i)).collect();
-        let choices: Vec<_> = versions.iter().map(|v| json!({
-            "version": v, "label": format!("v{v}"), "title": format!("v{v} 설치 확인"), "detail": format!("{v}: {OLDER}"),
-        })).collect();
-        let state = json!({ "version": "0.9.0-beta.6", "update": {
-            "status": "latest", "checkedAt": "15:12", "choices": choices, "choicesNote": "지금 계정을 불러오지 못하는 이전 버전 2개 제외",
+        // 맨 위는 지금 버전 (확인 창 글자 없음)
+        const CURRENT: &str = "0.21.0-beta.12";
+        let choices: Vec<_> = std::iter::once(json!({ "version": CURRENT, "label": format!("v{CURRENT} · 베타 (현재)"), "current": true }))
+            .chain(versions.iter().map(|v| json!({
+                "version": v, "label": format!("v{v}"), "title": format!("v{v} 설치 확인"), "detail": format!("{v}: {OLDER}"),
+            }))).collect();
+        let state = json!({ "version": CURRENT, "update": {
+            "status": "latest", "checkedAt": "15:12", "current": CURRENT, "choices": choices, "choicesNote": "지금 계정을 불러오지 못하는 이전 버전 2개 제외",
         }});
         let send = |event| { view.window().dispatch_event(event); };
         let click = |x: f32, y: f32| {
@@ -838,7 +841,7 @@ mod tests {
         let empty = json!({ "version": "0.9.0-beta.6", "update": { "status": "latest", "checkedAt": "15:12", "choices": [] }});
         view.set_page(5);
         // (상자 가운데 x, 설치 단추 x, 확인 창 [설치]·[취소] x): 상자와 단추는 줄의 오른쪽 끝, 확인 창은 가운데 420px (긴 글자 세 줄이면 단추 y 395)
-        for (width, field_x, install_x, confirm_x, cancel_x) in [(1000_u32, 787.0, 921.0, 659.0, 598.0), (640, 443.0, 577.0, 479.0, 418.0)] {
+        for (width, field_x, install_x, confirm_x, cancel_x) in [(1000_u32, 759.0, 921.0, 659.0, 598.0), (640, 415.0, 577.0, 479.0, 418.0)] {
             window.set_size(slint::PhysicalSize::new(width, 700));
             // 목록이 바뀌면 고른 줄을 풀고, 고르기 전에는 설치 단추가 확인 창을 열지 않음
             super::view_state::apply(&view, &empty);
@@ -847,8 +850,24 @@ mod tests {
             settle(width, &format!("versions-{width}-closed"));
             click(install_x, 180.0);
             assert_eq!(actions.get_confirm_cmd(), "", "{width}px 고르기 전");
+            assert_eq!(view.get_update().current_choice, 0, "고르기 전 상자에는 지금 버전");
+            // 지금 버전 줄을 골라도 설치 단추는 꺼져 있음
             click(field_x, 180.0);
             settle(width, &format!("versions-{width}-open"));
+            click(field_x, 228.0);
+            settle(width, &format!("versions-{width}-current"));
+            click(install_x, 180.0);
+            assert_eq!(actions.get_confirm_cmd(), "", "{width}px 지금 버전은 설치하지 않음");
+            // 지금 버전 줄이 한 줄에 들어감 (두 줄로 넘치면 y 252도 첫 줄이고, 상자에서는 (현재)가 잘림)
+            click(field_x, 180.0);
+            settle(width, &format!("versions-{width}-second"));
+            click(field_x, 252.0);
+            click(install_x, 180.0);
+            assert_eq!(actions.get_confirm_id(), "0.20.0", "{width}px 둘째 줄");
+            settle(width, &format!("versions-{width}-second-confirm"));
+            click(cancel_x, 395.0);
+            click(field_x, 180.0);
+            settle(width, &format!("versions-{width}-reopen"));
             for _ in 0..12 { wheel(field_x, 330.0, -60.0); }
             settle(width, &format!("versions-{width}-bottom"));
             // 마지막 줄 (목록 아래 안내 바로 위)
@@ -878,9 +897,14 @@ mod tests {
         let (view, window) = headless_settings();
         slint::select_bundled_translation("en").unwrap();
         view.set_page(5);
-        for (name, choices) in [("empty", json!([])), ("listed", json!([{"version": "0.8.1", "label": "v0.8.1", "title": "Install v0.8.1?", "detail": "x"}]))] {
-            super::view_state::apply(&view, &json!({ "version": "0.9.0-beta.6", "update": { "status": "latest", "checkedAt": "3:12 PM", "choices": choices }}));
-            for width in [1000_u32, 640] {
+        const CURRENT: &str = "0.21.0-beta.12";
+        let actions = view.global::<super::Actions>();
+        for (name, choices) in [("empty", json!([])), ("listed", json!([
+            {"version": CURRENT, "label": format!("v{CURRENT} · beta (current)"), "current": true},
+            {"version": "0.8.1", "label": "v0.8.1", "title": "Install v0.8.1?", "detail": "x"},
+        ]))] {
+            super::view_state::apply(&view, &json!({ "version": CURRENT, "update": { "status": "latest", "checkedAt": "3:12 PM", "current": CURRENT, "choices": choices }}));
+            for (width, field_x, install_x) in [(1000_u32, 746.0, 915.0), (640, 402.0, 571.0)] {
                 window.set_size(slint::PhysicalSize::new(width, 700));
                 let mut pixels = vec![slint::Rgb8Pixel::new(0, 0, 0); width as usize * 700];
                 for _ in 0..3 {
@@ -891,6 +915,31 @@ mod tests {
                 }
                 assert!(pixels.iter().any(|p| *p != pixels[0]));
                 dump(&pixels, width, 700, &format!("versions-en-{name}-{width}"));
+                if name == "empty" { continue; }
+                // 영어도 지금 버전 줄이 한 줄에 들어가 둘째 줄이 y 252
+                let click = |x: f32, y: f32| {
+                    use slint::platform::{PointerEventButton, WindowEvent};
+                    let position = slint::LogicalPosition::new(x, y);
+                    view.window().dispatch_event(WindowEvent::PointerMoved { position });
+                    view.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+                    view.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+                };
+                click(field_x, 180.0);
+                for _ in 0..4 {
+                    std::thread::sleep(std::time::Duration::from_millis(70));
+                    slint::platform::update_timers_and_animations();
+                    window.request_redraw();
+                    window.draw_if_needed(|renderer| { renderer.render(&mut pixels, width as usize); });
+                }
+                dump(&pixels, width, 700, &format!("versions-en-open-{width}"));
+                click(field_x, 252.0);
+                click(install_x, 180.0);
+                assert_eq!(actions.get_confirm_id(), "0.8.1", "{width}px 둘째 줄");
+                actions.set_confirm_cmd("".into());
+                actions.set_confirm_id("".into());
+                // 고른 줄을 풀어 다음 너비도 처음부터
+                super::view_state::apply(&view, &json!({ "version": CURRENT, "update": { "status": "latest", "choices": [] }}));
+                super::view_state::apply(&view, &json!({ "version": CURRENT, "update": { "status": "latest", "checkedAt": "3:12 PM", "current": CURRENT, "choices": choices }}));
             }
         }
     }

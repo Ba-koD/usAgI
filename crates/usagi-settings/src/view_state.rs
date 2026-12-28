@@ -543,6 +543,9 @@ fn update(v: &Value) -> UpdateInfo {
         }).collect()
     };
     let labels: Vec<SharedString> = choices.iter().map(|c| c.label.clone()).collect();
+    // 지금 버전 줄 (고르기 전 상자에 보이고, 설치 단추는 꺼짐)
+    let current = text(v, "current");
+    let current_choice = choices.iter().position(|c| c.version == current).map_or(-1, |i| i as i32);
     UpdateInfo {
         status: description.into(),
         install: install.into(),
@@ -552,6 +555,7 @@ fn update(v: &Value) -> UpdateInfo {
         choices: ModelRc::new(VecModel::from(choices)),
         choice_labels: ModelRc::new(VecModel::from(labels)),
         choices_note: text(v, "choicesNote").into(),
+        current_choice,
     }
 }
 

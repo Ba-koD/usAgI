@@ -718,6 +718,17 @@ impl Controller {
             _ => "idle",
         };
         let (choices, hidden) = self.version_choices();
+        let mut rows: Vec<Value> = choices.iter().map(|r| self.choice_json(r)).collect();
+        // 지금 버전도 버전 순서 자리에 (현재)로 표시. 설치할 수 있는 줄은 아님 (`install_version`은 목록의 다른 버전만)
+        if !self.update.choices.is_empty() {
+            let at = choices.iter().position(|r| crate::version::is_newer(crate::VERSION, &r.version)).unwrap_or(rows.len());
+            let label = version_label(crate::VERSION, crate::version::is_prerelease(crate::VERSION));
+            rows.insert(at, json!({
+                "version": crate::VERSION,
+                "label": crate::tr!(format!("{label} (현재)"), format!("{label} (current)")),
+                "current": true,
+            }));
+        }
         json!({
             "status": status,
             "current": crate::VERSION,
@@ -731,10 +742,11 @@ impl Controller {
             "repo": self.platform.repo,
             "brew": self.platform.managed_update.is_some(),
             "managedHint": self.managed_hint(),
-            "choices": choices.iter().map(|r| self.choice_json(r)).collect::<Vec<_>>(),
+            "choices": rows,
             "choicesNote": (hidden > 0).then(|| crate::tr!(
                 format!("지금 계정을 불러오지 못하는 이전 버전 {hidden}개 제외"),
-                format!("{hidden} older versions that can't load your current accounts are hidden")
+                if hidden == 1 { "1 older version that can't load your current accounts is hidden".to_string() }
+                else { format!("{hidden} older versions that can't load your current accounts are hidden") }
             )),
         })
     }
@@ -761,7 +773,7 @@ impl Controller {
     /// 버전 선택 상자의 한 줄과 설치 확인 창 글자
     fn choice_json(&self, r: &Release) -> Value {
         let v = &r.version;
-        let label = if r.prerelease { crate::tr!(format!("v{v} · 베타"), format!("v{v} · beta")) } else { format!("v{v}") };
+        let label = version_label(v, r.prerelease);
         let mut detail = Vec::new();
         if crate::version::is_newer(crate::VERSION, v) {
             detail.push(crate::tr!(
@@ -2408,6 +2420,11 @@ fn history_retention(st: &State) -> crate::history::Retention {
 
 /// 기록 페이지 보기 설정: 기간 (직접 지정은 저장된 기간, 없으면 지금 시간 칸까지 24시간), 계정, 그래프,
 /// 사용량·남은 양, 마일스톤
+/// 버전 선택 상자의 버전 글자: v0.9.0-beta.1 · 베타
+fn version_label(version: &str, prerelease: bool) -> String {
+    if prerelease { crate::tr!(format!("v{version} · 베타"), format!("v{version} · beta")) } else { format!("v{version}") }
+}
+
 fn history_options(st: &State, now: f64, oldest: Option<f64>) -> crate::history::Options {
     use crate::history::{Marks, Options, Range};
     let key = st.pref_str("historyRange", Range::DEFAULT);
@@ -2938,7 +2955,7 @@ mod tests {
 
     fn choice_rows(c: &Controller) -> Vec<(String, String, String, String)> {
         let state = c.settings_state(&HostInfo::default());
-        state["update"]["choices"].as_array().unwrap().iter().map(|row| {
+        state["update"]["choices"].as_array().unwrap().iter().filter(|row| row["current"] != true).map(|row| {
             let text = |k: &str| row[k].as_str().unwrap().to_string();
             (text("version"), text("label"), text("title"), text("detail"))
         }).collect()
@@ -3995,6 +4012,37 @@ mod tests {
         assert_eq!(choice_rows(&c).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["9.0.0", "0.8.1"]);
     }
 
+    /// 지금 버전도 버전 순서 자리에 (현재)로 한 줄. 고를 수 있는 다른 버전이 없으면(확인 전) 빈 목록, 그 줄은 설치하지 않음
+    #[test]
+    fn version_choices_mark_the_current_version_in_both_languages() {
+        let cur = crate::VERSION;
+        let beta = crate::version::is_prerelease(cur);
+        let all = |c: &Controller| c.settings_state(&HostInfo::default())["update"]["choices"].as_array().unwrap().iter()
+            .map(|r| (r["version"].as_str().unwrap().to_string(), r["current"] == true)).collect::<Vec<_>>();
+        let current = |c: &Controller| c.settings_state(&HostInfo::default())["update"]["choices"].as_array().unwrap().iter()
+            .find(|r| r["current"] == true).map(|r| r["label"].as_str().unwrap().to_string());
+        let mut c = ctl("windows", None);
+        pref(&mut c, "betaUpdates", json!(true));
+        pref(&mut c, "locale", json!("ko"));
+        assert!(all(&c).is_empty(), "업데이트 확인 전");
+        listed(&mut c, &["9.0.0", "0.9.0-beta.1", "0.8.1"]);
+        assert_eq!(all(&c), [("9.0.0".into(), false), (cur.to_string(), true), ("0.9.0-beta.1".into(), false), ("0.8.1".into(), false)]);
+        assert_eq!(current(&c), Some(if beta { format!("v{cur} · 베타 (현재)") } else { format!("v{cur} (현재)") }));
+        pref(&mut c, "locale", json!("en"));
+        assert_eq!(current(&c), Some(if beta { format!("v{cur} · beta (current)") } else { format!("v{cur} (current)") }));
+        // 지금이 가장 새 버전이면 맨 위, 다른 버전이 모두 새 버전이면 맨 아래. 베타를 꺼도 지금 버전은 남음
+        listed(&mut c, &["0.8.1"]);
+        assert_eq!(all(&c), [(cur.to_string(), true), ("0.8.1".into(), false)]);
+        listed(&mut c, &["9.0.1", "9.0.0"]);
+        assert_eq!(all(&c).last(), Some(&(cur.to_string(), true)));
+        pref(&mut c, "betaUpdates", json!(false));
+        assert_eq!(all(&c).len(), 3);
+        // 지금 버전 줄은 설치하지 않고 자동 업데이트도 그대로
+        let fx = ipc(&mut c, json!({"cmd": "installVersion", "id": cur}));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::DownloadUpdate { .. } | Effect::ApplyUpdate(_))));
+        assert!(c.auto_update());
+    }
+
     /// 같은 상자와 확인 창의 영어
     #[test]
     fn version_choices_reach_settings_with_confirm_text_in_english() {
@@ -4015,7 +4063,9 @@ mod tests {
             revision: 0, statusline_original: None, identity: None, key_mode: None, key_hint: None,
         };
         accounts::save(&mut c.notices.state, &[kiro]).unwrap();
-        assert_eq!(c.settings_state(&HostInfo::default())["update"]["choicesNote"], "1 older versions that can't load your current accounts are hidden");
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["choicesNote"], "1 older version that can't load your current accounts is hidden");
+        listed(&mut c, &["9.0.0", "0.9.0-beta.1", "0.8.1"]);
+        assert_eq!(c.settings_state(&HostInfo::default())["update"]["choicesNote"], "2 older versions that can't load your current accounts are hidden");
     }
 
     /// 고른 버전 설치: 목록에 있는 버전만, 가장 새 버전이 아니면 자동 업데이트를 끄고 저장한 뒤 받아 바로 설치

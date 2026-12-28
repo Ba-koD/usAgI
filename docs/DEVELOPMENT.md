@@ -175,7 +175,7 @@ Cursor 3.x가 `cursor-safe-storage:v1:`로 암호화한 토큰은 복호화하�
 - 릴리스 정보(`releases/latest`, 릴리스 목록 응답)는 1 MiB까지만 받음 (새 버전 파일은 64 MiB)
 - **설치할 버전** (`update::parse_choices`): 릴리스 목록에서 지금 버전을 뺀 새 버전·이전 버전 중, 초안이 아니고 베타 포함 설정에 맞고 파일·체크섬·서명이 있는 릴리스만, 새 버전부터. 받을 수 없는 릴리스는 오류 없이 뺌. 목록을 받지 못한 확인은 지난 목록 유지, 베타 포함을 끄면 베타를 뺌
   - 지금 계정의 공급자를 불러오지 못하는 버전은 뺌 (`update::keeps_accounts`, 공급자마다 첫 지원 버전은 `ProviderId::since`: Claude·Codex 0.3.1, Antigravity 0.6.0, Copilot·Cursor·Grok·Gemini 0.9.0-beta.1, 나머지 0.9.0-beta.3). 예전 버전의 `accounts::load`는 모르는 공급자의 계정을 버리고 그대로 저장하기 때문. 뺀 개수는 `choicesNote`
-  - 설정 JSON `update.choices`: `version`, `label`(베타 표시), `title`(`v… 설치 확인`), `detail`(이전 버전 안내, 자동 업데이트를 끄는지, 다시 시작). 확인 창의 [설치]는 `{"cmd":"installVersion","id":"<버전>"}`
+  - 설정 JSON `update.choices`: `version`, `label`(베타 표시), `title`(`v… 설치 확인`), `detail`(이전 버전 안내, 자동 업데이트를 끄는지, 다시 시작). 지금 버전도 버전 순서 자리에 한 줄 (`current: true`, `label` 끝에 `(현재)`, `title`·`detail` 없음, 다른 버전이 하나도 없으면 빼고 빈 목록). 설정 창은 고르기 전 상자에 그 줄을 표시하고 [설치]를 끔, 본체도 지금 버전의 `installVersion`은 무시. 확인 창의 [설치]는 `{"cmd":"installVersion","id":"<버전>"}`
   - `installVersion`은 목록에 있고 계정을 모두 불러오는 버전만 받음 (화면이 보낸 글자를 그대로 쓰지 않음). 가장 새 버전이 아니고 자동 업데이트가 켜져 있으면 먼저 `autoUpdate`를 끄고 저장, 저장하지 못하면 설치하지 않음. 받아 둔 다른 버전은 버리고 고른 버전을 받아 검증한 뒤 바로 설치 (설정 창이 열려 있어도). 받는 중·패키지 관리자 설치·mock 빌드는 무시
   - 고른 이전 버전을 받다 실패하면 오류와 **다시 시도**. 이전 버전은 "새 버전"으로 표시하지 않음
 
