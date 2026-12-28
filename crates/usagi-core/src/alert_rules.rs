@@ -87,6 +87,9 @@ pub struct Rule {
     pub conditions: Vec<Condition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_reset: Option<i64>,
+    /// `last_reset`이 아직 시작하지 않은 창의 것인지 (0%, 확인할 때마다 리셋 시각이 밀림: [`crate::history::unstarted`])
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    idle: bool,
 }
 
 impl Rule {
@@ -116,14 +119,14 @@ pub(crate) fn apply(state: &mut State, key: &str, msg: &Value) {
         let Some(index) = items.iter().position(|rule| Some(rule.id) == id) else { return };
         items.remove(index);
     } else {
-        let Some((id, last_reset)) = (if new {
-            items.iter().map(|r| r.id).max().unwrap_or(0).checked_add(1).map(|id| (id, None))
+        let Some((id, last_reset, idle)) = (if new {
+            items.iter().map(|r| r.id).max().unwrap_or(0).checked_add(1).map(|id| (id, None, false))
         } else if msg["op"] == "edit" {
-            items.iter().find(|r| Some(r.id) == id).map(|r| (r.id, r.last_reset))
+            items.iter().find(|r| Some(r.id) == id).map(|r| (r.id, r.last_reset, r.idle))
         } else { None }) else { return };
         let Ok(logic) = Logic::deserialize(&msg["logic"]) else { return };
         let Ok(conditions) = Vec::<Condition>::deserialize(&msg["conditions"]) else { return };
-        let rule = Rule { id, logic, conditions, last_reset };
+        let rule = Rule { id, logic, conditions, last_reset, idle };
         if !rule.valid(key) { return; }
         if new { items.push(rule); }
         else if let Some(old) = items.iter_mut().find(|r| r.id == id) { *old = rule; }
@@ -136,25 +139,35 @@ pub(crate) fn apply(state: &mut State, key: &str, msg: &Value) {
     else { value["rules"] = json!(items); }
 }
 
-pub(crate) fn due(state: &mut State, key: &str, meter: &Meter, now: f64) -> Vec<Rule> {
-    if !meter.exact || meter.resets_at.is_some_and(|reset| reset <= now) { return Vec::new(); }
-    let Some(graph) = state.0.get_mut("alerts").and_then(|v| v.get_mut(key)) else { return Vec::new() };
-    if graph.get("on").and_then(Value::as_bool) == Some(false) { return Vec::new(); }
+/// 지금 울릴 규칙과 저장할 것이 있는지. `at`: 이 값을 받은 시각 (시작 전 창인지 그 시각 기준으로 봄)
+pub(crate) fn due(state: &mut State, key: &str, meter: &Meter, at: f64, now: f64) -> (Vec<Rule>, bool) {
+    let none = (Vec::new(), false);
+    if !meter.exact || meter.resets_at.is_some_and(|reset| reset <= now) { return none; }
+    let Some(graph) = state.0.get_mut("alerts").and_then(|v| v.get_mut(key)) else { return none };
+    if graph.get("on").and_then(Value::as_bool) == Some(false) { return none; }
     // Mutable indexing panics when the stored entry is not an object.
-    let Some(items) = graph.get_mut("rules").and_then(Value::as_array_mut) else { return Vec::new() };
+    let Some(items) = graph.get_mut("rules").and_then(Value::as_array_mut) else { return none };
     // Use the provider's reset time when available, otherwise keep the legacy daily window.
     let stamp = stamp(meter, now);
+    let idle = meter.resets_at.is_some_and(|reset| crate::history::unstarted(&meter.label, at, meter.ratio, reset));
     let mut triggered = Vec::new();
+    let mut changed = false;
     for item in items {
         // serde는 배열도 구조체로 읽으므로 객체만 (배열에 아래 키를 쓰면 앱이 종료됨)
         if !item.is_object() { continue; }
         let Ok(rule) = Rule::deserialize(&*item) else { continue };
-        if !seen(&rule, stamp) && rule.valid(key) && rule.matches(meter, now) {
+        // 시작 전 창에서 울렸으면 밀린 리셋 시각도, 그 창이 시작된 뒤도 같은 창 (확인할 때마다 다시 울리지 않게)
+        let same = seen(&rule, stamp) || (rule.idle && meter.resets_at.zip(rule.last_reset)
+            .is_some_and(|(reset, last)| crate::history::follows_unstarted(&meter.label, last as f64, at, reset)));
+        let fire = !same && rule.valid(key) && rule.matches(meter, now);
+        if fire || (same && (rule.idle || idle)) {
+            changed |= fire || rule.idle != idle;
             item["last_reset"] = json!(stamp);
-            triggered.push(rule);
+            if idle { item["idle"] = json!(true); } else if let Some(item) = item.as_object_mut() { item.remove("idle"); }
         }
+        if fire { triggered.push(rule); }
     }
-    triggered
+    (triggered, changed)
 }
 
 fn stamp(meter: &Meter, now: f64) -> i64 {
@@ -234,16 +247,48 @@ mod tests {
         update(&mut state, "add", 0, "or", 20);
         let mut meter = Meter { label: "5시간".into(), ratio: 0.82, resets_at: Some(50_000.0), exact: true, missing: false };
         let before = 50_000.0 - 80.0 * 60.0 - 0.1;
-        assert_eq!(due(&mut state, KEY, &meter, before)[0].id, 2);
+        assert_eq!(due(&mut state, KEY, &meter, before, before).0[0].id, 2);
         let at = 50_000.0 - 80.0 * 60.0;
-        assert_eq!(due(&mut state, KEY, &meter, at)[0].id, 1);
+        assert_eq!(due(&mut state, KEY, &meter, at, at).0[0].id, 1);
         update(&mut state, "edit", 1, "or", 25);
-        assert!(due(&mut state, KEY, &meter, at + 20.0).is_empty());
+        assert!(due(&mut state, KEY, &meter, at + 20.0, at + 20.0).0.is_empty());
         meter.resets_at = Some(70_000.0);
         state.0.get_mut("alerts").unwrap()[KEY]["on"] = json!(false);
-        assert!(due(&mut state, KEY, &meter, 68_000.0).is_empty());
+        assert!(due(&mut state, KEY, &meter, 68_000.0, 68_000.0).0.is_empty());
         state.0.get_mut("alerts").unwrap()[KEY]["on"] = json!(true);
-        assert_eq!(due(&mut state, KEY, &meter, 68_000.0).len(), 2);
+        assert_eq!(due(&mut state, KEY, &meter, 68_000.0, 68_000.0).0.len(), 2);
+    }
+
+    /// 쓰지 않는 한도는 공급자가 확인할 때마다 리셋 시각을 밀어서 줌: 한 번만 울리고, 창이 시작돼도 같은 창, 새 창이면 다시
+    #[test]
+    fn a_rule_met_by_an_unused_window_fires_once_until_the_next_window() {
+        for (label, len) in [("5시간", 5.0 * 3600.0), ("주간", 7.0 * 86_400.0)] {
+            let key = format!("antigravity-1:{label}");
+            let mut state = State::default();
+            state.0.insert("alerts".into(), json!({}));
+            apply(&mut state, &key, &json!({"op": "add", "id": 0, "logic": "and", "conditions": [{"metric": "left", "op": "ge", "value": 90}]}));
+            let meter = |ratio: f64, reset: f64| Meter { label: label.into(), ratio, resets_at: Some(reset), exact: true, missing: false };
+            let mut check = |ratio: f64, reset: f64, at: f64, now: f64| due(&mut state, &key, &meter(ratio, reset), at, now);
+            let t0 = 1_000_000.0;
+            let fired = |found: (Vec<Rule>, bool)| (found.0.len(), found.1);
+            assert_eq!(fired(check(0.0, t0 + len + 5.0, t0, t0)), (1, true), "{label}: 처음 한 번");
+            for i in 1..200 {
+                let at = t0 + f64::from(i) * 130.0;
+                // 값을 받은 뒤 다음 값이 오기 전에 다시 확인해도 (now가 at보다 뒤) 같은 창
+                assert_eq!(fired(check(0.0, at + len + 5.0, at, at)), (0, false), "{label} {i}: 밀린 리셋 시각");
+                assert_eq!(fired(check(0.0, at + len + 5.0, at, at + 125.0)), (0, false), "{label} {i}: 같은 값");
+            }
+            // 사용이 시작돼도 같은 창 (저장할 것만 있음), 그 뒤로도 울리지 않음
+            let start = t0 + 200.0 * 130.0;
+            assert_eq!(fired(check(0.02, start + len, start + 60.0, start + 60.0)), (0, true), "{label}: 창이 시작됨");
+            assert_eq!(fired(check(0.05, start + len + 1.0, start + 900.0, start + 900.0)), (0, false), "{label}");
+            // 원래보다 일찍 리셋된 새 창(리필권)과 제때 리셋된 새 창은 다시 한 번씩
+            let early = start + 3600.0;
+            assert_eq!(fired(check(0.0, early + len, early, early)), (1, true), "{label}: 일찍 리셋");
+            assert_eq!(fired(check(0.01, early + 300.0 + len, early + 400.0, early + 400.0)), (0, true), "{label}");
+            let natural = early + 300.0 + len + 60.0;
+            assert_eq!(fired(check(0.0, natural + len, natural, natural)), (1, true), "{label}: 제때 리셋");
+        }
     }
 
     #[test]
@@ -255,7 +300,7 @@ mod tests {
         assert!(Rule::deserialize(&positional).is_ok(), "serde가 배열도 규칙으로 읽음");
         state.0.get_mut("alerts").unwrap()[KEY]["rules"] = json!([positional]);
         let meter = Meter { label: "5시간".into(), ratio: 0.82, resets_at: Some(50_000.0), exact: true, missing: false };
-        assert!(due(&mut state, KEY, &meter, 50_000.0 - 80.0 * 60.0).is_empty());
+        assert!(due(&mut state, KEY, &meter, 50_000.0 - 80.0 * 60.0, 50_000.0 - 80.0 * 60.0).0.is_empty());
     }
 
     #[test]
@@ -264,7 +309,7 @@ mod tests {
         for entry in [json!(5), json!("on"), json!([1]), json!(null), json!({"rules": 7})] {
             let mut state = State::default();
             state.0.insert("alerts".into(), json!({KEY: entry}));
-            assert!(due(&mut state, KEY, &meter, 40_000.0).is_empty());
+            assert!(due(&mut state, KEY, &meter, 40_000.0, 40_000.0).0.is_empty());
             assert!(rules(&state, KEY).is_empty());
         }
     }

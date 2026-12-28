@@ -955,10 +955,14 @@ impl Notices {
 
     pub(crate) fn compound_usage(&mut self, snap: &Snapshot, now: f64) -> Vec<(String, String)> {
         let mut out = Vec::new();
+        let mut changed = false;
         for p in &snap.providers {
+            let at = p.updated_at.unwrap_or(now);
             for m in &p.meters {
                 let key = alert_key(&p.account_id, &m.label);
-                for rule in crate::alert_rules::due(&mut self.state, &key, m, now) {
+                let (due, save) = crate::alert_rules::due(&mut self.state, &key, m, at, now);
+                changed |= save;
+                for rule in due {
                     let details = rule.conditions.iter().map(|c| {
                         format!("{} {}", c.metric.label(), c.description())
                     }).collect::<Vec<_>>().join(match rule.logic {
@@ -970,6 +974,7 @@ impl Notices {
                 }
             }
         }
+        if changed { self.state.save(); }
         out
     }
 }
